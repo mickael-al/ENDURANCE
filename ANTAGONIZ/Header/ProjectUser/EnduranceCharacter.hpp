@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Behaviour.hpp"
+#include "EnduranceLocomotion.hpp"
+#include "EnduranceLocomotionPose.hpp"
 #include <array>
 #include <memory>
 #include <string>
@@ -11,8 +13,7 @@
 #endif
 #include "json_struct.h"
 
-// Game policy only: shared engine skeleton, materials, cloth and worker pool.
-// No character controller or terrain collision is required for this first stage.
+// Game policy over the engine's shared skeleton, physics tasks and worker pool.
 class EnduranceCharacterComponent final : public Behaviour
 {
 public:
@@ -31,6 +32,12 @@ public:
     void setRootPosition(const glm::vec3& position, bool teleport = false);
     bool setBasePose(const std::vector<glm::mat4>& sourceGlobalPose);
     void resetSecondaryMotion();
+    // Render-thread input injection for replays, automated fixtures and future
+    // input remapping. Button edges are consumed once by the physics task.
+    void setMovementInputOverride(const EnduranceCharacter::LocomotionInput& input);
+    void clearMovementInputOverride();
+    EnduranceCharacter::LocomotionState locomotionState() const;
+    EnduranceCharacter::LocomotionPoseDiagnostics locomotionPoseDiagnostics() const;
     bool ready() const;
     const std::string& error() const;
     std::size_t meshCount() const;
@@ -40,6 +47,9 @@ public:
     float importedBodyHeight() const;
 
     bool enabled = true, hairPhysics = true, clothPhysics = true;
+    bool movementEnabled = false;
+    float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
+    float speedFovIncrease = 15.0f, cameraImpactStrength = 1.0f;
     bool useEnvironmentWind = true;
     std::string modelFile = "../ENDURANCE/Ressources/Model/Character/Endurance.fbx";
     float height = 1.70f;

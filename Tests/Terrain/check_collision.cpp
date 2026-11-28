@@ -99,6 +99,9 @@ namespace
         require(!cache.initialize(&physics,invalid),"Invalid worker count accepted");
         require(cache.initialize(&physics,config),"Collision initialization failed");
         makeMeshes(6);
+        const std::vector<CollisionCell> centerCell{{0,0,0}};
+        const std::vector<CollisionCell> missingCell{{256,0,0}};
+        require(!cache.coverage(centerCell,1,16).ready,"Unrequested terrain was reported ready");
         physics.block(true);
         pump(cache,mesher,glm::vec3(0),[&]
         {
@@ -107,9 +110,12 @@ namespace
         });
         require(cache.stats().copiedBytes>=4*6*12,"Staging slots stayed pinned through physics publication");
         require(cache.stats().stagingBytes==2*6*12,"Persistent staging budget is incorrect");
+        require(!cache.coverage(centerCell,1,16).ready,"Pending Bullet publication was reported ready");
         physics.block(false);
         pump(cache,mesher,glm::vec3(0),[&]
             { return cache.stats().residentChunks==6 && !cache.stats().pendingBuilds && !cache.stats().pendingReadbacks; });
+        require(cache.coverage(centerCell,1,16).ready,"Published collider did not satisfy coverage");
+        require(!cache.coverage(missingCell,1,16).ready,"Missing neighboring cell was reported ready");
         {
             std::lock_guard<std::mutex> lock(physics.mutex);
             require(!physics.invalid && physics.live.size()==6,"Bullet mesh/publication ownership was invalid");
@@ -129,6 +135,11 @@ namespace
         }
         // A replacement grows immutable staging safely after the old decode.
         makeMeshes(6,2,3);
+        physics.block(true);
+        pump(cache,mesher,glm::vec3(0),[&] {return cache.stats().pendingBuilds>=2;});
+        require(cache.coverage(centerCell,1,16).ready,"Replacement discarded existing support coverage");
+        { std::lock_guard<std::mutex> lock(physics.mutex); require(physics.releases==0,"Old collider retired before replacement publication"); }
+        physics.block(false);
         pump(cache,mesher,glm::vec3(0),[&]
             { return cache.stats().completedChunks==12 && !cache.stats().pendingBuilds && !cache.stats().pendingReadbacks; });
         require(cache.stats().stagingBytes==2*12*12,"Growing staging did not replace its persistent mappings");
@@ -136,6 +147,29 @@ namespace
             std::lock_guard<std::mutex> lock(physics.mutex);
             require(physics.live.size()==6 && physics.releases==6,"Collider replacement leaked or removed coverage early");
         }
+        // Character/anchor demand survives camera distance and GPU retirement.
+        // This retains the actual Bullet object, not merely equivalent geometry.
+        current.clear();
+        std::set<Ge::StaticMeshCollider*> retained;
+        { std::lock_guard<std::mutex> lock(physics.mutex); retained=physics.live; }
+        const auto copiedBefore=cache.stats().copiedBytes;
+        cache.update(glm::vec3(10000),current,mesher,&centerCell,1,16);
+        require(cache.coverage(centerCell,1,16).ready && cache.stats().residentChunks==1,
+                "Explicit support demand was lost with visual residency");
+        { std::lock_guard<std::mutex> lock(physics.mutex); require(physics.live.size()==1 &&
+            retained.count(*physics.live.begin()),"Anchor retention replaced its Bullet object or kept unrelated colliders"); }
+        makeMeshes(3,3);
+        cache.update(glm::vec3(10000),current,mesher,&centerCell,1,16);
+        require(cache.stats().copiedBytes==copiedBefore && !cache.stats().pendingReadbacks,
+                "Visual mesh regeneration rebuilt a stable character anchor");
+        // A completed empty classification is safe coverage without readback.
+        MeshHandle empty;empty.origin={256,0,0};empty.extent=16;
+        current={empty};
+        std::vector<CollisionCell> explicitDemand=centerCell;explicitDemand.push_back({256,0,0});
+        cache.update(glm::vec3(10000),current,mesher,&explicitDemand,1,16);
+        require(cache.coverage(explicitDemand,1,16).ready && cache.stats().copiedBytes==copiedBefore,
+                "Confirmed empty cell required a transfer or failed readiness");
+        require(!cache.coverage({},1,16).ready,"Empty query was mistaken for complete coverage");
         require(!workerGlCall && readbackCalls==0,"Collision pipeline used a GL readback or worker GL call");
         cache.shutdown();
         for(auto id:mappedBuffers) require(!glIsBuffer(id),"Shutdown leaked a mapped staging buffer");

@@ -3,6 +3,7 @@
 
 #include "Behaviour.hpp"
 #include "ProceduralTerrainMaterials.hpp"
+#include "ProceduralTerrainCollisionDemand.hpp"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -10,6 +11,7 @@
 class ProceduralGeneration;
 namespace Endurance { class SeaRenderer; class TreeRenderer; }
 struct ptrClass;
+struct SceneData;
 
 // Scene-owned runtime component. Parameters are saved in the editor's script
 // JSON; runtime buffers and generated geometry never become scene assets.
@@ -25,6 +27,12 @@ public:
     void onGUI() override;
     std::string serialize() override;
     void load(std::string data) override;
+    // Scene/render-thread access only, matching generator and GL ownership.
+    static ProceduralTerrainComponent* active();
+    void setCollisionInterest(const ProceduralTerrain::CollisionInterest& interest);
+    void clearCollisionInterest();
+    ProceduralTerrain::CollisionCoverage queryCollisionCoverage(const glm::vec3& fromFeet,
+        const glm::vec3& toFeet, float capsuleRadius, float capsuleHeight) const;
 
     std::uint32_t seed = 1337;
     float cellSize = 1.0f;
@@ -71,6 +79,9 @@ public:
     float treeWindScale = 64.0f, treeWindDistance = 256.0f;
 
 private:
+    // Standalone scenes do not expose the editor's asset container. Keep an
+    // owned context alive for the generator's scene identity in that case.
+    std::unique_ptr<SceneData> m_runtimeScene;
     std::unique_ptr<ProceduralGeneration> m_generator;
     std::unique_ptr<Endurance::SeaRenderer> m_sea;
     std::unique_ptr<Endurance::TreeRenderer> m_trees;

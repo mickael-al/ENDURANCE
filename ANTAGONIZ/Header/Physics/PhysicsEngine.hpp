@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include "BulletCollision/CollisionDispatch/btGhostObject.h"
+#include "CharacterMotionQuery.hpp"
 
 namespace Ge
 {
@@ -25,6 +26,7 @@ class GObject;
 class CommandQueue;
 class SliderBody;
 class CharacterController;
+class BulletCharacterSurfaceQuery;
 struct ConvexHit;
 struct CharacterExitRequest;
 
@@ -37,6 +39,10 @@ public:
     void setPaused(bool paused);
     bool isPaused() const;
     void Shutdown();
+    // Registration is called through PhysicsWraper's command queue. Callbacks
+    // execute once per Bullet fixed substep, before integration/collision solving.
+    void registerCharacterTask(CharacterTaskToken task);
+    void unregisterCharacterTask(CharacterTaskToken task);
 public:
     RigidBody* AllocateRigidbody(std::shared_ptr<CollisionShape> shape, bool hasInertia = true);
     CollisionBody* AllocateCollision(std::shared_ptr<CollisionShape> shape);
@@ -89,6 +95,10 @@ public:
     const std::vector<RigidBody*> getRigidbody() const;
     const std::vector<CollisionBody*> getCollisionbody() const;
 private:
+    static void characterPreTick(btDynamicsWorld* world, btScalar dt);
+    void updateCharacterTasks(float dt);
+    std::vector<CharacterTaskToken> m_characterTasks;
+    std::shared_ptr<BulletCharacterSurfaceQuery> m_characterSurfaceQuery;
     std::vector<RigidBody*> m_rigidbody;
     std::vector<CollisionBody*> m_collisionbody;
     std::vector<Muscle*> m_muscle;

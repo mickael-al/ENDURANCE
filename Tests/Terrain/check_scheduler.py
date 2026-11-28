@@ -193,6 +193,9 @@ def build_and_run(source_root, temporary, label, baseline=False, instant_gpu=Fal
     if 'coverageComplete' in header.read_text() and (not update_source or
             'coverageComplete' in update_source.read_text()):
         flags.append('-DTERRAIN_SCHEDULER_COMPLETION')
+    if 'setCollisionInterest' in header.read_text() and (not update_source or
+            'setCollisionInterest' in update_source.read_text()):
+        flags.append('-DTERRAIN_CHARACTER_COLLISION')
     for include in (stub, source_root / MISC, ROOT / MISC,
                     ROOT / 'ANTAGONIZ/Header/Interface', ROOT / 'ThirdParty/glm',
                     ROOT / 'ThirdParty'):
@@ -212,6 +215,9 @@ def build_and_run(source_root, temporary, label, baseline=False, instant_gpu=Fal
     report = json.loads(result.stdout)
     production = files[1:] + [source_root / MISC / (name + '.hpp') for name in
                              ('ProceduralGeneration', 'ProceduralTerrainPlanner')]
+    collision_demand = source_root / MISC / 'ProceduralTerrainCollisionDemand.hpp'
+    if collision_demand.exists():
+        production.append(collision_demand)
     report['production_source_sha256'] = hashlib.sha256(
         b''.join(p.read_bytes() for p in production)).hexdigest()
     report['fixture_sha256'] = hashlib.sha256(files[0].read_bytes()).hexdigest()

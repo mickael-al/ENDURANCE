@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <queue>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -100,8 +101,10 @@ namespace
 
 namespace Ge
 {
-    static_assert(sizeof(ClothRenderVertex) == 3 * sizeof(glm::vec4),
-        "Cloth vertex SSBO must use three tightly packed vec4 fields");
+    static_assert(sizeof(ClothRenderHeader) == sizeof(glm::mat4) + sizeof(glm::vec4),
+        "Cloth SSBO header must match std430 matrix + vec4");
+    static_assert(sizeof(ClothRenderVertex) == 4 * sizeof(glm::vec4),
+        "Cloth vertex SSBO must use four tightly packed vec4 fields");
     std::shared_ptr<const SkinnedClothMesh> SkinnedClothMesh::build(
         ShapeBufferSkeleton* buffer, const std::vector<float>& renderPinWeights,
         const ClothBuildSettings& settings, const std::vector<std::size_t>& includedShapes,
@@ -288,6 +291,23 @@ namespace Ge
             if (mesh->m_topology->pinWeights()[particle] > 0.0f) mesh->m_activeSkinSamples[sample] = 1;
         }
         const auto& rest = mesh->m_topology->restPositions();
+        // Sum linear skinning contributions once. Each runtime validation then
+        // skins a few proxy node/bone terms, never the original dense garment.
+        std::map<std::pair<std::uint32_t, std::uint16_t>, glm::vec4> presentationTerms;
+        for (const auto& contribution : mesh->m_targetContributions)
+        {
+            if (mesh->m_topology->pinWeights()[contribution.particle] <= 0.0f) continue;
+            const auto& sample = mesh->m_skinSamples[contribution.sample];
+            for (unsigned i = 0; i < 4; ++i)
+            {
+                if (sample.influence.weight[i] <= 0.0f) continue;
+                const auto key = std::make_pair(contribution.particle, sample.influence.bone[i]);
+                const auto found = presentationTerms.emplace(key, glm::vec4(0.0f)).first;
+                found->second += glm::vec4(sample.rest, 1.0f) * (sample.influence.weight[i] * contribution.weight);
+            }
+        }
+        for (const auto& term : presentationTerms)
+            mesh->m_presentationSkinTerms.push_back({term.first.first, term.first.second, term.second});
         mesh->m_nodeFrames.resize(rest.size());
         std::map<std::pair<std::uint32_t, std::uint32_t>, bool> nodeEdges;
         const auto& proxyTriangles = mesh->m_topology->triangles();
@@ -300,10 +320,37 @@ namespace Ge
                 const glm::vec3 restEdge = rest[b] - rest[a];
                 const float squared = glm::dot(restEdge, restEdge);
                 if (squared <= 1.0e-12f) continue;
+                mesh->m_presentationEdges.push_back({a, b, std::sqrt(squared)});
                 const float weight = 1.0f / squared;
                 mesh->m_nodeFrames[a].neighbours.push_back({b, restEdge, weight});
                 mesh->m_nodeFrames[b].neighbours.push_back({a, -restEdge, weight});
             }
+        std::vector<float> anchorDistances(rest.size(), std::numeric_limits<float>::infinity());
+        std::vector<std::uint32_t> anchors(rest.size(), UINT32_MAX);
+        using AnchorCandidate = std::pair<float, std::uint32_t>;
+        std::priority_queue<AnchorCandidate, std::vector<AnchorCandidate>, std::greater<AnchorCandidate>> anchorQueue;
+        for (std::uint32_t node = 0; node < rest.size(); ++node)
+            if (mesh->m_topology->pinWeights()[node] >= ClothHardPinWeight)
+            {
+                anchorDistances[node] = 0.0f; anchors[node] = node;
+                anchorQueue.push({0.0f, node});
+            }
+        while (!anchorQueue.empty())
+        {
+            const auto [distance, node] = anchorQueue.top(); anchorQueue.pop();
+            if (distance > anchorDistances[node]) continue;
+            for (const auto& neighbour : mesh->m_nodeFrames[node].neighbours)
+            {
+                const float next = distance + glm::length(neighbour.restEdge);
+                if (next >= anchorDistances[neighbour.particle]) continue;
+                anchorDistances[neighbour.particle] = next;
+                anchors[neighbour.particle] = anchors[node];
+                anchorQueue.push({next, neighbour.particle});
+            }
+        }
+        for (std::uint32_t node = 0; node < rest.size(); ++node)
+            if (anchors[node] != UINT32_MAX && anchors[node] != node)
+                mesh->m_presentationTethers.push_back({node, anchors[node], anchorDistances[node]});
         for (auto& frame : mesh->m_nodeFrames)
         {
             float largestArea = 0.0f;
@@ -388,6 +435,7 @@ namespace Ge
         struct Output
         {
             std::vector<ClothRenderVertex> vertices;
+            std::vector<glm::vec3> proxy, velocities;
             ClothAsyncDiagnostics diagnostics;
         };
         LatestSnapshot<Frame> input;
@@ -442,6 +490,7 @@ namespace Ge
         m_surfaceNormals.resize(m_mesh->m_surfaceFrames.size(), glm::vec3(0, 0, 1));
         m_surfaceFrameValid.resize(m_surfaceNormals.size(), 0);
         m_contactPositions.resize(m_mesh->m_contactSamples.size());
+        m_contactVelocities.resize(m_contactPositions.size(), glm::vec3(0.0f));
         m_localContactPositions.resize(m_contactPositions.size());
         m_localSkinTargets.resize(m_skinSampleTargets.size());
         m_nodeRotations.resize(m_mesh->m_nodeFrames.size(), glm::quat(1, 0, 0, 0));
@@ -462,7 +511,8 @@ namespace Ge
             const auto& range = m_mesh->m_shapes[i];
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buffers[i]);
             glBufferData(GL_SHADER_STORAGE_BUFFER,
-                static_cast<GLsizeiptr>(range.count * sizeof(ClothRenderVertex)), nullptr, GL_DYNAMIC_DRAW);
+                static_cast<GLsizeiptr>(sizeof(ClothRenderHeader) + range.count * sizeof(ClothRenderVertex)),
+                nullptr, GL_DYNAMIC_DRAW);
         }
         if (!update(0.0f, {}, true)) { release(); return false; }
         m_presentedVertices = m_renderVertices;
@@ -586,6 +636,8 @@ namespace Ge
             m_rotationInputPositions.clear();
         }
         m_simulation->advance(deltaSeconds, m_targets, frame.capsules, frame.planes, frame.wind);
+        clothPresentationVelocities(m_simulation->renderPositions(m_targets),
+            m_rotationInputPositions, deltaSeconds, m_proxyPresentationVelocities);
         deform(frame.world, frame.inverseWorld, frame.capsules, frame.planes);
         return true;
     }
@@ -616,11 +668,14 @@ namespace Ge
                 if (output.diagnostics.epoch == m_epoch && (!paused || !m_outputReady))
                 {
                     m_presentedVertices = output.vertices;
+                    m_presentedProxy = output.proxy;
+                    m_presentedVelocities = output.velocities;
                     m_diagnostics = output.diagnostics;
-                    uploadBuffers(m_presentedVertices);
+                    uploadBuffers(m_presentedVertices, m_diagnostics.sourceWorld);
                     m_outputReady = true;
                 }
             }
+            updatePresentation(deltaSeconds, frame);
             return true;
         }
         if (!captureFrame(*m_syncFrame, deltaSeconds, capsules, forceReset, planes, wind)) return false;
@@ -629,14 +684,17 @@ namespace Ge
             m_resetPending = true;
             return false;
         }
-        uploadBuffers(m_renderVertices);
+        uploadBuffers(m_renderVertices, m_syncFrame->world);
         m_diagnostics.epoch = m_syncFrame->epoch;
         m_diagnostics.inputSequence = m_syncFrame->inputSequence;
         m_diagnostics.gameSeconds = m_syncFrame->gameSeconds;
         m_diagnostics.sourceWorld = m_syncFrame->world;
         m_diagnostics.substeps = m_simulation->lastSubsteps();
         m_diagnostics.fixedSeconds = m_simulation->fixedSeconds();
+        m_presentedProxy = m_simulation->renderPositions(m_targets);
+        m_presentedVelocities = m_proxyPresentationVelocities;
         m_outputReady = true;
+        updatePresentation(deltaSeconds, *m_syncFrame);
         return true;
     }
 
@@ -739,18 +797,27 @@ namespace Ge
             if (sample.hardSkinSample != UINT32_MAX)
             {
                 m_contactPositions[i] = m_skinSampleTargets[sample.hardSkinSample];
+                m_contactVelocities[i] = glm::vec3(0.0f);
                 continue;
             }
             const auto& embedding = sample.embedding;
             glm::vec3 position(0.0f);
+            glm::vec3 velocity(0.0f);
             for (unsigned vertex = 0; vertex < 3; ++vertex)
             {
                 const auto particle = embedding.particles[vertex];
                 const glm::vec3& offset = m_contactOffsets[i][vertex];
                 position += (positions[particle] + m_nodeMatrices[particle] * offset) * embedding.barycentric[vertex];
+                velocity += m_proxyPresentationVelocities[particle] * embedding.barycentric[vertex];
             }
             m_preparedContacts.projectSurface(position, m_surfaceNormals[sample.frame]);
             m_contactPositions[i] = position;
+            // Presentation prediction is only a short continuation of the CPU
+            // sample. A contact impulse or malformed value must not draw a spike.
+            const float speed2 = glm::dot(velocity, velocity);
+            if (!finite(velocity) || !std::isfinite(speed2)) velocity = glm::vec3(0.0f);
+            else if (speed2 > 300.0f * 300.0f) velocity *= 300.0f / std::sqrt(speed2);
+            m_contactVelocities[i] = velocity;
         }
         std::fill(m_normals.begin(), m_normals.end(), glm::vec3(0.0f));
         std::fill(m_tangents.begin(), m_tangents.end(), glm::vec3(0.0f));
@@ -812,21 +879,56 @@ namespace Ge
         }
         for (std::size_t i = 0; i < m_renderVertices.size(); ++i)
         {
-            m_renderVertices[i].normal = glm::vec4(m_normals[m_mesh->m_renderToNormalGroup[i]], 0.0f);
+            m_renderVertices[i].normal = glm::vec4(m_normals[m_mesh->m_renderToNormalGroup[i]], m_mesh->m_renderPins[i]);
             const auto group = m_mesh->m_renderToTangentGroup[i];
             m_renderVertices[i].tangent = glm::vec4(m_tangents[group], m_tangentHandedness[group]);
+            m_renderVertices[i].worldVelocity = glm::vec4(m_contactVelocities[m_mesh->m_renderToContactSample[i]], 0.0f);
         }
     }
 
-    void SkinnedCloth::uploadBuffers(const std::vector<ClothRenderVertex>& vertices)
+    void SkinnedCloth::uploadBuffers(const std::vector<ClothRenderVertex>& vertices, const glm::mat4& sourceWorld)
     {
+        m_renderHeader.sourceWorld = sourceWorld;
+        m_renderHeader.presentation.x = 0.0f;
         for (std::size_t i = 0; i < m_buffers.size(); ++i)
         {
             const auto& range = m_mesh->m_shapes[i];
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_buffers[i]);
-            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(ClothRenderHeader), &m_renderHeader);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, sizeof(ClothRenderHeader),
                 static_cast<GLsizeiptr>(range.count * sizeof(ClothRenderVertex)),
                 vertices.data() + range.first);
+        }
+    }
+
+    void SkinnedCloth::updatePresentation(float deltaSeconds, const Frame& current)
+    {
+        if (!(deltaSeconds > 0.0f) || !m_outputReady) return;
+        const double age = (std::max)(0.0, m_gameSeconds - m_diagnostics.gameSeconds);
+        // Old generations already disappear immediately on explicit reset.
+        // A genuinely stalled worker uses the caller's ordinary skinned fallback
+        // instead of stretching current pins toward arbitrarily old geometry.
+        if (age > 0.10) { m_outputReady = false; return; }
+        const float prediction = float((std::min)(age, 1.0 / 30.0));
+        m_presentationTargets.assign(m_mesh->m_topology->particleCount(), glm::vec3(0.0f));
+        for (const auto& term : m_mesh->m_presentationSkinTerms)
+            m_presentationTargets[term.particle] += glm::vec3(current.world * current.palette[term.bone] * term.weightedRest);
+        float contactRadius = 0.0f;
+        for (const auto& capsule : current.capsules)
+            if (ClothPresentationDetail::finite(capsule.radius))
+                contactRadius = (std::max)(contactRadius, capsule.radius);
+        const float margin = clothPresentationMargin(m_mesh->m_restDiagonal * current.scale, contactRadius);
+        if (!coherentClothPresentation(m_presentedProxy, m_presentedVelocities, m_presentationTargets,
+            m_mesh->m_topology->pinWeights(), m_mesh->m_presentationEdges, prediction, current.scale, margin,
+            m_presentationScratch, m_mesh->m_presentationTethers))
+        { m_outputReady = false; return; }
+        if (prediction == m_renderHeader.presentation.x) return;
+        m_renderHeader.presentation.x = prediction;
+        for (const auto buffer : m_buffers)
+        {
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+            glBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(ClothRenderHeader, presentation),
+                sizeof(glm::vec4), &m_renderHeader.presentation);
         }
     }
 
@@ -851,6 +953,8 @@ namespace Ge
             state->output.initializeAll([this](AsyncState::Output& output)
             {
                 output.vertices = m_renderVertices;
+                output.proxy = m_presentedProxy;
+                output.velocities = m_presentedVelocities;
                 output.diagnostics = m_diagnostics;
             });
             state->processedEpoch = m_epoch;
@@ -918,6 +1022,8 @@ namespace Ge
             // slot was preallocated before the worker was launched; swap
             // transfers the completed mesh without a 1.45 MB copy.
             output.vertices.swap(m_renderVertices);
+            output.proxy = m_simulation->renderPositions(m_targets);
+            output.velocities = m_proxyPresentationVelocities;
             output.diagnostics.epoch = frame.epoch;
             output.diagnostics.inputSequence = frame.inputSequence;
             output.diagnostics.gameSeconds = frame.gameSeconds;
@@ -1042,9 +1148,11 @@ namespace Ge
         m_tangentHandedness.clear();
         m_surfaceNormals.clear(); m_surfaceFrameValid.clear();
         m_contactPositions.clear();
+        m_contactVelocities.clear();
         m_localContactPositions.clear(); m_localSkinTargets.clear();
         m_nodeRotations.clear(); m_nodeMatrices.clear();
         m_rotationInputPositions.clear();
+        m_proxyPresentationVelocities.clear();
         m_contactOffsets.clear(); m_nodeReferenceOffsets.clear(); m_nodeReferenceEdges.clear();
         m_nodeReferenceFrames.clear(); m_nodeReferenceFrameValid.clear();
         m_resetWorldBasis = glm::mat3(1.0f);
@@ -1052,7 +1160,10 @@ namespace Ge
         m_previousWorldValid = false;
         m_resetPending = true;
         m_presentedVertices.clear();
+        m_presentedProxy.clear(); m_presentedVelocities.clear();
+        m_presentationTargets.clear(); m_presentationScratch.clear();
         m_diagnostics = {};
+        m_renderHeader = {};
         m_epoch = 1;
         m_inputSequence = 0;
         m_gameSeconds = 0.0;

@@ -1,10 +1,11 @@
-# ENDURANCE — personnage, étape 1
+# ENDURANCE — import, rendu et simulations du personnage
 
 La scène `ENDURANCE/Scene/Terrain.scene` contient un empty **Character Manager**
 avec `EnduranceCharacterComponent`. En mode Play, il crée le personnage, son
 squelette partagé, les matériaux et la caméra. Stop libère les objets et rejoint
-les tâches en cours. Aucun déplacement ni contrôleur de collision du terrain
-n'est activé par ce composant.
+les tâches en cours. La scène Terrain active désormais les déplacements et les
+collisions : voir [locomotion procédurale](character-locomotion.md) pour les
+commandes, les poses, le grappin et la caméra en mouvement.
 
 ## Utilisation
 
@@ -15,10 +16,11 @@ n'est activé par ce composant.
 - La taille et le nombre de particules sont des paramètres de construction :
   arrêter puis relancer Play après leur modification.
 
-Le point de départ est fixe en `(0,0,0)`, pieds à cette hauteur. Le composant ne
-cherche pas le sol : selon le terrain généré, modifier **Character position**
-dans l'inspecteur pour déplacer la présentation sans activer les collisions.
-Ce changement explicite dans l'inspecteur réinitialise la physique secondaire.
+Lorsque `movementEnabled` est désactivé, la présentation reste fixe à
+**Character position**, pieds à cette hauteur, sans recherche de sol.
+Le mode déplacement recherche au contraire un sol et attend ses collisions.
+Un changement explicite de position dans l'inspecteur réinitialise la physique
+secondaire.
 
 `ENDURANCE/Scene/CharacterPreview.scene` fournit aussi une présentation isolée,
 avec une vue de trois quarts face, le ciel et son éclairage IBL, sans terrain ni
@@ -80,7 +82,7 @@ repli réglable si ces effets sont absents. Les nuages conservent leur vitesse
 atmosphérique indépendante. La traînée dépend de la vitesse relative de l'air,
 de la surface exposée et d'une accélération bornée.
 
-## Suite : locomotion procédurale et hybride
+## Composition procédurale et hybride
 
 `setBasePose()` accepte une pose globale de squelette issue du procédural ou de
 l'IK résolu par l'appelant. Si une animation est jouée sur le squelette, sa pose évaluée devient la
@@ -88,15 +90,15 @@ base. La publication secondaire via `applyProceduralGlobalPose()` conserve les
 états d'animation et les cibles IK, contrairement à l'ancienne publication
 exclusive destinée au ragdoll.
 
-Le branchement de l'IK natif reste l'étape suivante : ses noms d'os devront être
-adaptés au rig `J_Bip_*`, et son évaluation devra fonctionner sans clip actif.
-Cette étape ne produit pas encore les déplacements ni les appuis du personnage.
+`EnduranceLocomotionPose` résout les membres sur le rig `J_Bip_*` sans clip actif.
+Il compose les appuis, le bassin, le torse et les bras avant les simulations
+secondaires. Les détails et les tests figurent dans le document de locomotion.
 
 `setRootPosition(position, teleport)` distingue déplacement et vraie
 téléportation. Les déplacements rapides ne déclenchent pas automatiquement un
-reset du tissu. Lors de l'étape locomotion, vérifier le retard des snapshots de
-tissu sur le haut du corps et les collisions durant les accélérations/rotations
-brutales ; la présente étape valide d'abord le personnage immobile au vent.
+reset du tissu. Les points attachés suivent les os courants ; les points libres
+utilisent le dernier résultat physique cohérent, avec une prédiction bornée.
+Les sorties trop anciennes ou étirées cèdent temporairement la place au skinning.
 
 ## Vérification
 

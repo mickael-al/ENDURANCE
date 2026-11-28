@@ -8,10 +8,12 @@
 #include "ConvexContactCallback.hpp"
 #include "CharacterController.hpp"
 #include "CharacterExitQuery.hpp"
+#include "BulletCharacterSurfaceQuery.hpp"
 
 #include <cstdint>
 #include <cmath>
 #include <utility>
+#include <exception>
 
 namespace
 {
@@ -38,6 +40,8 @@ namespace Ge
 			m_pCollisionCongifuration);
 
 		m_pDynamicWorld->setGravity(btVector3(gravity.x, gravity.y, gravity.z));
+		m_characterSurfaceQuery = std::make_shared<BulletCharacterSurfaceQuery>(*m_pDynamicWorld);
+		m_pDynamicWorld->setInternalTickCallback(&PhysicsEngine::characterPreTick, this, true);
 
 		auto endPhysicsInit = std::chrono::steady_clock::now();
 		auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(endPhysicsInit - beginPhysicsInit);
@@ -104,12 +108,67 @@ namespace Ge
 		return m_paused.load(std::memory_order_acquire);
 	}
 
+	void PhysicsEngine::registerCharacterTask(CharacterTaskToken task)
+	{
+		if (task && task->callback && task->active.load(std::memory_order_acquire) &&
+			std::find(m_characterTasks.begin(), m_characterTasks.end(), task) == m_characterTasks.end())
+		{
+			// There is no transform tracking while the character service is idle.
+			// Start a fresh history so a returning task cannot inherit the whole
+			// dormant displacement as one tick of kinematic support velocity.
+			if (m_characterTasks.empty() && m_characterSurfaceQuery)
+				m_characterSurfaceQuery->beginStep(0.0f);
+			m_characterTasks.push_back(std::move(task));
+		}
+	}
+
+	void PhysicsEngine::unregisterCharacterTask(CharacterTaskToken task)
+	{
+		if (task) task->active.store(false, std::memory_order_release);
+		m_characterTasks.erase(std::remove(m_characterTasks.begin(), m_characterTasks.end(), task),
+			m_characterTasks.end());
+	}
+
+	void PhysicsEngine::characterPreTick(btDynamicsWorld* world, btScalar dt)
+	{
+		auto* engine = static_cast<PhysicsEngine*>(world->getWorldUserInfo());
+		if (engine != nullptr) engine->updateCharacterTasks(static_cast<float>(dt));
+	}
+
+	void PhysicsEngine::updateCharacterTasks(float dt)
+	{
+		if (!m_characterSurfaceQuery || m_characterTasks.empty() || isPaused()) return;
+		m_characterSurfaceQuery->beginStep(dt);
+		for (const auto& task : m_characterTasks)
+		{
+			if (!task->active.load(std::memory_order_acquire)) continue;
+			try { task->callback(dt, *m_characterSurfaceQuery); }
+			catch (const std::exception& error)
+			{
+				task->active.store(false, std::memory_order_release);
+				Debug::Warn("Character physics task stopped after exception: %s", error.what());
+			}
+			catch (...)
+			{
+				task->active.store(false, std::memory_order_release);
+				Debug::Warn("Character physics task stopped after an unknown exception");
+			}
+		}
+		m_characterTasks.erase(std::remove_if(m_characterTasks.begin(), m_characterTasks.end(),
+			[](const CharacterTaskToken& task) { return !task->active.load(std::memory_order_acquire); }),
+			m_characterTasks.end());
+	}
+
 	void PhysicsEngine::Shutdown()
 	{
+		for (const auto& task : m_characterTasks) task->active.store(false, std::memory_order_release);
+		m_characterTasks.clear();
+		m_characterSurfaceQuery.reset();
 		if (m_pDynamicWorld == nullptr)
 		{
 			return;
 		}
+		m_pDynamicWorld->setInternalTickCallback(nullptr, nullptr, true);
 		for (int i = 0; i < m_muscle.size(); i++)
 		{
 			delete m_muscle[i];
@@ -167,6 +226,7 @@ namespace Ge
 		if (body != nullptr && body->IsInitialized())
 		{
 			m_pDynamicWorld->addCollisionObject(body->GetBody());			
+			if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectAdded(body->GetBody());
 			m_collisionbody.push_back(body);
 		}
 		else
@@ -417,6 +477,8 @@ namespace Ge
 
 	void PhysicsEngine::ReleaseCollision(CollisionBody* pBody)
 	{
+		if (pBody == nullptr) return;
+		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectRemoved(pBody->m_pBody);
 		std::vector<CollisionBody*>::iterator position = std::remove(m_collisionbody.begin(), m_collisionbody.end(), pBody);
 		if (position != m_collisionbody.end())
 		{
@@ -710,6 +772,7 @@ namespace Ge
 	StaticMeshCollider* PhysicsEngine::AllocateStaticMeshCollider(btBvhTriangleMeshShape* meshShape)
 	{
 		StaticMeshCollider* smc = new StaticMeshCollider(m_pDynamicWorld, meshShape);
+		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectAdded(smc->m_body);
 		m_staticMeshCollider.push_back(smc);
 		return smc;
 	}
@@ -735,6 +798,7 @@ namespace Ge
 			transform,
 			toBtVec3(scale),
 			std::move(resourceOwner));
+		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectAdded(collider->m_body);
 		// This overload is used by immutable scene props. Configure the body on
 		// the physics thread before publishing it to the gameplay thread.
 		collider->setFriction(0.82f);
@@ -745,6 +809,8 @@ namespace Ge
 
 	void PhysicsEngine::ReleaseStaticMeshCollider(StaticMeshCollider* pBody)
 	{
+		if (pBody == nullptr) return;
+		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectRemoved(pBody->m_body);
 		std::vector<StaticMeshCollider*>::iterator position = std::remove(m_staticMeshCollider.begin(), m_staticMeshCollider.end(), pBody);
 		if (position != m_staticMeshCollider.end())
 		{
@@ -758,6 +824,7 @@ namespace Ge
 		if (body != nullptr && body->IsInitialized())
 		{				
 			m_pDynamicWorld->addRigidBody(body->GetBody(),group,mask);
+			if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectAdded(body->GetBody());
 			m_rigidbody.push_back(body);
 			body->setInWorldSnapshot(true);
 			body->capturePhysicsSnapshot();
@@ -770,6 +837,8 @@ namespace Ge
 
 	void PhysicsEngine::ReleaseRigidbody(RigidBody * pBody)
 	{		
+		if (pBody == nullptr) return;
+		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectRemoved(pBody->m_pBody);
 		std::vector<RigidBody*>::iterator position = std::remove(m_rigidbody.begin(), m_rigidbody.end(), pBody);
 		if (position != m_rigidbody.end())
 		{

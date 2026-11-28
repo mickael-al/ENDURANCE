@@ -20,7 +20,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compile_smoke(build: Path, temporary: Path) -> Path:
+def compile_smoke(build: Path, temporary: Path, movement: bool = False) -> Path:
     commands = subprocess.check_output(
         ["ninja", "-C", str(build), "-t", "commands", "ANTAGONIZ"], text=True
     ).splitlines()
@@ -38,7 +38,8 @@ def compile_smoke(build: Path, temporary: Path) -> Path:
             clean.append(argument)
     obj = temporary / "smoke.cpp.o"
     clean[clean.index("-o") + 1] = str(obj)
-    clean[clean.index(source)] = str(ROOT / "Tests/Character/engine_smoke.cpp")
+    entry = "movement_smoke.cpp" if movement else "engine_smoke.cpp"
+    clean[clean.index(source)] = str(ROOT / "Tests/Character" / entry)
     subprocess.run(clean, cwd=build, check=True)
     link_line = next(line for line in reversed(commands) if "Source/Main.cpp.o" in line and " -o " in line)
     link = shlex.split(link_line)
@@ -89,6 +90,37 @@ def start_display(executable: Path, environment: dict, output: Path):
     raise RuntimeError("Xvfb did not accept a connection; see xvfb.log")
 
 
+def check_garment_silhouette(output: Path, report: dict) -> None:
+    """Detect stretched cloth in the unobstructed side-view running fixture.
+
+    The course floor is blue-grey, the body green and the garments tan. This
+    checks actual rendered pixels independently of the solver and SSBO layout;
+    it is deliberately restricted to the fixed running-camera section.
+    """
+    from PIL import Image
+    checked = 0
+    for sample in report.get("video_frames", []):
+        if sample["phase"] != "accelerate":
+            continue
+        file = output / sample["file"]
+        if not file.exists():
+            file = file.with_suffix(".ppm")
+        capture = Image.open(file).convert("RGB")
+        width, _ = capture.size
+        garment, outside = 0, 0
+        for index, (red, green, blue) in enumerate(capture.getdata()):
+            if red > 50 and red > green * 1.08 and green > blue * 1.08:
+                garment += 1
+                x = index % width
+                outside += x < width * .10 or x > width * .90
+        if garment < 200 or outside > 20:
+            raise RuntimeError(f"Unbounded or missing garment silhouette in {file.name}: "
+                               f"{garment} tan pixels, {outside} outside the actor region")
+        checked += 1
+    if checked:
+        report["bounded_garment_frames"] = checked
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, type=Path)
@@ -99,17 +131,24 @@ def main():
     parser.add_argument("--no-shadows", action="store_true", help="Diagnostic unshadowed lighting comparison")
     parser.add_argument("--no-normal-maps", action="store_true", help="Diagnostic geometry-normal comparison")
     parser.add_argument("--atmosphere", action="store_true", help="Run the existing game atmosphere at low quality, without terrain/clouds/moon")
+    parser.add_argument("--movement", action="store_true", help="Run the movement, contacts and attachment scenario against real Bullet geometry")
+    parser.add_argument("--terrain", action="store_true", help="Include bounded production terrain streaming in the movement scene")
+    parser.add_argument("--start-phase", choices=("all", "grapple", "hands"), default="all",
+                        help="Debug a later movement section; final validation uses all")
     options = parser.parse_args()
+    if options.terrain and not options.movement:
+        parser.error("--terrain requires --movement")
     build, output = options.build_dir.resolve(), options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment.setdefault("ALSOFT_DRIVERS", "null")
-    for name in ("NO_CLOTH", "NO_SHADOWS", "NO_NORMAL_MAPS", "ATMOSPHERE"):
+    environment["ENDURANCE_SMOKE_START_PHASE"] = options.start_phase
+    for name in ("NO_CLOTH", "NO_SHADOWS", "NO_NORMAL_MAPS", "ATMOSPHERE", "TERRAIN", "MOVEMENT"):
         if getattr(options, name.lower()):
             environment[f"ENDURANCE_SMOKE_{name}"] = "1"
     server, server_log = None, None
     with tempfile.TemporaryDirectory(prefix="character-engine-smoke-") as directory:
-        binary = compile_smoke(build, Path(directory))
+        binary = compile_smoke(build, Path(directory), options.movement)
         try:
             if options.xvfb:
                 server, server_log = start_display(options.xvfb.resolve(), environment, output)
@@ -130,7 +169,19 @@ def main():
             Image.open(image).save(image.with_suffix(".png"))
     except ImportError:
         pass
-    print(json.dumps(report, indent=2))
+    if options.movement:
+        try:
+            check_garment_silhouette(output, report)
+            (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        except ImportError:
+            pass
+        from make_movement_preview import create_preview
+        create_preview(output, report)
+        summary = {key: value for key, value in report.items() if key not in ("captures", "video_frames")}
+        summary["captured_motion_frames"] = len(report.get("video_frames", []))
+        print(json.dumps(summary, indent=2))
+    else:
+        print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

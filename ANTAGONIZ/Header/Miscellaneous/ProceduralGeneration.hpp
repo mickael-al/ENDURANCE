@@ -8,6 +8,7 @@
 #include "ProceduralTerrainMaterials.hpp"
 #include "ProceduralTerrainFineSurface.hpp"
 #include "ProceduralTerrainSea.hpp"
+#include "ProceduralTerrainCollisionDemand.hpp"
 #include <glm/vec3.hpp>
 #include <cstdint>
 #include <memory>
@@ -115,6 +116,12 @@ public:
     // Changes only the render variant; never rebuilds terrain or shadow meshes.
     bool setTerrainDebugLod(bool enabled);
     void update(const glm::vec3& cameraWorldPosition);
+    // Main/render thread requests are copied; GPU/physics workers never read
+    // mutable character state. Clear restores the camera-centered cache policy.
+    void setCollisionInterest(const ProceduralTerrain::CollisionInterest& interest);
+    void clearCollisionInterest();
+    ProceduralTerrain::CollisionCoverage queryCollisionCoverage(const glm::vec3& fromFeet,
+        const glm::vec3& toFeet, float capsuleRadius, float capsuleHeight) const;
     void shutdown() noexcept;
     void prepareRenderer() override;
     void drawRenderer() override;

@@ -35,9 +35,9 @@ namespace ProceduralTerrain
 
         bool finiteMesh(const MeshHandle& mesh)
         {
-            return std::isfinite(mesh.extent) && mesh.extent > 0.0f &&
-                std::isfinite(mesh.origin[0]) && std::isfinite(mesh.origin[1]) &&
-                std::isfinite(mesh.origin[2]);
+            return finiteFieldValue(mesh.extent) && mesh.extent > 0.0f &&
+                finiteFieldValue(mesh.origin[0]) && finiteFieldValue(mesh.origin[1]) &&
+                finiteFieldValue(mesh.origin[2]);
         }
 
         float distanceSquared(const Key& key, const glm::vec3& position)
@@ -229,6 +229,8 @@ namespace ProceduralTerrain
         CollisionConfig config;
         CollisionStats counters;
         std::map<Key, Record> records;
+        std::map<Key, std::size_t> demand;
+        bool explicitDemand = false;
         std::map<Key, MeshHandle> rejected;
         std::vector<Pending> pending;
         std::vector<Build> builds;
@@ -237,6 +239,7 @@ namespace ProceduralTerrain
 
         bool retained(const Key& key, const glm::vec3& position) const
         {
+            if (demand.count(key)) return true;
             const float keepRadius = config.radius + key[3];
             return distanceSquared(key, position) <= keepRadius * keepRadius;
         }
@@ -274,6 +277,23 @@ namespace ProceduralTerrain
             return keys.size();
         }
 
+        bool makeRoom(const Key& key, const glm::vec3& position)
+        {
+            if (records.count(key) || records.size() + pendingNew() < config.maxResidentChunks) return true;
+            auto farthest = records.end();
+            float farthestDistance = explicitDemand ? -1.0f : distanceSquared(key, position);
+            for (auto it = records.begin(); it != records.end(); ++it)
+            {
+                if (busy(it->first) || demand.count(it->first)) continue;
+                const float distance = distanceSquared(it->first, position);
+                if (distance > farthestDistance) { farthest = it; farthestDistance = distance; }
+            }
+            if (farthest == records.end()) { counters.capacityLimited = true; return false; }
+            retire(farthest->second);
+            records.erase(farthest);
+            return true;
+        }
+
         void finish(const MeshHandle& mesh, BuildResult result, const glm::vec3& position)
         {
             const Key key = keyOf(mesh);
@@ -306,7 +326,7 @@ namespace ProceduralTerrain
     bool CollisionCache::initialize(Ge::PhysicsWraper* physics, const CollisionConfig& config)
     {
         shutdown();
-        if (!physics || !std::isfinite(config.radius) || config.radius <= 0.0f ||
+        if (!physics || !finiteFieldValue(config.radius) || config.radius <= 0.0f ||
             config.maxResidentChunks == 0 || config.maxResidentChunks > 4096 ||
             config.maxPendingReadbacks == 0 || config.maxPendingReadbacks > 8 ||
             config.maxPendingBuilds == 0 || config.maxPendingBuilds > 16 ||
@@ -357,6 +377,8 @@ namespace ProceduralTerrain
         }
         for (auto& entry : m_impl->records) m_impl->retire(entry.second);
         m_impl->records.clear();
+        m_impl->demand.clear();
+        m_impl->explicitDemand = false;
         m_impl->rejected.clear();
         m_impl->pending.clear();
         m_impl->counters.stagingBytes=0;
@@ -364,12 +386,23 @@ namespace ProceduralTerrain
     }
 
     void CollisionCache::update(const glm::vec3& position, const std::vector<MeshHandle>& meshes,
-                                const GpuMesher& mesher)
+                                const GpuMesher& mesher, const std::vector<CollisionCell>* demand,
+                                float baseSpacing, std::uint32_t cells)
     {
         auto& state = *m_impl;
-        if (!state.physics || !std::isfinite(position.x) || !std::isfinite(position.y) ||
-            !std::isfinite(position.z)) return;
+        if (!state.physics || !validCollisionPoint(position)) return;
         state.counters.capacityLimited = false;
+        state.explicitDemand = demand != nullptr;
+        state.demand.clear();
+        if (demand && finiteFieldValue(baseSpacing) && baseSpacing > 0.0f && cells > 0)
+        {
+            for (std::size_t i = 0; i < demand->size(); ++i)
+            {
+                const auto& cell = (*demand)[i];
+                state.demand.emplace(Key{cell[0] * baseSpacing, cell[1] * baseSpacing,
+                    cell[2] * baseSpacing, cells * baseSpacing}, i);
+            }
+        }
 
         for (auto it = state.records.begin(); it != state.records.end();)
         {
@@ -450,21 +483,40 @@ namespace ProceduralTerrain
         const float radiusSquared = state.config.radius * state.config.radius;
         for (const auto& mesh : meshes)
         {
-            if (mesh.lod != 0 || mesh.vertexCount == 0 || mesh.vertexCount % 3 != 0 ||
-                !finiteMesh(mesh) || !mesher.valid(mesh)) continue;
+            if (mesh.lod != 0 || mesh.vertexCount % 3 != 0 || !finiteMesh(mesh) ||
+                (mesh.vertexCount != 0 && !mesher.valid(mesh))) continue;
             const Key key = keyOf(mesh);
-            if (distanceSquared(key, position) > radiusSquared) continue;
+            if (state.explicitDemand ? !state.demand.count(key) : distanceSquared(key, position) > radiusSquared) continue;
+            if (mesh.vertexCount == 0)
+            {
+                // A zero-vertex candidate is emitted only for a completed GPU
+                // classification, never for a pending/missing visual mesh.
+                if (!state.records.count(key) && !state.busy(key) && state.makeRoom(key, position))
+                {
+                    state.records.emplace(key, Impl::Record{});
+                    ++state.counters.completedChunks;
+                }
+                continue;
+            }
             const auto rejected = state.rejected.find(key);
             if (rejected != state.rejected.end() && rejected->second.slot == mesh.slot &&
                 rejected->second.generation == mesh.generation) continue;
             const auto existing = state.records.find(key);
+            // The field is immutable for this cache lifetime. Character
+            // coverage must retain the same Bullet object when a visual LOD
+            // change merely produces a new GPU allocation for the same cell.
+            // Reinitializing the generator resets both field and collision.
+            if (state.explicitDemand && existing != state.records.end()) continue;
             if (existing != state.records.end() && existing->second.slot == mesh.slot &&
                 existing->second.generation == mesh.generation) continue;
             if (state.busy(key)) continue;
             candidates.push_back(&mesh);
         }
         std::sort(candidates.begin(), candidates.end(), [&](const MeshHandle* a, const MeshHandle* b)
-            { return distanceSquared(keyOf(*a), position) < distanceSquared(keyOf(*b), position); });
+            {
+                if (state.explicitDemand) return state.demand.at(keyOf(*a)) < state.demand.at(keyOf(*b));
+                return distanceSquared(keyOf(*a), position) < distanceSquared(keyOf(*b), position);
+            });
 
         std::uint32_t submitted = 0;
         std::size_t frameBytes=0;
@@ -485,29 +537,7 @@ namespace ProceduralTerrain
             // Permit one bounded large mesh so a per-frame bandwidth target
             // smaller than a valid chunk cannot starve that chunk forever.
             if (submitted && frameBytes+bytes>std::size_t(state.config.maxCopyMiBPerFrame)*1024*1024) break;
-            const auto pendingNew = state.pendingNew();
-            if (state.records.find(keyOf(*mesh)) == state.records.end() &&
-                state.records.size() + static_cast<std::size_t>(pendingNew) >= state.config.maxResidentChunks)
-            {
-                // Hysteresis must not let a distant retained collider prevent
-                // creation of a closer one when the local cache fills up.
-                auto farthest = state.records.end();
-                float farthestDistance = distanceSquared(keyOf(*mesh), position);
-                for (auto it = state.records.begin(); it != state.records.end(); ++it)
-                {
-                    const float distance = distanceSquared(it->first, position);
-                    const bool replacementPending = state.busy(it->first);
-                    if (distance > farthestDistance && !replacementPending)
-                    { farthest = it; farthestDistance = distance; }
-                }
-                if (farthest == state.records.end())
-                {
-                    state.counters.capacityLimited = true;
-                    continue;
-                }
-                state.retire(farthest->second);
-                state.records.erase(farthest);
-            }
+            if (!state.makeRoom(keyOf(*mesh), position)) continue;
             auto& job = *freeSlot;
             if (job.capacity < bytes)
             {
@@ -565,6 +595,32 @@ namespace ProceduralTerrain
         }
         result.pendingBuilds=static_cast<std::uint32_t>(m_impl->builds.size());
         return result;
+    }
+
+    CollisionCoverage CollisionCache::coverage(const std::vector<CollisionCell>& cells,
+        float baseSpacing, std::uint32_t cellsPerChunk) const
+    {
+        CollisionCoverage result;
+        result.enabled = m_impl && m_impl->physics;
+        if (!result.enabled || !finiteFieldValue(baseSpacing) || baseSpacing <= 0.0f || cellsPerChunk == 0) return result;
+        result.requiredChunks = static_cast<std::uint32_t>(cells.size());
+        for (const auto& cell : cells)
+        {
+            if (containsCell(cell, baseSpacing, cellsPerChunk)) ++result.residentChunks;
+        }
+        result.ready = result.requiredChunks != 0 && result.requiredChunks == result.residentChunks;
+        return result;
+    }
+
+    bool CollisionCache::containsCell(const CollisionCell& cell, float baseSpacing,
+        std::uint32_t cellsPerChunk) const
+    {
+        if (!m_impl || !m_impl->physics || !finiteFieldValue(baseSpacing) || baseSpacing <= 0.0f ||
+            cellsPerChunk == 0) return false;
+        const Key key{cell[0] * baseSpacing, cell[1] * baseSpacing,
+            cell[2] * baseSpacing, cellsPerChunk * baseSpacing};
+        for (const float coordinate : key) if (!finiteFieldValue(coordinate)) return false;
+        return m_impl->records.count(key) != 0;
     }
 
     const std::string& CollisionCache::lastError() const noexcept
