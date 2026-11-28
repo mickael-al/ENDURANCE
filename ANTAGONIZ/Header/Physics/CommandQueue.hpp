@@ -10,6 +10,9 @@
 #include <future>
 #include <atomic>
 #include <chrono>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 
 namespace Ge
 {
@@ -43,7 +46,7 @@ namespace Ge
         using MethodType = ReturnType(T::*)(Args...);
 
         MethodCommandReturn(T* object, MethodType method, std::promise<ReturnType> * promise, Args... args)
-            : object_(object), method_(method), args_(std::make_tuple(args...)), promise_(promise) {}
+            : object_(object), method_(method), args_(std::forward<Args>(args)...), promise_(promise) {}
 
         void execute() override
         {
@@ -59,7 +62,9 @@ namespace Ge
 
         T* object_;
         MethodType method_;
-        std::tuple<Args...> args_;
+        // Commands outlive the caller: own values even for const-reference methods.
+        // Pointer and reference_wrapper arguments retain their explicit borrowing contract.
+        std::tuple<std::decay_t<Args>...> args_;
         std::promise<ReturnType> * promise_;
     };
 
@@ -70,7 +75,7 @@ namespace Ge
         using MethodType = void(T::*)(Args...);
 
         MethodCommand(T* object, MethodType method, Args... args)
-            : object_(object), method_(method), args_(std::make_tuple(args...)) {}
+            : object_(object), method_(method), args_(std::forward<Args>(args)...) {}
 
 
         void execute() override
@@ -87,7 +92,9 @@ namespace Ge
 
         T* object_;
         MethodType method_;
-        std::tuple<Args...> args_;
+        // Commands outlive the caller: own values even for const-reference methods.
+        // Pointer and reference_wrapper arguments retain their explicit borrowing contract.
+        std::tuple<std::decay_t<Args>...> args_;
     };
 }
 #endif // !__ENGINE_COMMAND_QUEUE__
