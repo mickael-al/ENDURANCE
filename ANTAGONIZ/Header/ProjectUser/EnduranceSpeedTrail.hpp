@@ -17,8 +17,8 @@ public:
     {
         float lifetime = .60f;
         float maxLength = 24.0f;
-        float width = .028f;
-        float intensity = 2.4f;
+        float width = .014f;
+        float intensity = 1.0f;
     } settings;
     struct Stats
     {

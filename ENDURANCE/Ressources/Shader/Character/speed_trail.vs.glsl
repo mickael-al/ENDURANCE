@@ -65,12 +65,15 @@ void main()
     float phase=age*(22.0+seed*8.0)+strand*2.39996323;
     float unfurl=smoothstep(0.0,.16,age);
     float angle=strand*2.39996323;
-    float lateral=cos(angle)*(.10+.09*seed);
-    float vertical=sin(angle)*(.08+.06*fract(seed*3.17));
+    // All newborn strands fit inside the head. Spread only along the wake,
+    // so the depth-tested head conceals the origin even from a side view.
+    float spread=smoothstep(.05,.90,behind);
+    float lateral=cos(angle)*mix(.018,.10+.09*seed,spread);
+    float vertical=sin(angle)*mix(.014,.08+.06*fract(seed*3.17),spread);
     // World-space, time-coherent motion: no per-frame random samples, no
-    // absolute-world-coordinate noise, and no offset at the attached head.
-    lateral+=unfurl*((.08+.07*seed)*sin(phase+uTrailTime*.125)+.035*sin(phase*1.7-uTrailTime*.25));
-    vertical+=unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*.125);
+    // absolute-world-coordinate noise, and no wandering at the attached head.
+    lateral+=spread*unfurl*((.08+.07*seed)*sin(phase+uTrailTime*.125)+.035*sin(phase*1.7-uTrailTime*.25));
+    vertical+=spread*unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*.125);
     local+=right*lateral+up*vertical;
     vec3 relative=local+(uTrailAnchor-ubc.camPos);
     vec3 widthAxis=cross(tangent,-relative);
@@ -86,7 +89,7 @@ void main()
     local+=widthAxis*(side*rasterWidth);
     vec3 viewPosition=mat3(ubc.view)*(local+(uTrailAnchor-ubc.camPos));
     vs_out.side=side;
-    vs_out.envelope=strength*tail*(gl_InstanceID<2?1.0:.65+.2*seed)
+    vs_out.envelope=strength*tail*smoothstep(0.0,.10,behind)*(gl_InstanceID<2?1.0:.65+.2*seed)
         *smoothstep(.12,.45,length(relative));
     vs_out.widthCoverage=authoredWidth/max(rasterWidth,.00001);
     vs_out.worldPosition=uTrailAnchor+local;

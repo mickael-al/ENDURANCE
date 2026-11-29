@@ -1,6 +1,6 @@
 # Traînée de vitesse du personnage
 
-Huit filaments verts lumineux partent de l'arrière de la tête animée. Ils
+Seize filaments verts fins et discrets partent de l'intérieur de la tête animée. Ils
 suivent le trajet parcouru, y compris les virages et les vols rapides. Les
 longueurs et les ondulations diffèrent entre les fils ; le cœur vert pâle et
 le halo émeraude alimentent le bloom HDR déjà présent dans le moteur.
@@ -29,11 +29,11 @@ utilisent les valeurs par défaut sans modification du fichier de scène.
 | `speedTrail` | activé | booléen |
 | `speedTrailLifetime` | 0,60 s | 0,1–2 s |
 | `speedTrailLength` | 24 m | 1–60 m |
-| `speedTrailWidth` | 0,028 m | 0,003–0,12 m |
-| `speedTrailIntensity` | 2,4 | 0–8 |
+| `speedTrailWidth` | 0,014 m | 0,003–0,12 m |
+| `speedTrailIntensity` | 1,0 | 0–8 |
 
 La longueur visible dépend à la fois de la durée de vie et de la distance
-parcourue ; les six fils secondaires sont plus courts. La largeur règle le
+parcourue ; les quatorze fils secondaires sont plus courts. La largeur règle le
 profil du filament, son halo étant plus large que son cœur. La palette est
 dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
 
@@ -49,7 +49,7 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
   Dès qu'il ne reste aucun segment visible, ce callback est retiré : aucun
   upload, draw ou changement d'état OpenGL pour une traînée éteinte.
 - L'effet actif envoie au plus 8 Ko par mise à jour et effectue un seul draw
-  instancié pour huit fils, au maximum 12 192 sommets. Les ressources restent
+  instancié pour seize fils, au maximum 24 384 sommets. Les ressources restent
   allouées entre deux sprints pour éviter de les recréer lors du déclenchement.
 - Le shader construit des courbes avec tangentes bornées, une largeur face à
   la caméra, un fondu en bout et des ondulations continues. La ligne centrale
@@ -59,10 +59,19 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
   de désactivation d'écriture de profondeur du moteur. Il utilise la profondeur
   opaque séparée pour adoucir les intersections et la transmission atmosphérique
   existante. Il n'ajoute ni lumière dynamique, ni passe de bloom, ni simulation.
-- Le composant échantillonne la tête après animation/IK. Le repère des fils
+- Le composant échantillonne le centre intérieur du crâne après animation/IK,
+  avec un décalage local calculé une fois depuis la pose de référence. Les
+  racines sont regroupées dans une zone d'environ 2 cm puis s'écartent derrière
+  le personnage ; le test de profondeur de la tête cache le début de l'émission.
+  Le repère des fils
   suit l'orientation du corps, afin qu'un mouvement de regard ne vrille pas
   toute la traînée. Historique et OpenGL appartiennent au thread de rendu ;
   cette petite mise à jour n'ajoute pas de tâche ni de synchronisation CPU.
+
+Le rendu est additif : diminuer `Trail glow` atténue directement sa contribution
+lumineuse, laissant mieux voir le décor à travers les fils. Le défaut passe de
+2,4 à 1,0 et la largeur est divisée par deux. Les valeurs explicitement
+sauvegardées dans une scène restent prioritaires sur ces nouveaux défauts.
 
 Une image de plus de 0,25 s interrompt l'historique plutôt que de créer un long
 raccord artificiel. Une discontinuité spatiale incompatible avec la vitesse

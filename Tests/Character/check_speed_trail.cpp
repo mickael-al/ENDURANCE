@@ -158,7 +158,7 @@ void GLAPIENTRY namedSubDataHook(GLuint b,GLintptr o,GLsizeiptr n,const void* p)
 void GLAPIENTRY subDataHook(GLenum t,GLintptr o,GLsizeiptr n,const void* p) { ++uploads;originalSubData(t,o,n,p); }
 void GLAPIENTRY drawHook(GLenum mode,GLint first,GLsizei count,GLsizei instances) {
     require(mode==GL_TRIANGLE_STRIP && first==0 && count>=12 && count<=12*127,"Unbounded/non-ribbon trail draw");
-    require(instances>0 && instances<=8,"Trail filament budget exceeded");
+    require(instances==16,"Trail must draw sixteen filaments in one call");
     ++drawCount;drawnVertices=count;drawnInstances=instances;
     GLint buffer=0,program=0,vao=0,pointCount=0;
     glGetIntegeri_v(GL_SHADER_STORAGE_BUFFER_BINDING,6,&buffer);

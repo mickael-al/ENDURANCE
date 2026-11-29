@@ -17,7 +17,7 @@
 
 namespace
 {
-    constexpr unsigned Strands = 8;
+    constexpr unsigned Strands = 16;
     constexpr unsigned Subdivisions = 4;
     // Duplicate both ends of each strip span so discontinuities cannot make
     // triangles between separate runs, while retaining one instanced draw.
@@ -122,7 +122,7 @@ struct EnduranceSpeedTrail::Impl
     std::array<GpuPoint, EnduranceCharacter::SpeedTrailHistory::MaxPoints> upload{};
     glm::dvec3 anchor{};
     double phaseSeconds = 0.0;
-    glm::vec4 parameters{.60f, 24.0f, .028f, 2.4f};
+    glm::vec4 parameters{.60f, 24.0f, .014f, 1.0f};
     Stats statistics;
     std::string error;
 
@@ -225,7 +225,7 @@ void EnduranceSpeedTrail::update(const EnduranceCharacter::SpeedTrailInput& inpu
     m->history.settings.lifetime = safeRange(settings.lifetime, .1f, 2.0f, .60f);
     m->history.settings.maxLength = safeRange(settings.maxLength, 1.0f, 60.0f, 24.0f);
     m->parameters = glm::vec4(m->history.settings.lifetime, m->history.settings.maxLength,
-        safeRange(settings.width, .003f, .12f, .028f), safeRange(settings.intensity, 0.0f, 8.0f, 2.4f));
+        safeRange(settings.width, .003f, .12f, .014f), safeRange(settings.intensity, 0.0f, 8.0f, 1.0f));
     // Independent from the history clock's precision rebasing. Every shader
     // time frequency repeats at PhasePeriod, so long sessions have no phase pop.
     m->phaseSeconds = std::fmod(m->phaseSeconds + safeRange(dt, 0.0f, 10.0f, 0.0f), PhasePeriod);

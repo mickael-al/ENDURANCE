@@ -174,6 +174,7 @@ struct EnduranceCharacterComponent::Impl
     std::vector<EnduranceCharacter::Part> parts;
     std::string error, warning;
     int head = -1;
+    glm::vec3 speedTrailHeadOffset{0.0f};
     std::uint64_t epoch = 1;
     double seconds = 0.0, hairSeconds = 0.0;
     std::size_t hairBones = 0;
@@ -269,6 +270,17 @@ void EnduranceCharacterComponent::start()
         { fail("Cannot initialize additive foot IK."); return; }
         m->hairBones = m->hair->simulatedBoneCount();
         m->head = boneIndex(m->buffer->getSkeleton(), "J_Bip_C_Head");
+        const int hips = boneIndex(m->buffer->getSkeleton(), "J_Bip_C_Hips");
+        if (m->head >= 0 && hips >= 0)
+        {
+            // The VRM head joint sits below the cranium. Cache its interior
+            // center in bone-local space, matching the existing hair envelope.
+            const auto& bones = m->buffer->getSkeleton().bones;
+            const glm::mat4& headBind = bones[m->head].bindPose;
+            const glm::vec3 center = glm::vec3(headBind[3]) +
+                .20f * (glm::vec3(headBind[3]) - glm::vec3(bones[hips].bindPose[3]));
+            m->speedTrailHeadOffset = glm::vec3(glm::inverse(headBind) * glm::vec4(center, 1));
+        }
         for (std::size_t i = 0; i < m->buffer->getSkeleton().bones.size(); ++i)
             if (m->buffer->getSkeleton().bones[i].name.find("J_Sec_Hair") != std::string::npos)
                 m->hairIndices.push_back(i);
@@ -1115,19 +1127,18 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         auto& trail = *m->speedTrail;
         trail.settings.lifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);
         trail.settings.maxLength = safe(speedTrailLength, 24.0f, 1.0f, 60.0f);
-        trail.settings.width = safe(speedTrailWidth, .028f, .003f, .12f);
-        trail.settings.intensity = safe(speedTrailIntensity, 2.4f, 0.0f, 8.0f);
+        trail.settings.width = safe(speedTrailWidth, .014f, .003f, .12f);
+        trail.settings.intensity = safe(speedTrailIntensity, 1.0f, 0.0f, 8.0f);
         SpeedTrailInput input;
         // Sample the final animated head, but keep a stable upright emission
         // frame. Head-look rotations must not twist the whole trail.
         const glm::quat facing = glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0));
         input.right = facing * glm::vec3(1, 0, 0);
-        const glm::vec3 back = facing * glm::vec3(0, 0, -.12f);
         const glm::mat4 sourceToWorld = m->skeleton->getModelMatrix() * m->buffer->getSkeleton().inverseBindTransform;
         const glm::vec3 anchor = m->head >= 0 && std::size_t(m->head) < composed.size()
-            ? glm::vec3(sourceToWorld * composed[m->head][3])
+            ? glm::vec3(sourceToWorld * composed[m->head] * glm::vec4(m->speedTrailHeadOffset, 1))
             : m->displayedMotion.position + glm::vec3(0, m->normalization.heightMetres * .84f, 0);
-        input.position = glm::dvec3(anchor + back);
+        input.position = glm::dvec3(anchor);
         // Relative velocity prevents a stationary rider from earning sprint
         // trails just because a platform moves. Fast flight keeps its trail.
         input.speed = glm::length(m->displayedMotion.relativeVelocity);
@@ -1292,8 +1303,8 @@ void EnduranceCharacterComponent::load(std::string data)
     footstepBiomeOverride = std::clamp(footstepBiomeOverride, -1, int(ProceduralTerrain::BiomeCount) - 1);
     speedTrailLifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);
     speedTrailLength = safe(speedTrailLength, 24.0f, 1.0f, 60.0f);
-    speedTrailWidth = safe(speedTrailWidth, .028f, .003f, .12f);
-    speedTrailIntensity = safe(speedTrailIntensity, 2.4f, 0.0f, 8.0f);
+    speedTrailWidth = safe(speedTrailWidth, .014f, .003f, .12f);
+    speedTrailIntensity = safe(speedTrailIntensity, 1.0f, 0.0f, 8.0f);
     height = safe(height, 1.7f, .3f, 5.0f);
     for (float& p : spawnPosition) if (!finite(p)) p = 0.0f;
     for (float& w : wind) w = safe(w, 0.0f, -100.0f, 100.0f);
