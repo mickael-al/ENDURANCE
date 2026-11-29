@@ -1211,7 +1211,7 @@ void EnduranceCharacterComponent::onGUI()
         ImGui::DragFloat("Aerial reference FPS", &aerialReferenceFps, 1.0f, 1.0f, 240.0f);
         ImGui::DragFloat("First aerial reference frame", &aerialReferenceFirstFrame, 1.0f, -10000.0f, 10000.0f);
         ImGui::SliderFloat("Landing preparation lead (s)", &landingLeadSeconds, .1f, 1.0f);
-        ImGui::SliderFloat("Landing forward torso lean (degrees)", &landingForwardLeanDegrees, 0.0f, 10.0f);
+        ImGui::SliderFloat("Landing backward torso lean (degrees)", &landingForwardLeanDegrees, 0.0f, 10.0f);
         ImGui::SliderFloat("Standing landing recovery (s)", &landingRecoverySeconds, .1f, .8f);
         ImGui::SliderFloat("Moving landing blend (s)", &landingMoveBlendSeconds, .02f, .15f);
         ImGui::TreePop();
@@ -1282,6 +1282,6 @@ void EnduranceCharacterComponent::load(std::string data)
     landingLeadSeconds = safe(landingLeadSeconds, .65f, .1f, 1.0f);
     landingRecoverySeconds = safe(landingRecoverySeconds, .32f, .1f, .8f);
     landingMoveBlendSeconds = safe(landingMoveBlendSeconds, .06f, .02f, .15f);
-    landingForwardLeanDegrees = safe(landingForwardLeanDegrees, 5.0f, 0.0f, 10.0f);
+    landingForwardLeanDegrees = safe(landingForwardLeanDegrees, 8.0f, 0.0f, 10.0f);
     for (float& frame : sprintContactFrames) frame = safe(frame, 1.0f, -10000.0f, 10000.0f);
 }

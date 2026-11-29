@@ -138,13 +138,16 @@ stade, le haut du torse se penche progressivement vers l'avant, jusqu'à 8° à
 de repos durent 2,5 fois plus longtemps; le départ vers la marche conserve son fondu court.
 
 Pendant `LandingPrepare`, avant l'impact, le torse anticipe la réception avec
-jusqu'à 5° supplémentaires vers l'avant. L'angle dépend seulement de la vitesse
-horizontale : 0° à l'arrêt, 2,5° à 20 m/s, 5° à 40 m/s et au-delà. Une chute
+jusqu'à 8° supplémentaires vers l'arrière, reculant le buste par rapport aux pieds.
+L'angle dépend seulement de la vitesse horizontale : 0° à l'arrêt, 4° à 20 m/s,
+8° à 40 m/s et au-delà. Une chute
 verticale conserve donc sa pose. L'entrée et la sortie sont amorties avec la même
-réponse que le sprint; les deux inclinaisons se remplacent progressivement sans
-s'additionner à 13°. Le bassin, les jambes et la capsule ne sont pas inclinés.
+réponse que le sprint; le raccord entre les inclinaisons avant et arrière passe
+progressivement par la pose neutre. Le bassin, les jambes et la capsule ne sont pas inclinés.
 `sprintForwardLeanDegrees` et `landingForwardLeanDegrees` règlent les amplitudes
 dans `CharacterManager`, sections « Sprint contact timing » et « Jump and fall timing ».
+Le nom sérialisé `landingForwardLeanDegrees` est conservé pour les scènes existantes,
+mais l'inspecteur l'affiche comme « Landing backward torso lean (degrees) ».
 
 Le saut standard vise une hauteur de 20 m au-dessus du point de départ. Sa vitesse
 verticale initiale est calculée depuis cette hauteur et la gravité (18 m/s² par
@@ -272,8 +275,8 @@ moteur. Il vérifie notamment l'accélération, le maintien du frein à l'arrêt
 le demi-tour après une nouvelle pression, les directions avec caméra retournée,
 un saut mesuré à 20 ± 0,3 m et environ 3 secondes de vol, les clips de chute longue
 avec anticipation du sol, la glissade, la reprise immédiate de la marche ou course
-après un impact en mouvement, l'inclinaison du torse de 8° à 40 m/s et de 5°
-avant une réception rapide, l'absence d'inclinaison lors d'une chute verticale,
+après un impact en mouvement, l'inclinaison du torse de 8° vers l'avant à 40 m/s
+et de 8° vers l'arrière avant une réception rapide, l'absence d'inclinaison lors d'une chute verticale,
 les collisions de caméra, les pentes, les supports mobiles, l'absence de
 simulation de robe et Stop/Start. Il produit un
 rapport JSON, une trace de mouvement et des captures. Le rendu logiciel sert à

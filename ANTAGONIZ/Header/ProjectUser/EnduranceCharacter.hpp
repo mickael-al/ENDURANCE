@@ -71,7 +71,8 @@ public:
     float aerialReferenceFps = 60.0f, aerialReferenceFirstFrame = 0.0f;
     float landingLeadSeconds = .65f, landingRecoverySeconds = .32f;
     float landingMoveBlendSeconds = .06f;
-    float landingForwardLeanDegrees = 5.0f;
+    // Legacy serialized name retained; this positive magnitude now tilts backward.
+    float landingForwardLeanDegrees = 8.0f;
     bool measuredSprintContacts = true;
     bool useEnvironmentWind = true;
     std::string modelFile = "../ENDURANCE/Ressources/Model/Character/Endurance.fbx";

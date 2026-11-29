@@ -417,17 +417,17 @@ void landingLean(const Asset& asset)
         return pose;
     };
     const auto full = make(2, 120);
-    require(std::abs(full.diagnostics().landingLeanDegrees - 5) < .001f &&
+    require(std::abs(full.diagnostics().landingLeanDegrees - 8) < .001f &&
         full.diagnostics().sprintLeanDegrees == 0,
-        "Fast landing preparation must reach five degrees without introducing sprint lean");
-    checkTorsoLean(asset, full, asset.model, state.forward, 5);
+        "Fast landing preparation must reach eight backward degrees without introducing sprint lean");
+    checkTorsoLean(asset, full, asset.model, state.forward, -8);
     const int head = asset.bone("J_Bip_C_Head");
     const auto thirty = make(.5f, 30), sixty = make(.5f, 60), oneTwenty = make(.5f, 120);
     require(difference(thirty.pose()[head], oneTwenty.pose()[head]) < .002f &&
         difference(sixty.pose()[head], oneTwenty.pose()[head]) < .002f,
         "Landing preparation lean smoothing depends on render rate");
     const auto first = make(1.0f / 120, 120);
-    require(first.diagnostics().landingLeanDegrees > 0 && first.diagnostics().landingLeanDegrees < .5f,
+    require(first.diagnostics().landingLeanDegrees > 0 && first.diagnostics().landingLeanDegrees < .8f,
         "Landing preparation snapped immediately to full lean");
 
     for (const float speed : {0.0f, 4.0f, 20.0f, 40.0f, 80.0f})
@@ -436,10 +436,10 @@ void landingLean(const Asset& asset)
         pose.setLandingLeanEnabled(true);
         auto movement = state; movement.relativeVelocity = movement.velocity = {0, -1000, speed};
         advance(pose, movement, 2, 60);
-        const float expected = 5 * (std::min)(speed / 40, 1.0f);
+        const float expected = 8 * (std::min)(speed / 40, 1.0f);
         require(std::abs(pose.diagnostics().landingLeanDegrees - expected) < .001f,
-            "Landing lean must scale with horizontal speed only and remain capped at five degrees");
-        checkTorsoLean(asset, pose, asset.model, movement.forward, expected);
+            "Landing lean must scale with horizontal speed only and remain capped at eight backward degrees");
+        checkTorsoLean(asset, pose, asset.model, movement.forward, -expected);
         if (speed == 0) unchanged(asset, pose, asset.base);
     }
 
@@ -448,9 +448,9 @@ void landingLean(const Asset& asset)
     auto airborne = state; airborne.relativeVelocity = glm::vec3(0);
     LocomotionPose worldSpeed; require(worldSpeed.bind(asset.rig), "Bind world-space landing velocity");
     worldSpeed.setLandingLeanEnabled(true); advance(worldSpeed, airborne, 2, 60);
-    checkTorsoLean(asset, worldSpeed, asset.model, airborne.forward, 5);
+    checkTorsoLean(asset, worldSpeed, asset.model, airborne.forward, -8);
     for (const auto values : {glm::vec2(0, 0), glm::vec2(3, 3), glm::vec2(-5, 0),
-        glm::vec2(100, 10), glm::vec2(std::numeric_limits<float>::quiet_NaN(), 5)})
+        glm::vec2(100, 10), glm::vec2(std::numeric_limits<float>::quiet_NaN(), 8)})
     {
         LocomotionPose configured; require(configured.bind(asset.rig), "Bind configurable landing tilt");
         configured.settings.landingLeanDegrees = values.x;
@@ -458,7 +458,7 @@ void landingLean(const Asset& asset)
         const float expected = values.y;
         require(std::abs(configured.diagnostics().landingLeanDegrees - expected) < .001f,
             "Landing tilt settings must remain configurable with finite bounded fallback");
-        checkTorsoLean(asset, configured, asset.model, state.forward, expected);
+        checkTorsoLean(asset, configured, asset.model, state.forward, -expected);
     }
 
     LocomotionPose rotated; require(rotated.bind(asset.rig), "Bind turned landing");
@@ -467,7 +467,7 @@ void landingLean(const Asset& asset)
     const auto turnedActor = glm::rotate(glm::mat4(1), glm::radians(90.0f), {0, 1, 0}) * asset.model;
     for (int frame = 0; frame < 240; ++frame)
         require(rotated.update(asset.base, turned, turnedActor, 1.0f / 120), "Turned landing update");
-    checkTorsoLean(asset, rotated, turnedActor, turned.forward, 5);
+    checkTorsoLean(asset, rotated, turnedActor, turned.forward, -8);
 
     for (int exit = 0; exit < 7; ++exit)
     {
@@ -480,7 +480,7 @@ void landingLean(const Asset& asset)
         if (exit == 5) pose.setLandingLeanEnabled(false);
         if (exit == 6) movement.relativeVelocity = movement.velocity = {0, -30, 0};
         advance(pose, movement, .05f, 120);
-        require(pose.diagnostics().landingLeanDegrees > 0 && pose.diagnostics().landingLeanDegrees < 4,
+        require(pose.diagnostics().landingLeanDegrees > 0 && pose.diagnostics().landingLeanDegrees < 6,
             "Leaving landing preparation must smoothly release the previous lean");
         advance(pose, movement, 2, 120);
         require(pose.diagnostics().landingLeanDegrees < .001f,
@@ -494,7 +494,7 @@ void landingLean(const Asset& asset)
     unchanged(asset, reset, asset.base);
 
     // Both switches may be set around an animation transition, but physical
-    // states are exclusive. Smoothed residual angles must not add 5 + 8 degrees.
+    // states are exclusive. The signed angle must cross smoothly from +8 to -8.
     LocomotionPose transition; require(transition.bind(asset.rig), "Bind sprint and landing transition");
     transition.setSprintLeanEnabled(true); transition.setLandingLeanEnabled(true);
     auto running = state; running.grounded = true; running.mode = LocomotionMode::Grounded;
@@ -502,16 +502,19 @@ void landingLean(const Asset& asset)
     advance(transition, running, 2, 120);
     require(std::abs(transition.diagnostics().sprintLeanDegrees - 8) < .001f &&
         transition.diagnostics().landingLeanDegrees == 0, "Sprint must exclude the landing lean target");
+    float previousAngle = 8;
     for (const auto movement : {state, running})
     {
         for (int frame = 0; frame < 240; ++frame)
         {
             advance(transition, movement, 1.0f / 120, 120);
-            const float total = transition.diagnostics().sprintLeanDegrees + transition.diagnostics().landingLeanDegrees;
-            require(total >= 4.99f && total <= 8.001f,
-                "Sprint and landing smoothing stacked two full leans or snapped through a neutral torso");
+            const float total = transition.diagnostics().sprintLeanDegrees - transition.diagnostics().landingLeanDegrees;
+            require(std::abs(total) <= 8.001f && std::abs(total - previousAngle) < 1.3f,
+                "Sprint and landing smoothing exceeded the signed angle bound or snapped across neutral");
+            previousAngle = total;
+            checkTorsoLean(asset, transition, asset.model, movement.forward, total);
         }
-        checkTorsoLean(asset, transition, asset.model, movement.forward, movement.grounded ? 8 : 5);
+        checkTorsoLean(asset, transition, asset.model, movement.forward, movement.grounded ? 8 : -8);
     }
 
     auto fallbackRig = asset.rig;
@@ -519,7 +522,7 @@ void landingLean(const Asset& asset)
     fallbackRig.bones[asset.bone("J_Bip_C_UpperChest")].name = "NoUpperChest";
     LocomotionPose fallback; require(fallback.bind(fallbackRig), "Spine-only rig may bind landing lean");
     fallback.setLandingLeanEnabled(true); advance(fallback, state, 2, 60);
-    checkTorsoLean(asset, fallback, asset.model, state.forward, 5);
+    checkTorsoLean(asset, fallback, asset.model, state.forward, -8);
     fallbackRig.bones[asset.bone("J_Bip_C_Spine")].name = "NoSpine";
     require(fallback.bind(fallbackRig), "Missing optional torso chain may still play landing animation");
     fallback.setLandingLeanEnabled(true); advance(fallback, state, 2, 60);

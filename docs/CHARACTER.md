@@ -156,11 +156,13 @@ la locomotion sans réception accroupie. Au dernier stade de sprint, seuls les
 contacts accélèrent leur lecture; les portions sans appui restent à ×1,0. Le haut
 du torse se penche progressivement vers l'avant jusqu'à 8° à 40 m/s.
 
-Avant de toucher le sol, la pose `LandingPrepare` ajoute jusqu'à 5° vers l'avant
-en fonction de la vitesse horizontale (0° à l'arrêt, 2,5° à 20 m/s, 5° à 40 m/s).
+Avant de toucher le sol, la pose `LandingPrepare` ajoute jusqu'à 8° vers l'arrière
+en fonction de la vitesse horizontale (0° à l'arrêt, 4° à 20 m/s, 8° à 40 m/s).
 Cette correction du torse entre et sort progressivement, sans déplacer les pieds
 ni incliner la capsule. Elle remplace l'inclinaison de sprint au lieu de s'y ajouter.
-Son amplitude se règle avec `landingForwardLeanDegrees` dans « Jump and fall timing ».
+Son amplitude se règle avec « Landing backward torso lean (degrees) » dans
+« Jump and fall timing ». Le champ sérialisé garde le nom `landingForwardLeanDegrees`
+pour conserver les réglages des scènes existantes.
 
 À l'impact au sol en mouvement, la locomotion reprend immédiatement avec un
 fondu de pose de 0,06 seconde. La réception accroupie reste utilisée à l'arrêt.

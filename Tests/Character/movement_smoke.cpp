@@ -303,8 +303,8 @@ struct MovementScene final : SmokeScene
             {
                 require(state.velocity.y <= .1f,
                     "Landing anticipation tilted the torso during jump ascent");
-                require(pose.landingLeanDegrees >= 0 && pose.landingLeanDegrees <= 5.01f,
-                    "Landing anticipation exceeded its five-degree torso limit");
+                require(pose.landingLeanDegrees >= 0 && pose.landingLeanDegrees <= 8.01f,
+                    "Landing anticipation exceeded its eight-degree backward torso limit");
                 maximumLandingLean = std::max(maximumLandingLean, pose.landingLeanDegrees);
                 ++landingLeanSamples;
             }
@@ -608,8 +608,8 @@ struct MovementScene final : SmokeScene
                     require(std::abs(jumpApex - 20.f) < .3f && jumpFlightSeconds > 2.7 && jumpFlightSeconds < 3.3,
                             "Horizontal air control changed the twenty-metre ballistic jump");
                     require(airNeutralDriftDegrees < 1.f, "Neutral airborne input did not preserve the corrected heading");
-                    require(landingLeanSamples >= 2 && maximumLandingLean > 4.0f,
-                        "The fast jump never eased toward its five-degree landing torso lean");
+                    require(landingLeanSamples >= 2 && maximumLandingLean > 6.5f,
+                        "The fast jump never eased toward its eight-degree backward landing torso lean");
                     report["steering"] = {{"maximum_visible_travel_angle_degrees", maximumFacingTravelAngle},
                         {"maximum_visible_velocity_angle_degrees", maximumFacingVelocityAngle},
                         {"left_samples", turnLeftSamples}, {"right_samples", turnRightSamples},

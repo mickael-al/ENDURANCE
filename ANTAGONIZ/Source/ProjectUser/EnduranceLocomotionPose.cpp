@@ -371,17 +371,18 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
         // Falling straight down must keep the authored pose, even after a
         // very high jump. Only horizontal travel anticipates a running landing.
         const float horizontalSpeed = glm::length(glm::vec2(state.velocity.x, state.velocity.z));
-        wantedLandingLean = bound(settings.landingLeanDegrees, 5, 0, 10) *
+        wantedLandingLean = bound(settings.landingLeanDegrees, 8, 0, 10) *
             std::clamp(horizontalSpeed / maximumSpeed, 0.0f, 1.0f);
     }
-    // Mutually exclusive targets and an identical response make the total a
-    // crossfade between sprint and landing lean, never their sum (8 + 5 degrees).
+    // Mutually exclusive targets and an identical response crossfade smoothly
+    // from forward sprint lean to backward landing anticipation. The feet stay
+    // authored while the upper body moves back, preparing for the impact.
     const float leanAlpha = 1.0f - std::exp(-dt * bound(settings.sprintLeanResponse, 10, 1, 30));
     m_sprintLeanDegrees = glm::mix(m_sprintLeanDegrees, wantedLean, leanAlpha);
     m_landingLeanDegrees = glm::mix(m_landingLeanDegrees, wantedLandingLean, leanAlpha);
     if (!m_spine.empty())
     {
-        const glm::quat lean = glm::angleAxis(glm::radians(m_sprintLeanDegrees + m_landingLeanDegrees) /
+        const glm::quat lean = glm::angleAxis(glm::radians(m_sprintLeanDegrees - m_landingLeanDegrees) /
             static_cast<float>(m_spine.size()), right);
         for (const int bone : m_spine) rotate(bone, lean);
     }

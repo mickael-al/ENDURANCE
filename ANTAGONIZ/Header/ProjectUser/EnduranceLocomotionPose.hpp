@@ -20,7 +20,7 @@ struct LocomotionPoseSettings
     float maximumFootTiltDegrees = 22.0f;
     float maximumRunSpeed = 40.0f, sprintLeanStartSpeed = 25.0f;
     float sprintLeanDegrees = 8.0f; // Total extra torso angle, shared by the spine chain.
-    float landingLeanDegrees = 5.0f; // Pre-landing angle at maximum horizontal run speed.
+    float landingLeanDegrees = 8.0f; // Backward pre-landing angle at maximum horizontal run speed.
     float sprintLeanResponse = 10.0f;
     float headResponse = 7.0f;
     float maximumHeadYawDegrees = 40.0f, maximumHeadPitchDegrees = 20.0f;
@@ -37,7 +37,7 @@ struct LocomotionPoseDiagnostics
     std::uint64_t footfallSequence = 0;
     float maximumLimbLengthError = 0.0f;
     float sprintLeanDegrees = 0.0f;
-    float landingLeanDegrees = 0.0f;
+    float landingLeanDegrees = 0.0f; // Positive magnitude, applied backward relative to facing.
 };
 
 // Adds small ground corrections, optional torso lean and smoothed head look to an authored pose.
