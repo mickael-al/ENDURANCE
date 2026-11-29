@@ -7,6 +7,7 @@
 #include <atomic>
 #include <vector>
 #include "Behaviour.hpp"
+#include "CharacterMotionQuery.hpp"
 
 class btBvhTriangleMeshShape;
 class btConeTwistConstraint;
@@ -117,6 +118,10 @@ namespace Ge
         std::shared_ptr<std::atomic<bool>> enqueueBarrier();
         void setPaused(bool paused);
         bool isPaused() const;
+        // No render-thread Bullet queries or waits. The callback must capture
+        // shared runtime state, not a component that can be destroyed on render.
+        CharacterTaskToken addCharacterTask(CharacterPhysicsTask::Callback callback);
+        void removeCharacterTask(CharacterTaskToken task);
         void start();
         void fixedUpdate();
         void update();

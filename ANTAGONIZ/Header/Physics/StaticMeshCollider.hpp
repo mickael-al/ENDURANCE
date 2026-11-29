@@ -20,6 +20,7 @@ namespace Ge
         void setFriction(float friction);
         void setRestitution(float restitution);
     private:
+        friend class PhysicsEngine;
         btDynamicsWorld* m_world;
         btBvhTriangleMeshShape* m_shape;
         btCollisionShape* m_instanceShape;

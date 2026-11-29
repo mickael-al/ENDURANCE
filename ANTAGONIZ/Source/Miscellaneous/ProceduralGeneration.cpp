@@ -211,7 +211,12 @@ struct ProceduralGeneration::Impl
     };
     std::unordered_map<ChunkKey, ReadyChunk, KeyHash> ready;
     std::unordered_map<std::uint64_t, ChunkKey> pending;
-    KeySet submitted, wanted, visibleKeys, collisionKeys;
+    KeySet submitted, wanted, visibleKeys, collisionKeys, collisionWanted, groundEmpty;
+    std::optional<CollisionInterest> collisionInterest;
+    std::vector<CollisionCell> collisionDemand;
+    std::vector<ChunkKey> collisionTarget;
+    glm::vec3 groundSearchPosition{};
+    bool groundSearchValid = false, collisionFairTurn = false;
     std::unique_ptr<LodPlanner> planner;
     LodTransaction transaction;
     struct PreparedPlan
@@ -412,10 +417,15 @@ struct ProceduralGeneration::Impl
     {
         for (auto it = ready.begin(); it != ready.end();)
         {
-            if (visibleKeys.count(it->first) || wanted.count(it->first)) { ++it; continue; }
+            if (visibleKeys.count(it->first) || wanted.count(it->first) || needsCollisionMesh(it->first)) { ++it; continue; }
             gpu.release(it->second.mesh);
             it = ready.erase(it);
         }
+    }
+
+    bool needsCollisionMesh(const ChunkKey& key) const
+    {
+        return collisionWanted.count(key) && !collision.containsCell(key.origin, lod.baseSpacing, lod.cells);
     }
 
     void abandonTarget()
@@ -664,6 +674,40 @@ void ProceduralGeneration::prepareRenderer()
     update(camera->getPosition());
 }
 
+void ProceduralGeneration::setCollisionInterest(const CollisionInterest& interest)
+{
+    if (!m_impl || !m_config.collisionEnabled || !validCollisionPoint(interest.feet) ||
+        !validCollisionPoint(interest.velocity) || !finiteFieldValue(interest.capsuleRadius) ||
+        !finiteFieldValue(interest.capsuleHeight) || interest.capsuleRadius <= 0.0f ||
+        interest.capsuleHeight <= 0.0f) return;
+    if (!m_impl->collisionInterest) m_impl->collisionDirty = true;
+    m_impl->collisionInterest = interest;
+}
+
+void ProceduralGeneration::clearCollisionInterest()
+{
+    if (!m_impl) return;
+    m_impl->collisionInterest.reset();
+    m_impl->collisionDemand.clear(); m_impl->collisionTarget.clear();
+    m_impl->collisionWanted.clear(); m_impl->groundEmpty.clear();
+    m_impl->groundSearchValid = false; m_impl->collisionDirty = true;
+    m_impl->discardUnused();
+}
+
+CollisionCoverage ProceduralGeneration::queryCollisionCoverage(const glm::vec3& fromFeet,
+    const glm::vec3& toFeet, float capsuleRadius, float capsuleHeight) const
+{
+    CollisionCoverage result;
+    result.enabled = m_impl && m_config.collisionEnabled;
+    if (!result.enabled) return result;
+    std::vector<CollisionCell> cells;
+    const bool complete = appendCollisionCorridor(cells, fromFeet, toFeet, capsuleRadius,
+        capsuleHeight, m_config.cellSize, m_impl->lod.cells);
+    result = m_impl->collision.coverage(cells, m_config.cellSize, m_impl->lod.cells);
+    result.ready = complete && result.ready;
+    return result;
+}
+
 void ProceduralGeneration::update(const glm::vec3& cameraPosition)
 {
     if (!m_impl) return;
@@ -673,6 +717,61 @@ void ProceduralGeneration::update(const glm::vec3& cameraPosition)
     {
         m_lastError = "Terrain camera position must be finite.";
         return;
+    }
+    if (m_config.collisionEnabled && s.collisionInterest)
+    {
+        const auto& interest = *s.collisionInterest;
+        auto demand = characterCollisionDemand(interest, m_config.cellSize, s.lod.cells);
+        if (interest.findGround)
+        {
+            const float extent = m_config.cellSize * s.lod.cells;
+            if (!s.groundSearchValid || glm::length(glm::vec2(interest.feet.x - s.groundSearchPosition.x,
+                interest.feet.z - s.groundSearchPosition.z)) > extent * .25f)
+            { s.groundEmpty.clear(); s.groundSearchPosition = interest.feet; s.groundSearchValid = true; }
+            // Visible nonempty chunk bounds locate possible surface bands,
+            // without inventing a CPU approximation of the GPU density field.
+            std::vector<float> bands;
+            for (const auto& mesh : s.visible)
+            {
+                if (interest.feet.x < mesh.origin[0] - interest.capsuleRadius ||
+                    interest.feet.x > mesh.origin[0] + mesh.extent + interest.capsuleRadius ||
+                    interest.feet.z < mesh.origin[2] - interest.capsuleRadius ||
+                    interest.feet.z > mesh.origin[2] + mesh.extent + interest.capsuleRadius) continue;
+                const auto count = static_cast<unsigned>(std::ceil(mesh.extent / extent));
+                for (unsigned i = 0; i < count && i < 1024; ++i)
+                    bands.push_back(mesh.origin[1] + (i + .5f) * extent);
+            }
+            std::sort(bands.begin(), bands.end(), [&](float a, float b)
+                { return std::abs(a - interest.feet.y) < std::abs(b - interest.feet.y); });
+            for (const float y : bands)
+            {
+                if (demand.size() >= MaximumCharacterCollisionCells) break;
+                std::vector<CollisionCell> column;
+                const glm::vec3 p(interest.feet.x, y, interest.feet.z);
+                appendCollisionCorridor(column, p, p, interest.capsuleRadius,
+                    interest.capsuleHeight, m_config.cellSize, s.lod.cells);
+                for (const auto& cell : column)
+                {
+                    const ChunkKey key{cell, 0, 0};
+                    if (s.groundEmpty.count(key) || std::find(demand.begin(), demand.end(), cell) != demand.end()) continue;
+                    if (demand.size() >= MaximumCharacterCollisionCells) break;
+                    demand.push_back(cell);
+                }
+            }
+        }
+        else { s.groundEmpty.clear(); s.groundSearchValid = false; }
+        if (demand != s.collisionDemand)
+        {
+            s.collisionDemand = std::move(demand);
+            s.collisionWanted.clear(); s.collisionTarget.clear();
+            for (const auto& cell : s.collisionDemand)
+            {
+                const ChunkKey key{cell, 0, 0};
+                s.collisionWanted.insert(key); s.collisionTarget.push_back(key);
+            }
+            s.collisionDirty = true;
+            s.discardUnused();
+        }
     }
     // Idle terrain needs neither binding queries nor a full selection walk.
     std::optional<ComputeState> computeState;
@@ -689,16 +788,18 @@ void ProceduralGeneration::update(const glm::vec3& cameraPosition)
             const ChunkKey key = pending->second;
             s.pending.erase(pending);
             s.submitted.erase(key);
-            if (!s.wanted.count(key)) { s.gpu.release(result.mesh); continue; }
+            if (!s.wanted.count(key) && !s.collisionWanted.count(key)) { s.gpu.release(result.mesh); continue; }
             if (result.status == CompletionStatus::Ready || result.status == CompletionStatus::Empty)
             {
                 s.ready.emplace(key, Impl::ReadyChunk{result.mesh, result.hasMarineSurface});
+                if (result.status == CompletionStatus::Empty && s.groundSearchValid && s.collisionWanted.count(key))
+                    s.groundEmpty.insert(key);
                 s.collisionDirty = true;
             }
             else if (result.status == CompletionStatus::Failed)
             {
                 m_lastError = result.error.empty() ? "GPU terrain generation failed." : result.error;
-                failed = true;
+                if (s.wanted.count(key)) failed = true;
             }
         }
     };
@@ -876,7 +977,24 @@ void ProceduralGeneration::update(const glm::vec3& cameraPosition)
                 [&s](const ChunkKey& key) { return s.ready.count(key) != 0; })) break;
         }
         const auto before = dispatched;
-        if (!failed) for (const auto& key : s.target)
+        // Physics demand uses the same mesher, resident allocation and frame
+        // dispatch cap. Reserve half of available starts for visual progress;
+        // with a one-job cap alternate whenever both queues need work.
+        std::vector<ChunkKey> dispatchOrder;
+        const bool collisionWork = std::any_of(s.collisionTarget.begin(), s.collisionTarget.end(),
+            [&s](const ChunkKey& key) { return s.needsCollisionMesh(key) && !s.ready.count(key) && !s.submitted.count(key); });
+        const bool visualWork = std::any_of(s.target.begin(), s.target.end(),
+            [&s](const ChunkKey& key) { return !s.ready.count(key) && !s.submitted.count(key); });
+        const auto collisionAllowance = visualWork ? (std::max)(1u, m_config.maxChunksPerFrame / 2u) : m_config.maxChunksPerFrame;
+        unsigned collisionAdded = 0;
+        if (!(visualWork && m_config.maxChunksPerFrame == 1 && s.collisionFairTurn))
+            for (const auto& key : s.collisionTarget)
+                if (s.needsCollisionMesh(key) && !s.ready.count(key) && !s.submitted.count(key) && collisionAdded++ < collisionAllowance)
+                    dispatchOrder.push_back(key);
+        dispatchOrder.insert(dispatchOrder.end(), s.target.begin(), s.target.end());
+        if (collisionWork && visualWork && m_config.maxChunksPerFrame == 1 && pass == 0)
+            s.collisionFairTurn = !s.collisionFairTurn;
+        if (!failed) for (const auto& key : dispatchOrder)
         {
             if (s.ready.count(key) || s.submitted.count(key)) continue;
             if (dispatched >= m_config.maxChunksPerFrame
@@ -894,7 +1012,7 @@ void ProceduralGeneration::update(const glm::vec3& cameraPosition)
                 if (!s.gpu.lastError().empty())
                 {
                     m_lastError = s.gpu.lastError();
-                    failed = true;
+                    if (s.wanted.count(key)) failed = true;
                 }
                 break;
             }
@@ -929,24 +1047,45 @@ void ProceduralGeneration::update(const glm::vec3& cameraPosition)
             {
                 if (key.lod != 0) return;
                 const auto found = s.ready.find(key);
-                if (found == s.ready.end() || found->second.mesh.vertexCount == 0) return;
+                if (found == s.ready.end()) return;
                 ChunkKey spatialKey = key;
                 spatialKey.mask = 0;
                 if (s.collisionKeys.insert(spatialKey).second)
-                    s.collisionCandidates.push_back(found->second.mesh);
+                {
+                    MeshHandle candidate = found->second.mesh;
+                    if (!candidate.vertexCount)
+                    {
+                        candidate.lod = 0; candidate.extent = s.lod.cells * s.lod.baseSpacing;
+                        for (unsigned axis = 0; axis < 3; ++axis)
+                        {
+                            candidate.origin[axis] = key.origin[axis] * s.lod.baseSpacing;
+                            candidate.baseChunkCoordinate[axis] = key.origin[axis] / static_cast<int>(s.lod.cells);
+                        }
+                    }
+                    s.collisionCandidates.push_back(candidate);
+                }
             };
-            for (const auto& key : s.target) addCollision(key);
-            for (const auto& chunk : s.visibleSelection)
-                addCollision({chunk.origin, chunk.lod, chunk.transitionMask});
+            if (s.collisionInterest) for (const auto& key : s.collisionTarget) addCollision(key);
+            else
+            {
+                for (const auto& key : s.target) addCollision(key);
+                for (const auto& chunk : s.visibleSelection)
+                    addCollision({chunk.origin, chunk.lod, chunk.transitionMask});
+            }
             s.collisionDirty = false;
         }
         const auto before = s.collision.stats();
-        if (changed || !s.collisionUpdated || cameraPosition != s.collisionPosition
+        const glm::vec3 position = s.collisionInterest ? s.collisionInterest->feet : cameraPosition;
+        if (changed || !s.collisionUpdated || position != s.collisionPosition
             || before.pendingReadbacks || before.pendingBuilds)
         {
-            s.collision.update(cameraPosition, s.collisionCandidates, s.gpu);
-            s.collisionPosition = cameraPosition;
+            s.collision.update(position, s.collisionCandidates, s.gpu,
+                s.collisionInterest ? &s.collisionDemand : nullptr, m_config.cellSize, s.lod.cells);
+            s.collisionPosition = position;
             s.collisionUpdated = true;
+            // CPU colliders own their geometry independently. Release extra
+            // GPU-only collision meshes once publication has completed.
+            s.discardUnused();
         }
     }
     const auto collision = s.collision.stats();

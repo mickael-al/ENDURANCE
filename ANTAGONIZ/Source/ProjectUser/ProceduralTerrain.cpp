@@ -9,6 +9,7 @@
 #include "EnduranceTerrainMaterialPanel.hpp"
 #include "EnduranceTerrainMaterialSerialization.hpp"
 #include "Editor.hpp"
+#include "ProjectData.hpp"
 #include "Engine.hpp"
 #include "RenderingEngine.hpp"
 #include "PointeurClass.hpp"
@@ -16,6 +17,18 @@
 #include <algorithm>
 #include <exception>
 #include <iostream>
+
+namespace { ProceduralTerrainComponent* activeTerrain = nullptr; }
+
+ProceduralTerrainComponent* ProceduralTerrainComponent::active() { return activeTerrain; }
+void ProceduralTerrainComponent::setCollisionInterest(const ProceduralTerrain::CollisionInterest& interest)
+{ if (m_generator) m_generator->setCollisionInterest(interest); }
+void ProceduralTerrainComponent::clearCollisionInterest()
+{ if (m_generator) m_generator->clearCollisionInterest(); }
+ProceduralTerrain::CollisionCoverage ProceduralTerrainComponent::queryCollisionCoverage(
+    const glm::vec3& fromFeet, const glm::vec3& toFeet, float radius, float height) const
+{ return m_generator ? m_generator->queryCollisionCoverage(fromFeet, toFeet, radius, height)
+                     : ProceduralTerrain::CollisionCoverage{}; }
 
 // Register in this translation unit only, so including the component header
 // cannot create duplicate factories or duplicate JSON specializations.
@@ -51,9 +64,9 @@ void ProceduralTerrainComponent::start()
     m_pc = Ge::Engine::getPtrClassAddr();
     Ge::Editor* editor = Ge::Editor::instance();
     SceneData* scene = editor != nullptr ? editor->getCurrentSceneData() : nullptr;
-    if (scene == nullptr || m_pc == nullptr || m_pc->cameraManager == nullptr)
+    if (m_pc == nullptr || m_pc->cameraManager == nullptr)
     {
-        m_error = "Terrain requires an active scene and camera manager.";
+        m_error = "Terrain requires an initialized engine and camera manager.";
         std::cerr << "[Terrain initialization] " << m_error << std::endl;
         return;
     }
@@ -90,6 +103,17 @@ void ProceduralTerrainComponent::start()
         config.objects.enabled=false; // Catalogue failure must not disable terrain.
     try
     {
+        if (!scene)
+        {
+            // SceneManager owns runtime Scene objects, which do not expose
+            // SceneData. Terrain only needs this context for stable scene
+            // identity; GPU/physics resources remain owned by the generator.
+            m_runtimeScene = std::make_unique<SceneData>();
+            m_runtimeScene->name = "Procedural terrain runtime";
+            m_runtimeScene->freeCamPos = glm::vec3(0.0f);
+            m_runtimeScene->freeCamRot = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+            scene = m_runtimeScene.get();
+        }
         m_generator = std::make_unique<ProceduralGeneration>(*scene, seed);
         if (!m_generator->initialize(config))
         {
@@ -102,6 +126,7 @@ void ProceduralTerrainComponent::start()
         m_error = error.what();
         m_generator.reset();
     }
+    if (m_generator) activeTerrain = this;
     if (!m_generator)
         std::cerr << "[Terrain initialization] Failed: " << m_error << std::endl;
     else if (m_pc->renderingEngine)
@@ -168,6 +193,7 @@ void ProceduralTerrainComponent::update()
 
 void ProceduralTerrainComponent::stop()
 {
+    if (activeTerrain == this) activeTerrain = nullptr;
     // Unregister before releasing geometry/programs. shutdown() is idempotent,
     // so an explicit Stop followed by component destruction is safe.
     if (m_pc && m_pc->renderingEngine)
@@ -175,6 +201,7 @@ void ProceduralTerrainComponent::stop()
     m_sea.reset();
     m_trees.reset(); // Uses the generator's published GPU buffer; detach first.
     m_generator.reset();
+    m_runtimeScene.reset(); // The generator held a reference to this context.
     m_pc = nullptr;
 }
 

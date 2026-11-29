@@ -28,11 +28,7 @@ layout(std430, binding = 2) buffer UniformBufferMaterials
     StructUBM ubm[];
 } materialData;
 
-struct ClothVertex { vec4 position; vec4 normal; vec4 tangent; };
-layout(std430, binding = 6) readonly buffer DeformedCloth
-{
-    ClothVertex vertex[];
-} cloth;
+#include "Cloth/cloth_presentation.glsl"
 
 uniform int offsetUbo;
 uniform int offsetShadow;
@@ -44,7 +40,8 @@ void main()
     int imaterial = objectData.ubo[offsetUbo + gl_InstanceID].mat_index;
     fragTexCoord = materialData.ubm[imaterial].offset
         + a_TexCoords * materialData.ubm[imaterial].tilling;
-    vec4 worldPosition = objectData.ubo[offsetUbo + gl_InstanceID].ubo
-        * cloth.vertex[gl_VertexID].position;
+    mat4 currentSkin;
+    vec4 worldPosition = geClothWorldPosition(cloth.vertex[gl_VertexID],
+        objectData.ubo[offsetUbo + gl_InstanceID].ubo, currentSkin);
     gl_Position = shadowData.s[offsetShadow].projview * worldPosition;
 }

@@ -19,6 +19,10 @@ void require(bool value,const std::string& message){if(!value)throw std::runtime
 unsigned frame=0,submittedThisFrame=0,delay=6;
 unsigned pollsThisFrame=0,dispatchesThisFrame=0,peakPolls=0,peakDispatches=0;
 bool instantGpu=false;
+bool forceNonempty=false;
+bool holdCollisionPublication=false;
+std::vector<ChunkRequest> collisionPhaseRequests;
+bool recordCollisionRequests=false;
 unsigned lastDrawProgram=0;
 std::uint64_t submissions=0;bool failNext=false,failAfterDispatch=false,invalidRelease=false,holdCompletions=false;
 const ProceduralGeneration* failingGenerator=nullptr;
@@ -37,6 +41,7 @@ bool GpuMesher::submit(const ChunkRequest& request,std::uint64_t token){
  auto& s=*m_impl;if(s.jobs.size()>=s.config.maxInFlight)return false;
  for(const auto& j:s.jobs)Test::require(j.token!=token,"duplicate live token");
  s.jobs.push_back({request,token,Test::frame+Test::delay});
+ if(Test::recordCollisionRequests)Test::collisionPhaseRequests.push_back(request);
  ++s.stats.pendingJobs;++Test::submittedThisFrame;++Test::submissions;return true;
 }
 void GpuMesher::dispatchQueued(){
@@ -54,7 +59,7 @@ void GpuMesher::poll(std::vector<Completion>& out){
 #endif
  for(auto it=s.jobs.begin();it!=s.jobs.end();){
   if(Test::holdCompletions || !it->dispatched || it->readyFrame>Test::frame){++it;continue;}
-  const bool empty=Test::instantGpu && ((unsigned(it->request.origin[0]/64)
+  const bool empty=Test::instantGpu && !Test::forceNonempty && ((unsigned(it->request.origin[0]/64)
    +unsigned(it->request.origin[1]/64)+unsigned(it->request.origin[2]/64))&3u)==0;
   // Instant GPU still has separate count and emit fences. One poll may start
   // emission, never finish that newly emitted job; empty counts finish early.
@@ -101,11 +106,34 @@ unsigned int GpuMesher::objectInstanceBuffer()const noexcept{return 0;}
 const std::vector<ObjectBlock>& GpuMesher::objectBlocks()const noexcept{static const std::vector<ObjectBlock> empty;return empty;}
 ObjectPlacementStats GpuMesher::objectStats()const noexcept{return {};}
 const std::string& GpuMesher::objectError()const noexcept{static const std::string empty;return empty;}
-struct CollisionCache::Impl {std::string error;};
+struct CollisionCache::Impl {
+ std::string error;bool enabled=false;std::set<CollisionCell> records;
+ std::map<CollisionCell,unsigned> pending;
+};
 CollisionCache::CollisionCache():m_impl(new Impl){}CollisionCache::~CollisionCache()=default;
-bool CollisionCache::initialize(Ge::PhysicsWraper*,const CollisionConfig&){return true;}
-void CollisionCache::update(const glm::vec3&,const std::vector<MeshHandle>&,const GpuMesher&){}
-void CollisionCache::shutdown()noexcept{}CollisionStats CollisionCache::stats()const noexcept{return {};}
+bool CollisionCache::initialize(Ge::PhysicsWraper*,const CollisionConfig&){m_impl->enabled=true;return true;}
+void CollisionCache::update(const glm::vec3&,const std::vector<MeshHandle>& meshes,const GpuMesher& gpu,
+ const std::vector<CollisionCell>* demand,float spacing,std::uint32_t){
+ auto& s=*m_impl;
+ for(const auto& mesh:meshes){
+  Test::require(mesh.lod==0,"collision received a coarse visual mesh");
+  CollisionCell key{};for(unsigned a=0;a<3;++a)key[a]=static_cast<int>(std::lround(mesh.origin[a]/spacing));
+  if(demand && std::find(demand->begin(),demand->end(),key)==demand->end())continue;
+  if((mesh.vertexCount&&!gpu.valid(mesh))||s.records.count(key))continue;
+  s.pending.emplace(key,Test::frame+6);
+ }
+ if(!Test::holdCollisionPublication)for(auto it=s.pending.begin();it!=s.pending.end();){
+  if(it->second>Test::frame){++it;continue;}s.records.insert(it->first);it=s.pending.erase(it);
+ }
+}
+CollisionCoverage CollisionCache::coverage(const std::vector<CollisionCell>& cells,float,std::uint32_t)const{
+ CollisionCoverage r;r.enabled=m_impl->enabled;r.requiredChunks=static_cast<unsigned>(cells.size());
+ for(const auto& cell:cells)r.residentChunks+=m_impl->records.count(cell)!=0;
+ r.ready=r.enabled&&!cells.empty()&&r.requiredChunks==r.residentChunks;return r;
+}
+bool CollisionCache::containsCell(const CollisionCell& cell,float,std::uint32_t)const{return m_impl->records.count(cell)!=0;}
+void CollisionCache::shutdown()noexcept{m_impl->enabled=false;m_impl->pending.clear();m_impl->records.clear();}
+CollisionStats CollisionCache::stats()const noexcept{CollisionStats r;r.residentChunks=m_impl->records.size();r.pendingBuilds=m_impl->pending.size();return r;}
 const std::string& CollisionCache::lastError()const noexcept{return m_impl->error;}
 }
 
@@ -127,7 +155,7 @@ void checkCoverage(const std::vector<LodChunk>& chunks){
  }
 }
 std::set<Id> expected(const glm::vec3& camera,const ProceduralGeneration::Config& c){
- LodConfig l;l.baseSpacing=c.cellSize;l.maxLod=c.maxLod;l.viewDistance=c.viewDistance;l.splitDistanceFactor=c.lodDistanceFactor;l.maxLeaves=c.maxSelectedChunks;l.fullResolutionRadius=0;
+ LodConfig l;l.baseSpacing=c.cellSize;l.maxLod=c.maxLod;l.viewDistance=c.viewDistance;l.splitDistanceFactor=c.lodDistanceFactor;l.maxLeaves=c.maxSelectedChunks;l.fullResolutionRadius=c.collisionEnabled?c.collisionRadius:0;
  auto bounds=fieldHeightBounds(c.field);
  if(c.field.mode==FieldMode::Terrain){bounds.minimumY=(std::min)(bounds.minimumY,c.field.seaLevel);bounds.maximumY=(std::max)(bounds.maximumY,c.field.seaLevel);}
  const float pad=std::ldexp(c.cellSize,int(c.maxLod));l.minimumY=bounds.minimumY-pad;l.maximumY=bounds.maximumY+pad;
@@ -183,6 +211,57 @@ Metrics settle(ProceduralGeneration& g,Ge::Camera& camera,bool recovering=false)
  throw std::runtime_error("scheduler did not converge");
 }
 void json(const Metrics& m){std::cout<<"{\"frames\":"<<m.frames<<",\"unfinished_zero_job_frames\":"<<m.emptyAfterStart<<",\"publication_zero_job_frames\":"<<m.publicationEmpty<<",\"publication_refilled_frames\":"<<m.publicationRefilled<<",\"publications\":"<<m.publications<<",\"submitted_chunks\":"<<m.submitted<<"}";}
+#ifdef TERRAIN_CHARACTER_COLLISION
+void checkCharacterCollision(SceneData& scene,Ge::Camera& camera){
+ ProceduralGeneration::Config c;c.field.mode=FieldMode::Plane;c.maxLod=1;c.viewDistance=128;
+ c.maxSelectedChunks=512;c.maxResidentChunks=1024;c.maxChunksPerFrame=2;c.maxInFlight=4;
+ c.collisionEnabled=true;c.collisionRadius=64;
+ ProceduralGeneration g(scene,1337);require(g.initialize(c),g.getLastError());
+ camera.setPosition({1,18,3});CollisionInterest interest;
+ interest.feet={8192,137,-8192};interest.velocity={110,0,0};interest.capsuleRadius=.22f;
+ interest.hasAnchor=true;interest.anchor={-8192,400,0};
+ interest.hasAim=true;interest.aimOrigin=interest.feet+glm::vec3(0,1.5f,-6);
+ interest.aimEnd=interest.aimOrigin+glm::vec3(0,0,120);
+ recordCollisionRequests=true;collisionPhaseRequests.clear();holdCollisionPublication=true;
+ g.setCollisionInterest(interest);
+ require(!g.queryCollisionCoverage(interest.feet,interest.feet,2.72f,1.7f).ready,"Missing collision was immediately ready");
+ for(unsigned i=0;i<250;++i)step(g,camera);
+ require(g.getStats().pendingCollisionJobs>0,"Character demand never reached publication queue");
+ require(!g.queryCollisionCoverage(interest.feet,interest.feet,2.72f,1.7f).ready,"GPU completion bypassed physics publication");
+ const auto demand=characterCollisionDemand(interest,1,64);
+ for(const auto& cell:demand)require(std::any_of(collisionPhaseRequests.begin(),collisionPhaseRequests.end(),[&](const ChunkRequest& request){
+  return request.origin==cell&&request.lod==0&&request.transitionMask==0;}),"Character demand was omitted or emitted at visual LOD");
+ holdCollisionPublication=false;
+ bool complete=false;
+ for(unsigned i=0;i<1000;++i){step(g,camera);
+  complete=g.queryCollisionCoverage(interest.feet,interest.feet+glm::vec3(96,0,0),2.72f,1.7f).ready &&
+   g.queryCollisionCoverage(interest.anchor,interest.anchor,.5f,1.7f).ready &&
+   g.queryCollisionCoverage(interest.aimOrigin,interest.aimEnd,.5f,.5f).ready;
+  if(complete&&!g.getStats().rebuilding&&!g.getStats().pendingJobs)break;
+ }
+ require(complete,"Published character/anchor demand never became ready");
+ require(g.getStats().residentChunks==g.getStats().visibleChunks,"Collision-only GPU meshes stayed resident after Bullet publication");
+ const auto oldSubmissions=submissions;
+ for(unsigned i=0;i<25;++i)step(g,camera);
+ require(submissions==oldSubmissions,"Retired collision GPU meshes regenerated despite resident CPU geometry");
+ require(identities(published(g))==expected(camera.getPosition(),c),"Character demand modified visual LOD coverage");
+ g.clearCollisionInterest();g.shutdown();recordCollisionRequests=false;
+ // Initial feet can be hundreds of metres below the actual surface. Refine
+ // visible coarse surface bands, not only the empty cells around feet Y=0.
+ // The generic instant-GPU empty pattern is deliberately unrelated to the
+ // field and can erase this plane's entire coarse parent; keep its surface.
+ forceNonempty=true;c.field.baseHeight=384;c.viewDistance=1024;c.maxLod=4;
+ ProceduralGeneration spawn(scene,1337);require(spawn.initialize(c),spawn.getLastError());
+ interest={};interest.feet={1,0,3};interest.findGround=true;spawn.setCollisionInterest(interest);
+ complete=false;
+ for(unsigned i=0;i<2500;++i){step(spawn,camera);
+  complete=spawn.queryCollisionCoverage({1,384,3},{1,384,3},.3f,1.7f).ready;
+  if(complete)break;
+ }
+ require(complete,"Spawn ground search stayed at the initial empty height");
+ spawn.shutdown();forceNonempty=false;
+}
+#endif
 }
 
 int main(int argc,char** argv){
@@ -272,11 +351,15 @@ int main(int argc,char** argv){
            <<",\"stale_plans_discarded\":"<<s.stalePlansDiscarded<<",\"planning_wait_frames\":"<<s.planningWaitFrames;
 #endif
   std::cout<<",\"peak_polls_per_update\":"<<peakPolls<<",\"peak_dispatches_per_update\":"<<peakDispatches;
-  std::cout<<",\"checks\":[\"actual update/worker\",\"submission budgets\",\"bounded polls/dispatches\",\"published seams\",\"moving camera\",\"failure invalidation\",\"idle stability\"]}"<<'\n';
+  std::cout<<",\"checks\":[\"actual update/worker\",\"submission budgets\",\"bounded polls/dispatches\",\"published seams\",\"moving camera\",\"failure invalidation\",\"idle stability\"";
   g.shutdown();
 #ifdef TERRAIN_SEA_STREAMING
   checkStoppedSea(g);
 #endif
+#ifdef TERRAIN_CHARACTER_COLLISION
+  if(!baseline){checkCharacterCollision(scene,camera);std::cout<<",\"character collision priority/readiness/GPU retirement\"";}
+#endif
+  std::cout<<"]}"<<'\n';
   return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL scheduler: "<<e.what()<<'\n';return 1;}
 }

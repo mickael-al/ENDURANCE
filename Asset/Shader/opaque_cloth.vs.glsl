@@ -30,15 +30,11 @@ layout(std430, binding = 2) buffer UniformBufferMaterials
     StructUBM ubm[];
 } materialData;
 
-// Binding 4/5 remain available for the material's shared skeletal palette.
-// Cloth geometry is private to this actor and this ShapeBufferBase.
-struct ClothVertex { vec4 position; vec4 normal; vec4 tangent; };
-layout(std430, binding = 6) readonly buffer DeformedCloth
-{
-    ClothVertex vertex[];
-} cloth;
+#include "Cloth/cloth_presentation.glsl"
 
 uniform int offsetUbo;
+layout(location = 1) in vec3 a_Normal;
+layout(location = 2) in vec3 a_Tangents;
 layout(location = 4) in vec2 a_TexCoords;
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 Color;
@@ -56,15 +52,26 @@ void main()
     imaterial = objectData.ubo[offsetUbo + gl_InstanceID].mat_index;
     fragTexCoord = materialData.ubm[imaterial].offset
         + a_TexCoords * materialData.ubm[imaterial].tilling;
-    vec4 worldPosition = model * deformed.position;
+    mat4 currentSkin;
+    vec4 worldPosition = geClothWorldPosition(deformed, model, currentSkin);
     WorldPos = worldPosition.xyz;
     vec4 viewPosition = ubc.view * worldPosition;
     ViewPos = viewPosition.xyz;
     Color = vec3(1.0);
-    mat3 tangentMatrix = mat3(model);
-    vec3 N = normalize(transpose(inverse(tangentMatrix)) * deformed.normal.xyz);
-    vec3 T = normalize(tangentMatrix * deformed.tangent.xyz);
-    T = normalize(T - dot(T, N) * N);
+    mat3 tangentMatrix = mat3(cloth.sourceWorld);
+    vec3 N = geClothUnit(transpose(inverse(tangentMatrix)) * deformed.normal.xyz, vec3(0.0, 1.0, 0.0));
+    vec3 T = geClothUnit(tangentMatrix * deformed.tangent.xyz, vec3(1.0, 0.0, 0.0));
+    float pin = geClothPinWeight(deformed);
+    if (pin > 0.0)
+    {
+        mat3 skinBasis = mat3(currentSkin);
+        vec3 skinN = geClothUnit(transpose(inverse(skinBasis)) * a_Normal, N);
+        vec3 skinT = geClothUnit(skinBasis * a_Tangents, T);
+        N = geClothUnit(mix(N, skinN, pin), skinN);
+        T = geClothUnit(mix(T, skinT, pin), skinT);
+    }
+    T = geClothUnit(T - dot(T, N) * N,
+        geClothUnit(cross(abs(N.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0), N), vec3(1, 0, 0)));
     TBN = mat3(T, normalize(cross(N, T)) * deformed.tangent.w, N);
     gl_Position = ubc.proj * viewPosition;
 }

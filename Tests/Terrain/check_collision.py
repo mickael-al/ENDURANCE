@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--glew-object', required=True, type=Path)
+    parser.add_argument('--fast-math', action='store_true')
     args = parser.parse_args()
     bullet = ROOT / 'ThirdParty/Bullet3/src'
     sources = [
@@ -41,6 +42,8 @@ def main():
                    str(ROOT / 'Tests/Terrain/check_collision.cpp'),
                    str(ROOT / 'ANTAGONIZ/Source/Miscellaneous/ProceduralTerrainCollision.cpp')]
         command.extend(str(bullet / source) for source in sources)
+        if args.fast_math:
+            command.append('-ffast-math')
         command.extend([str(args.glew_object.resolve()), '-l:libGL.so.1', '-l:libEGL.so.1',
                         '-o', str(library)])
         subprocess.run(command, check=True)

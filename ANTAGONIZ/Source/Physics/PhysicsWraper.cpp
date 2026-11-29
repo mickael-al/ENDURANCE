@@ -63,6 +63,30 @@ namespace Ge
 		return m_pe->isPaused();
 	}
 
+	CharacterTaskToken PhysicsWraper::addCharacterTask(CharacterPhysicsTask::Callback callback)
+	{
+		if (!callback || m_pe == nullptr || m_queue == nullptr) return {};
+		auto task = std::make_shared<CharacterPhysicsTask>(std::move(callback));
+		auto command = std::make_unique<MethodCommand<PhysicsEngine, CharacterTaskToken>>(
+			m_pe, &PhysicsEngine::registerCharacterTask, task);
+		m_queue->push(command.get());
+		command.release();
+		return task;
+	}
+
+	void PhysicsWraper::removeCharacterTask(CharacterTaskToken task)
+	{
+		if (!task) return;
+		// Prevent a queued registration or the next tick immediately; an already
+		// executing callback owns its shared closure until it returns normally.
+		task->active.store(false, std::memory_order_release);
+		if (m_pe == nullptr || m_queue == nullptr) return;
+		auto command = std::make_unique<MethodCommand<PhysicsEngine, CharacterTaskToken>>(
+			m_pe, &PhysicsEngine::unregisterCharacterTask, std::move(task));
+		m_queue->push(command.get());
+		command.release();
+	}
+
 	RigidWraper* PhysicsWraper::AllocateRigidbody(std::shared_ptr<CollisionShape> shape, bool hasInertia)
 	{
 		std::promise<RigidBody*> * promise = new std::promise<RigidBody*>();

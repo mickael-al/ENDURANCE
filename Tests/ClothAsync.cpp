@@ -10,6 +10,7 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#include <future>
 #include <glm/gtc/matrix_transform.hpp>
 #include "SkinnedCloth.hpp"
 #include "ShapeBufferSkeleton.hpp"
@@ -38,10 +39,20 @@ void check(bool condition,const char* message) {
 }
 bool finite(const glm::vec3& v) { return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z); }
 std::vector<unsigned char> bytes(const Ge::SkinnedCloth& cloth) { return ClothTest::buffers.at(cloth.getBufferID(0)); }
+std::vector<unsigned char> geometryBytes(const Ge::SkinnedCloth& cloth) {
+    const auto all=bytes(cloth);
+    return {all.begin()+sizeof(Ge::ClothRenderHeader),all.end()};
+}
+Ge::ClothRenderHeader header(const Ge::SkinnedCloth& cloth) {
+    Ge::ClothRenderHeader result;const auto all=bytes(cloth);
+    std::memcpy(&result,all.data(),sizeof(result));return result;
+}
 void geometry(const Ge::SkinnedCloth& cloth) {
     check(!cloth.renderVertices().empty(),"empty completed geometry");
     for(const auto& vertex:cloth.renderVertices()) {
         check(finite(glm::vec3(vertex.position))&&finite(glm::vec3(vertex.normal))&&finite(glm::vec3(vertex.tangent)),"torn/nonfinite output snapshot");
+        check(finite(glm::vec3(vertex.worldVelocity))&&glm::length(glm::vec3(vertex.worldVelocity))<=300.001f,"invalid/unbounded presentation velocity");
+        check(vertex.normal.w>=0&&vertex.normal.w<=1,"attachment presentation mask outside unit interval");
         check(std::abs(glm::length(glm::vec3(vertex.normal))-1)<.002f,"invalid completed normal");
     }
 }
@@ -92,10 +103,88 @@ struct Fixture {
 };
 }
 
-int main(int argc, char**) {
+int main(int argc, char** argv) {
     std::cout<<std::unitbuf;std::cerr<<std::unitbuf;
     std::cout<<"PHASE fixture construction"<<std::endl;
     try {
+        // A two-edge ribbon gives independently calculable world-space strain.
+        // Uniform 110m/s travel is safe while it can be predicted, but neither a
+        // 33-100ms stale sample nor a finite impulse may produce a long spike.
+        {
+            const std::vector<glm::vec3> rest{{0,1,0},{0,.9f,0},{0,.8f,0}};
+            std::vector<glm::vec3> velocity(3,glm::vec3(110,0,0)),targets=rest,scratch;
+            const std::vector<float> pins{1,.5f,0};
+            const std::vector<Ge::ClothPresentationEdge> edges{{0,1,.1f},{1,2,.1f}};
+            const auto coherent=[&](float age){return Ge::coherentClothPresentation(rest,velocity,targets,pins,edges,age,1,.02f,scratch);};
+            for(float age:{1.f/120,1.f/60,1.f/30}) {
+                targets=rest;for(auto& point:targets)point.x+=110*age;
+                check(coherent(age),"coherent fast translation unnecessarily disabled physical inertia");
+            }
+            for(float age:{.04f,.06f,.099f,.1f}) {
+                targets=rest;for(auto& point:targets)point.x+=110*age;
+                check(!coherent(age),"stale fast cloth stretched toward current attachments");
+            }
+            targets=rest;velocity.assign(3,glm::vec3(0));
+            check(coherent(.099f),"stationary delayed cloth was rejected despite unchanged physical edges");
+            velocity[2]=glm::vec3(10000,0,0);
+            check(!coherent(1.f/60),"finite contact impulse escaped presentation strain guard");
+            velocity.assign(3,glm::vec3(0));
+            targets[0].x=3;
+            check(!coherent(0),"fresh but displaced current attachment stretched cloth");
+            // A finely subdivided 0.5m rope can pass every edge allowance while
+            // extending 2m overall. Its material path to the hard pin forbids it.
+            std::vector<glm::vec3> rope(101),ropeVelocity(101,glm::vec3(0)),ropeTargets(101,glm::vec3(0));
+            std::vector<float> ropePins(101,0);ropePins[0]=1;
+            std::vector<Ge::ClothPresentationEdge> ropeEdges,ropeTethers;
+            for(unsigned i=1;i<rope.size();++i) {
+                rope[i]=glm::vec3(.02f*i,0,0);
+                ropeEdges.push_back({i-1,i,.005f});ropeTethers.push_back({i,0,.005f*i});
+            }
+            check(Ge::coherentClothPresentation(rope,ropeVelocity,ropeTargets,ropePins,ropeEdges,0,1,.02f,scratch),
+                "fine-rope fixture should isolate accumulated rather than local edge strain");
+            check(!Ge::coherentClothPresentation(rope,ropeVelocity,ropeTargets,ropePins,ropeEdges,0,1,.02f,scratch,ropeTethers),
+                "accumulated rope extension escaped material-length attachment bounds");
+            check(!Ge::coherentClothPresentation(rope,ropeVelocity,ropeTargets,ropePins,ropeEdges,0,1,
+                Ge::clothPresentationMargin(1.14f,.135f),scratch,ropeTethers),
+                "body contact clearance accumulated into a multi-metre ribbon");
+            // Invalid data must still fall back when the render caller enables
+            // fast math. Test inputs and arithmetic overflow independently.
+            targets=rest;velocity.assign(3,glm::vec3(0));
+            for(float invalid:{std::numeric_limits<float>::quiet_NaN(),
+                std::numeric_limits<float>::infinity(),-std::numeric_limits<float>::infinity()}) {
+                targets[0].x=invalid;
+                check(!coherent(0),"nonfinite skin target escaped presentation validation");
+                targets=rest;velocity[2].x=invalid;
+                check(!coherent(0),"nonfinite physical velocity escaped presentation validation");
+                velocity.assign(3,glm::vec3(0));
+                check(!coherent(invalid),"nonfinite prediction age escaped presentation validation");
+                auto badPins=pins;badPins[1]=invalid;
+                check(!Ge::coherentClothPresentation(rest,velocity,targets,badPins,edges,0,1,.02f,scratch),
+                    "nonfinite attachment weight escaped presentation validation");
+                auto badPositions=rest;badPositions[2].z=invalid;
+                check(!Ge::coherentClothPresentation(badPositions,velocity,targets,pins,edges,0,1,.02f,scratch),
+                    "nonfinite proxy position escaped presentation validation");
+                auto badEdges=edges;badEdges[0].restLength=invalid;
+                check(!Ge::coherentClothPresentation(rest,velocity,targets,pins,badEdges,0,1,.02f,scratch),
+                    "nonfinite material bound escaped presentation validation");
+            }
+            velocity[2].x=std::numeric_limits<float>::max();
+            check(!coherent(1.f/60),"squared speed overflow escaped presentation validation");
+            auto transported=rest;for(auto& point:transported)point.z+=110.f/60;
+            Ge::clothPresentationVelocities(transported,rest,1.f/60,velocity);
+            for(const auto& value:velocity)check(std::abs(value.z-110)<.001f,
+                "presentation lost transport suppressed by separation-only kinetic contacts");
+            Ge::clothPresentationVelocities(transported,{},1.f/60,velocity);
+            for(const auto& value:velocity)check(glm::dot(value,value)==0,
+                "reset presentation extrapolated across an unrelated old generation");
+            Ge::clothPresentationVelocities(transported,rest,0,velocity);
+            for(const auto& value:velocity)check(glm::dot(value,value)==0,"zero-time presentation injected velocity");
+            transported[2].z=10000;
+            Ge::clothPresentationVelocities(transported,rest,1.f/60,velocity);
+            check(std::abs(glm::length(velocity[2])-300)<.001f,"observed presentation velocity escaped its bound");
+            std::cout<<"PASS proxy presentation rejects delayed/impulsive ribbons while preserving coherent 110m/s travel\n";
+        }
+        if(argc>1 && std::strcmp(argv[1],"--presentation-only")==0) return EXIT_SUCCESS;
         ThreadPool pool(2);
         ThreadPool* sharedPool = argc > 1 ? &pool : nullptr;
         Fixture fixture;std::cout<<"PHASE fixture ready; bind two cloth instances"<<std::endl;Ge::SkinnedCloth first,second;ClothSettings settings;
@@ -128,11 +217,11 @@ int main(int argc, char**) {
 
         std::cout<<"PHASE overload producer"<<std::endl;
         const double beginning=first.asyncDiagnostics().gameSeconds;
-        auto prior=bytes(first);unsigned retained=0;const auto initialEpoch=first.currentEpoch();
+        auto prior=geometryBytes(first);unsigned retained=0;const auto initialEpoch=first.currentEpoch();
         for(unsigned i=0;i<250;++i) {
             fixture.first.pose[0]=glm::translate(glm::mat4(1),glm::vec3(float(i)*.00001f,0,0));
             check(first.update(.001f,heavyCaps),"input publication failed");
-            auto current=bytes(first);retained+=current==prior;prior=std::move(current);
+            auto current=geometryBytes(first);retained+=current==prior;prior=std::move(current);
         }
         eventually(first,heavyCaps,[&]{return first.asyncDiagnostics().gameSeconds>=beginning+.245;},"coalescing lost cumulative game time");
         check(first.currentEpoch()==initialEpoch,"ordinary pose changes reset worker");
@@ -224,6 +313,43 @@ int main(int argc, char**) {
         eventually(second,{},[&]{return second.outputReady();},"other instance failed after release");geometry(second);std::cout<<"PHASE join second worker"<<std::endl;second.release();std::cout<<"PHASE second joined"<<std::endl;
         check(ClothTest::buffers.empty(),"SSBO leak after worker joins");
         std::cout<<"PASS in-flight shutdown joins before mesh/GL release and other instance survives\n";
+
+        std::cout<<"PHASE deliberately stalled shared worker and current root"<<std::endl;
+        {
+            ThreadPool blockedPool(1);
+            std::promise<void> unblock,entered;
+            const auto gate=unblock.get_future().share();
+            blockedPool.enqueue(std::function<void()>([gate,&entered]{entered.set_value();gate.wait();}));
+            entered.get_future().wait();
+            Ge::SkinnedTransform moving(&fixture.buffer);
+            Ge::SkinnedCloth delayed;
+            struct ReleaseGate {
+                std::promise<void>& gate;
+                ~ReleaseGate(){try{gate.set_value();}catch(const std::future_error&) {}}
+            } releaseGate{unblock};
+            check(delayed.bind(fixture.mesh,&moving,settings),"delayed fixture bind failed");
+            delayed.setAutomaticTeleportReset(false);
+            check(delayed.startAsync(&blockedPool),"delayed pooled worker failed");
+            const auto sampledWorld=header(delayed).sourceWorld;
+            const auto sampledGeometry=geometryBytes(delayed);
+            moving.world=glm::translate(glm::mat4(1),glm::vec3(.02f,0,0));
+            moving.pose[0]=glm::translate(glm::mat4(1),glm::vec3(0,.002f,0));
+            for(unsigned i=0;i<5;++i)check(delayed.update(1.f/60,{}),"moving actor blocked on delayed simulation");
+            const auto aged=header(delayed);
+            check(same(aged.sourceWorld,sampledWorld)&&!same(aged.sourceWorld,moving.world),
+                "free cloth inherited the new root before its CPU simulation ran");
+            check(geometryBytes(delayed)==sampledGeometry,"presentation time rewrote delayed physical geometry");
+            check(aged.presentation.x>0&&aged.presentation.x<=1.f/30+.00001f,"snapshot prediction age is unbounded");
+            for(unsigned i=0;i<3;++i)check(delayed.update(1.f/60,{}),"stalled actor update failed");
+            check(!delayed.outputReady(),"arbitrarily stale cloth remained drawable instead of skinned fallback");
+            unblock.set_value();
+            eventually(delayed,{},[&]{return delayed.outputReady()&&same(delayed.snapshotWorld(),moving.world);},
+                "new completed snapshot did not recover from stale fallback");
+            delayed.reset();
+            check(!delayed.outputReady(),"explicit teleport left stale world-space cloth drawable");
+        }
+        check(ClothTest::buffers.empty(),"delayed presentation fixture leaked buffers");
+        std::cout<<"PASS delayed CPU sample retains world frame, bounded prediction, long-lag fallback and recovery\n";
 
         std::cout<<"PHASE worker allocation failure fixture"<<std::endl;
         Ge::SkinnedCloth failing;check(failing.bind(fixture.mesh,&fixture.second,settings)&&failing.startAsync(sharedPool),"failure fixture did not start");

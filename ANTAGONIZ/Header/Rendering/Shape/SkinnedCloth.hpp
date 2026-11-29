@@ -11,6 +11,7 @@
 
 #include "ClothSimulation.hpp"
 #include "PreparedClothContacts.hpp"
+#include "ClothPresentation.hpp"
 #include "Vertex.hpp"
 
 class ThreadPool;
@@ -64,6 +65,7 @@ namespace Ge
             std::uint32_t sample, particle;
             float weight;
         };
+        struct PresentationSkinTerm { std::uint32_t particle; std::uint16_t bone; glm::vec4 weightedRest; };
         struct ContactSample
         {
             ClothRenderEmbedding embedding;
@@ -86,6 +88,8 @@ namespace Ge
         std::vector<SkinSample> m_skinSamples;
         std::vector<std::uint32_t> m_renderToSkinSample;
         std::vector<TargetContribution> m_targetContributions;
+        std::vector<PresentationSkinTerm> m_presentationSkinTerms;
+        std::vector<ClothPresentationEdge> m_presentationEdges, m_presentationTethers;
         std::vector<unsigned char> m_activeSkinSamples;
         std::vector<std::uint32_t> m_hardSkinSamples;
         std::vector<ShapeRange> m_shapes;
@@ -102,11 +106,23 @@ namespace Ge
         float m_restDiagonal = 0.0f;
     };
 
+    // SSBO 6 begins with this header, then one vertex per original draw vertex.
+    // Geometry retains its sampled local frame; free cloth must not inherit a
+    // newer actor transform while its CPU simulation is still in flight.
+    struct ClothRenderHeader
+    {
+        glm::mat4 sourceWorld{1.0f};
+        // x: bounded extrapolation age in seconds; y: world velocity limit.
+        glm::vec4 presentation{0.0f, 300.0f, 0.0f, 0.0f};
+    };
+
     struct ClothRenderVertex
     {
         glm::vec4 position{0.0f};
+        // w is the continuous body-attachment weight, not a normal component.
         glm::vec4 normal{0.0f, 1.0f, 0.0f, 0.0f};
         glm::vec4 tangent{1.0f, 0.0f, 0.0f, 1.0f};
+        glm::vec4 worldVelocity{0.0f};
     };
 
     // Copied with a completed geometry snapshot; reading diagnostics never
@@ -178,7 +194,8 @@ namespace Ge
         void rebuildDeformationCache(const glm::mat4& world, float scale);
         void deform(const glm::mat4& world, const glm::mat4& inverseWorld,
             const std::vector<ClothCapsule>& capsules, const std::vector<ClothPlane>& planes);
-        void uploadBuffers(const std::vector<ClothRenderVertex>& vertices);
+        void uploadBuffers(const std::vector<ClothRenderVertex>& vertices, const glm::mat4& sourceWorld);
+        void updatePresentation(float deltaSeconds, const Frame& current);
         void workerLoop() noexcept;
         bool workerStep() noexcept;
         void scheduleAsync();
@@ -194,11 +211,12 @@ namespace Ge
         std::vector<float> m_tangentHandedness;
         std::vector<glm::vec3> m_surfaceNormals;
         std::vector<unsigned char> m_surfaceFrameValid;
-        std::vector<glm::vec3> m_contactPositions;
+        std::vector<glm::vec3> m_contactPositions, m_contactVelocities;
         std::vector<glm::vec4> m_localContactPositions, m_localSkinTargets;
         std::vector<glm::quat> m_nodeRotations;
         std::vector<glm::mat3> m_nodeMatrices;
         std::vector<glm::vec3> m_rotationInputPositions;
+        std::vector<glm::vec3> m_proxyPresentationVelocities;
         // Per-instance rest data transformed once at reset; immutable for
         // every reconstruction until the actor's bind scale/basis changes.
         std::vector<std::array<glm::vec3, 3>> m_contactOffsets;
@@ -216,7 +234,10 @@ namespace Ge
         std::shared_ptr<AsyncState> m_async;
         // Render-thread-owned presentation data, separate from CPU scratch.
         std::vector<ClothRenderVertex> m_presentedVertices;
+        std::vector<glm::vec3> m_presentedProxy, m_presentedVelocities;
+        std::vector<glm::vec3> m_presentationTargets, m_presentationScratch;
         ClothAsyncDiagnostics m_diagnostics;
+        ClothRenderHeader m_renderHeader;
         std::uint64_t m_epoch = 1, m_inputSequence = 0;
         double m_gameSeconds = 0.0;
         float m_submittedScale = 1.0f;
