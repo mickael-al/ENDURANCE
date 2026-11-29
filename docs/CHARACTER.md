@@ -35,7 +35,9 @@ Le mode déplacement recherche au contraire un sol et attend ses collisions.
 Un changement explicite de position dans l'inspecteur réinitialise la physique
 secondaire.
 
-La poussière des pas, ses recettes de biome et son budget sont décrits dans
+La poussière est projetée en cône puis entraînée par le vent. Le freinage glissé
+émet une traînée continue plus dense depuis les pieds qui touchent le terrain.
+Les recettes de biome et le budget sont décrits dans
 [Poussière des appuis](character-footsteps.md).
 
 `ENDURANCE/Scene/CharacterPreview.scene` fournit aussi une présentation isolée,

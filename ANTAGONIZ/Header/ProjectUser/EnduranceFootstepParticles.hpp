@@ -12,6 +12,7 @@ namespace EnduranceCharacter
 struct FootstepBurst
 {
     glm::vec3 point{0}, normal{0, 1, 0}, wind{0}, surfaceVelocity{0};
+    glm::vec3 travelVelocity{0}; // Support-relative motion sets the launch cone, never the anchor.
     glm::vec3 color{.5f};
     std::uint32_t seed = 0;
     float opacity = .3f, lifeSeconds = .8f;
@@ -19,6 +20,7 @@ struct FootstepBurst
     float lift = .25f, spread = .35f; // Metres per second.
     float speedStrength = 1.0f, density = 1.0f;
     unsigned grains = 4;
+    bool sliding = false;
 };
 struct FootstepParticleDiagnostics
 {
@@ -46,6 +48,9 @@ public:
     EnduranceFootstepParticles& operator=(const EnduranceFootstepParticles&) = delete;
     bool initialize(const ptrClass* engine);
     void update(float dt);
+    // Ambient air can change after birth; integrate its displacement per burst
+    // so an old cloud bends continuously instead of teleporting to a new wind.
+    void update(float dt, const glm::vec3& wind);
     bool emit(const EnduranceCharacter::FootstepBurst& burst);
     // Clear live effects on teleport/stop without rebuilding the pool. Counters
     // remain available until release/initialize, and dormant slots never draw.

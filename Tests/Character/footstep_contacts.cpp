@@ -132,14 +132,100 @@ void finiteGuards()
         }
     }
 }
+
+void scrapeCadenceAndGates()
+{
+    Fixture f;
+    f.state.braking = true;
+    f.state.velocity = f.state.relativeVelocity = {0, 0, 40};
+    const auto countAt = [&](CharacterAnimationMode mode, int rate)
+    {
+        FootstepScrapeEmitter emitter;
+        unsigned count = 0, sides[2]{};
+        std::uint64_t lastSequence = 0;
+        for (int frame = 0; frame < 2 * rate; ++frame)
+        {
+            const auto batch = emitter.update(mode, f.state, f.pose, 1.f / rate);
+            require(batch.count <= 2, "Scrape exceeded its per-frame budget");
+            for (unsigned i = 0; i < batch.count; ++i)
+            {
+                const auto& emission = batch.emissions[i];
+                require(emission.event.sequence > lastSequence && emission.event.foot < 2,
+                    "Scrape events reused seeds or invalid foot indices");
+                lastSequence = emission.event.sequence;
+                ++sides[emission.event.foot]; ++count;
+                require(emission.strength >= 0 && emission.strength <= 1 &&
+                    std::abs(emission.contact.point.y - .012f) < 1.e-5f,
+                    "Scrape intensity or projected surface was not bounded");
+            }
+        }
+        require(std::abs(int(sides[0]) - int(sides[1])) <= 1,
+            "Continuous scraping did not alternate available contact feet");
+        return count;
+    };
+    unsigned smallest = 10000, largest = 0;
+    for (int rate : {15, 30, 60, 120})
+    {
+        const unsigned slide = countAt(CharacterAnimationMode::SlideHold, rate);
+        const unsigned slow = countAt(CharacterAnimationMode::RunToWalk, rate);
+        require(slide > slow * 1.8f && slide >= 30 && slide <= 40,
+            "Fast sliding did not sustain a stronger, bounded emission than slow braking");
+        smallest = (std::min)(smallest, slide); largest = (std::max)(largest, slide);
+    }
+    require(largest - smallest <= 1, "Scrape density depended on presentation frame rate");
+
+    // One lifted foot must never emit just because the other is scraping.
+    auto raised = f; raised.pose.feetWorld[0].y += .3f;
+    FootstepScrapeEmitter oneFoot;
+    for (int frame = 0; frame < 120; ++frame)
+    {
+        const auto batch = oneFoot.update(CharacterAnimationMode::SlideHold, raised.state, raised.pose, 1.f / 60);
+        for (unsigned i = 0; i < batch.count; ++i)
+            require(batch.emissions[i].event.foot == 1, "A lifted slide foot emitted a grounded scrape");
+    }
+
+    for (int blocked = 0; blocked < 10; ++blocked)
+    {
+        FootstepScrapeEmitter emitter;
+        require(emitter.update(CharacterAnimationMode::SlideHold, f.state, f.pose, .016f).count > 0,
+            "Scrape failed to begin immediately on contact");
+        auto invalid = f;
+        auto mode = CharacterAnimationMode::SlideHold;
+        if (blocked == 0) invalid.state.braking = false;
+        if (blocked == 1) mode = CharacterAnimationMode::Sprint;
+        if (blocked == 2) { invalid.state.grounded = false; invalid.state.mode = LocomotionMode::Airborne; }
+        if (blocked == 3) invalid.state.waitingForCollision = true;
+        if (blocked == 4) invalid.state.spawnPending = true;
+        if (blocked == 5) invalid.state.relativeVelocity = glm::vec3(0);
+        if (blocked == 6) invalid.state.relativeVelocity = {0, 0, .7f};
+        if (blocked == 7) for (auto& p : invalid.state.footProbes) p.surface.kind = Ge::SurfaceKind::Generic;
+        if (blocked == 8) for (auto& p : invalid.state.footProbes) p.valid = false;
+        if (blocked == 9) for (auto& p : invalid.pose.feetWorld) p.y += .3f;
+        for (int frame = 0; frame < 60; ++frame)
+            require(emitter.update(mode, invalid.state, invalid.pose, .1f).count == 0,
+                "Ineligible idle/air/prop/raised-foot state emitted continuous dust");
+        const auto resumed = emitter.update(CharacterAnimationMode::SlideHold, f.state, f.pose, .001f);
+        require(resumed.count == 1, "Scraping replayed a backlog after missing terrain or pause");
+    }
+    FootstepScrapeEmitter times;
+    for (float dt : {0.f, -1.f, std::numeric_limits<float>::quiet_NaN(),
+        std::numeric_limits<float>::infinity()})
+        require(times.update(CharacterAnimationMode::SlideHold, f.state, f.pose, dt).count == 0,
+            "Invalid or paused simulation time emitted scrape particles");
+    require(times.update(CharacterAnimationMode::SlideHold, f.state, f.pose, 1000.f).count <= 2,
+        "A stalled frame produced an unbounded scrape catch-up");
+    times.reset();
+    require(times.update(CharacterAnimationMode::SlideHold, f.state, f.pose, .001f).count == 1,
+        "Reset retained scraping cadence from before a teleport");
+}
 }
 
 int main()
 {
     try
     {
-        geometry(); eligibility(); finiteGuards();
-        std::cout << "Footstep contacts passed: both feet, flat/slope projection, terrain provenance, low-foot validation, state/age exclusions and finite guards\n";
+        geometry(); eligibility(); finiteGuards(); scrapeCadenceAndGates();
+        std::cout << "Footstep contacts passed: both feet, flat/slope projection, terrain provenance, low-foot validation, state/age exclusions, finite guards and bounded contact-only scraping at 15/30/60/120Hz\n";
     }
     catch (const std::exception& error)
     { std::cerr << "Footstep contacts failed: " << error.what() << '\n'; return 1; }

@@ -166,6 +166,7 @@ struct EnduranceCharacterComponent::Impl
     EnduranceCharacter::CharacterAnimation animation;
     EnduranceCharacter::LocomotionPose locomotionPose;
     std::unique_ptr<EnduranceFootstepParticles> footsteps;
+    FootstepScrapeEmitter footstepScrapes;
     bool footstepSampleRequested = false;
     int lastFootstepBiome = -1;
     EnduranceCharacter::LocomotionState displayedMotion;
@@ -570,6 +571,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
     if (!finite(position)) return;
     m->gripYawOffset = 0.0f;
     if (m->footsteps) m->footsteps->clear();
+    m->footstepScrapes.reset();
     if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
     m->footstepSampleRequested = false;
     m->lastFootstepBiome = -1;
@@ -755,7 +757,11 @@ void EnduranceCharacterComponent::update()
             m->footstepSampleRequested = true;
         }
     }
-    else if (m->footsteps) m->footsteps->clear();
+    else
+    {
+        if (m->footsteps) m->footsteps->clear();
+        m->footstepScrapes.reset();
+    }
     if ((!footstepParticles || !movementEnabled || footstepBiomeOverride >= 0) && m->footstepSampleRequested)
     {
         EnduranceAtmosphereComponent::clearFootstepBiomeSample();
@@ -780,6 +786,7 @@ void EnduranceCharacterComponent::update()
             m->poseSeconds = -1.0;
             m->hasPoseProbes = false;
             if (m->footsteps) m->footsteps->clear();
+            m->footstepScrapes.reset();
             EnduranceAtmosphereComponent::clearFootstepBiomeSample();
             m->footstepSampleRequested = false;
             resetSecondaryMotion();
@@ -991,7 +998,7 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     {
         // Existing clouds keep dissipating while the actor is idle or airborne.
         // Their clock is shared by CPU lifetime admission and analytic GPU age.
-        m->footsteps->update(safe(deltaSeconds, 0.0f, 0.0f, 10.0f));
+        m->footsteps->update(safe(deltaSeconds, 0.0f, 0.0f, 10.0f), footstepWind);
         m->lastFootstepBiome = -1;
         if (footstepParticles && movementEnabled && automaticAnimation && correctedFeet && poseDt > 0.0f)
         {
@@ -1012,16 +1019,16 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
                 const auto profile = profileForBiome(biome);
                 const float density = profile.density * safe(footstepDensity, 1.0f, 0.0f, 1.0f);
                 const float speed = glm::length(poseState.relativeVelocity);
-                for (unsigned i = 0; density > 0.0f && i < animation.footstepCount; ++i)
+                const auto emit = [&](const FootstepEvent& event, const FootstepContact& contact, bool sliding, float strength)
                 {
-                    const auto& event = animation.footsteps[i];
-                    FootstepContact contact;
-                    if (!footstepContact(event, poseState, m->locomotionPose.diagnostics(), contact)) continue;
                     FootstepBurst burst;
                     burst.point = contact.point; burst.normal = contact.normal;
                     burst.wind = footstepWind;
+                    burst.travelVelocity = poseState.relativeVelocity;
+                    burst.sliding = sliding;
                     burst.surfaceVelocity = poseState.footProbes[event.foot].surface.surfaceVelocity;
-                    burst.seed = static_cast<std::uint32_t>(event.sequence * 747796405ull + event.foot * 2891336453u);
+                    burst.seed = static_cast<std::uint32_t>(event.sequence * 747796405ull + event.foot * 2891336453u) ^
+                        (sliding ? 0x9e3779b9u : 0u);
                     burst.color = profile.color; burst.opacity = profile.opacity;
                     burst.lifeSeconds = profile.lifeSeconds;
                     burst.initialRadius = profile.initialRadius; burst.finalRadius = profile.finalRadius;
@@ -1030,10 +1037,38 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
                     // Fast running strengthens the local kick modestly. Do not
                     // inherit 40 m/s travel velocity and launch dust like projectiles.
                     burst.speedStrength = .70f + .50f * std::clamp(speed / 20.0f, 0.0f, 1.0f);
+                    if (sliding)
+                    {
+                        burst.speedStrength = 1.2f + .8f * strength;
+                        burst.density = (std::min)(1.0f, density * (1.0f + .35f * strength));
+                        burst.opacity *= 1.1f + .3f * strength;
+                        burst.finalRadius *= 1.1f + .1f * strength;
+                        // Continuous scraping renews the trail much faster than
+                        // impacts. A shorter individual plume fits the same pool.
+                        burst.lifeSeconds *= .65f;
+                    }
                     m->footsteps->emit(burst);
+                };
+                for (unsigned i = 0; density > 0.0f && i < animation.footstepCount; ++i)
+                {
+                    const auto& event = animation.footsteps[i];
+                    FootstepContact contact;
+                    if (footstepContact(event, poseState, m->locomotionPose.diagnostics(), contact))
+                        emit(event, contact, false, 0);
                 }
+                if (density > 0.0f)
+                {
+                    const auto scrapes = m->footstepScrapes.update(animation.mode, poseState,
+                        m->locomotionPose.diagnostics(), poseDt);
+                    for (unsigned i = 0; i < scrapes.count; ++i)
+                        emit(scrapes.emissions[i].event, scrapes.emissions[i].contact, true, scrapes.emissions[i].strength);
+                }
+                else m->footstepScrapes.reset();
             }
+            else m->footstepScrapes.reset();
         }
+        else if (!footstepParticles || !movementEnabled || !automaticAnimation || !correctedFeet)
+            m->footstepScrapes.reset();
     }
     if (m->hairJob.valid() && m->hairJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {

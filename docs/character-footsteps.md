@@ -1,14 +1,24 @@
 # Poussière des appuis
 
-Le personnage émet une petite bouffée au contact de chaque pied pendant la
-marche, la course et le sprint. Le point de départ est discret ; les volutes
-s'élargissent, dérivent légèrement avec le vent puis disparaissent. Les quelques
-grains retombent plus vite. Le nuage reste à son point de naissance lorsque le
-personnage repart.
+Le personnage projette une bouffée au contact de chaque pied pendant la marche,
+la course et le sprint. Chaque particule reçoit une vitesse initiale dans un
+cône orienté selon la normale du terrain et le déplacement : légèrement vers
+l'arrière pour un pas, vers l'avant pour une semelle qui glisse. Les volutes
+se déplacent réellement, ralentissent, s'élargissent et dérivent avec le vent.
+De petits tourbillons continus séparent leurs trajectoires ; les grains retombent
+plus vite. Le point de naissance reste indépendant du personnage qui repart.
 
 Le réglage global applique désormais **×10 particules par appui, ×2 durée de vie
 et ×2 taille** à toutes les recettes. Les différences de couleur et de densité
 entre biomes sont conservées ; Marine reste sans poussière.
+
+Le freinage glissé produit une traînée continue, plus forte que les impacts
+ordinaires : jusqu'à 18 bouffées par seconde, propulsion renforcée, opacité et
+volume augmentés. L'intensité suit la vitesse et l'émission s'arrête lorsque
+le frottement cesse, que le pied quitte le terrain ou que le personnage s'arrête.
+Le ralentissement `RunToWalk` utilise une cadence plus faible. Les bouffées de
+frottement ont une durée individuelle réduite à 65 % de celle des pas, afin de
+renouveler une traînée dense en conservant le même budget de particules.
 
 ## Réglages
 
@@ -19,7 +29,7 @@ Dans **Character Manager → Footstep particles** :
 - **Footstep biome preview** : sélection artistique d'un biome ; revenir à
   **Automatic terrain biome** pour utiliser le biome sous le personnage.
 - Les compteurs montrent les bouffées et particules encore actives, ainsi que
-  le nombre total de pas ayant émis.
+  le nombre total de bouffées émises par les pas et les frottements.
 
 Les couleurs, opacités, durées, rayons initial/final, soulèvements, dispersions
 et quantités sont regroupés dans
@@ -65,8 +75,13 @@ accompagne le doublement de leur durée de vie, sans raccourcir les anciens nuag
 Une émission recycle un emplacement libre sans recréer de buffer ni de shader.
 Si le pool est plein, le nouveau pas est ignoré et les nuages existants finissent
 leur vie. Les positions, rayons et opacités sont évalués directement dans le
-vertex shader à partir de l'âge ; le CPU met seulement à jour les petits blocs
-de paramètres des bouffées vivantes. Le rendu utilise le `ParticleSystem`
+vertex shader à partir de l'âge, avec une impulsion en cône et une traînée
+aérodynamique. Le calcul de direction dans le cône est partagé avec le solveur
+générique du moteur (`particle_cone.glsl`). Le CPU met seulement à jour les petits
+blocs de paramètres des bouffées vivantes et intègre leur dérive au vent, une
+fois par bouffée. Un changement de vent infléchit donc aussi les nuages déjà nés,
+sans déplacer brutalement leur centre ni simuler chaque particule sur le CPU.
+Le rendu utilise le `ParticleSystem`
 existant : un draw instancié et un dispatch vide de compatibilité tant qu'il
 reste une bouffée, aucun de ces appels lorsque le pool est vide.
 
@@ -99,8 +114,11 @@ EGL_PLATFORM=surfaceless python3 Tests/Atmosphere/check_game_component.py --foot
 Après compilation du moteur, `Tests/Character/run_engine_smoke.py --movement
 --start-phase footsteps` lance un personnage réel sur des triangles Bullet
 classés terrain, puis sur une surface générique, et vérifie les émissions,
-le saut, l'arrêt, la téléportation et l'extinction. Les tests pixels vérifient
-naissance, expansion, dissipation, occultation, intersection douce et stabilité
-à Y=4096. Le test runtime vérifie saturation, recyclage, buffers stables et
-absence de draw/dispatch à vide. Ces validations sous OpenGL logiciel portent
+le freinage depuis 40 m/s, le saut, l'arrêt, la téléportation et l'extinction.
+Les tests GPU vérifient le déplacement réel des centres dans le cône, la
+dispersion, les tourbillons, le vent, ainsi que naissance, expansion, dissipation,
+occultation, intersection douce et stabilité à Y=4096. Le test runtime vérifie
+le changement de vent sur une bouffée existante, la stabilité à 30/60/120 Hz,
+la saturation, le recyclage, les buffers stables et l'absence de draw/dispatch
+à vide. Ces validations sous OpenGL logiciel portent
 sur le fonctionnement ; elles ne mesurent pas les performances du GPU du joueur.

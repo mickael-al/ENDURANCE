@@ -21,8 +21,9 @@ uint hash(uint value)
     value^=value>>15; value*=0x846ca68bu;
     return value^(value>>16);
 }
-float random(inout uint seed)
+float rand(inout uint seed)
 { seed=hash(seed+0x9e3779b9u); return float(seed>>8)*(1.0/16777216.0); }
+#include "../particle_cone.glsl"
 vec3 read3(uint offset)
 { return vec3(particle.data[offset],particle.data[offset+1u],particle.data[offset+2u]); }
 
@@ -48,21 +49,28 @@ void main()
     if(opacity<=0.0 || startRadius<=0.0 || endRadius<=0.0) return;
     float phase=clamp(age/duration,0.0,1.0);
     uint seed=hash(floatBitsToUint(particle.data[sid+24u])^hash(id+1u));
-    float variation=random(seed),angle=random(seed)*6.28318530718;
-    float initialOffset=sqrt(random(seed)),turn=random(seed)*6.28318530718;
+    float variation=rand(seed),angle=rand(seed)*6.28318530718;
+    float initialOffset=sqrt(rand(seed)),turn=rand(seed)*6.28318530718;
     vec3 normal=normalize(read3(sid+4u));
     vec3 reference=abs(normal.y)<.95?vec3(0,1,0):vec3(1,0,0);
     vec3 tangent=normalize(cross(reference,normal));
     vec3 bitangent=cross(normal,tangent);
     vec3 radial=tangent*cos(angle)+bitangent*sin(angle);
-    float spread=particle.data[sid+15u],lift=particle.data[sid+19u];
-    float strength=particle.data[sid+22u];
+    float lift=particle.data[sid+19u];
+    vec3 coneAxis=read3(sid+28u);
+    float coneAngle=particle.data[sid+31u];
+    vec3 launchDirection=randomDirectionInCone(seed,coneAxis,coneAngle);
+    float launchSpeed=mix(particle.data[sid+32u],particle.data[sid+33u],rand(seed));
+    float drag=max(particle.data[sid+34u],.01);
+    float turbulence=particle.data[sid+35u];
     vec3 local=radial*initialOffset*startRadius*.8;
     float radius,alpha;
     if(grain)
     {
-        local+=radial*spread*strength*mix(.6,1.5,variation)*age;
-        local+=normal*(.012+lift*strength*mix(.7,1.6,variation)*age-1.6*age*age);
+        // Coarse grains retain more launch momentum and return to the surface.
+        float grainDrag=drag*.25;
+        local+=launchDirection*launchSpeed*1.2*(1.0-exp(-grainDrag*age))/grainDrag;
+        local+=normal*(.012-2.4*age*age);
         float sizeMultiplier=particle.data[sid+23u];
         radius=clamp(startRadius*mix(.12,.25,variation),.002*sizeMultiplier,.018*sizeMultiplier)*(1.0-.3*phase);
         alpha=opacity*.85*(1.0-smoothstep(.15,1.0,phase));
@@ -71,16 +79,24 @@ void main()
     {
         float expansion=1.0-pow(1.0-phase,2.0);
         radius=mix(startRadius,endRadius,expansion)*mix(.65,1.0,variation);
-        local+=radial*spread*strength*(1.0-exp(-4.0*age))*.25;
-        local+=normal*(.012+lift*strength*(1.0-exp(-2.0*age))*.5);
-        // Broad, slowly evolving billows; no per-pixel stochastic grain.
-        local+=tangent*sin(phase*2.4+turn)*radius*.09*phase;
+        // Integrate a real launch velocity under drag. The centre travels
+        // independently of sprite expansion, then ambient air takes over.
+        float launchIntegral=(1.0-exp(-drag*age))/drag;
+        local+=launchDirection*launchSpeed*launchIntegral;
+        local+=normal*(.012+lift*.3*age);
+        // Broad individual eddies, continuous from birth. Seeded phases and
+        // frequencies separate neighbouring billows without noisy pixel work.
+        float curlAge=age*mix(1.6,2.8,variation);
+        float curlWeight=turbulence*(1.0-exp(-2.0*age));
+        local+=tangent*(sin(turn+curlAge)-sin(turn))*curlWeight;
+        local+=bitangent*(cos(angle+curlAge*.73)-cos(angle))*curlWeight;
+        local+=normal*sin(curlAge+turn)*curlWeight*.22*phase;
         alpha=opacity*mix(.65,1.0,variation)*mix(.16,1.0,smoothstep(0.0,.12,phase))
             *pow(1.0-phase,1.7);
     }
-    // Air starts influencing the dust gradually; support velocity is inherited
-    // at birth, independent of any later actor or emitter displacement.
-    local+=read3(sid+8u)*.18*(age-(1.0-exp(-1.5*age))/1.5);
+    // The compact burst integrates live air once on the CPU for all its
+    // particles; changing wind bends existing clouds without moving anchors.
+    local+=read3(sid+36u)*mix(.8,1.2,variation)*(grain?.35:1.0);
     local+=read3(sid+12u)*age;
     local+=normal*max(.008-dot(local,normal),0.0);
     vec3 anchor=read3(sid);

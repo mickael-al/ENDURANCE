@@ -17,6 +17,7 @@
 
 namespace
 {
+constexpr float AirResponse = 1.5f, AirCoupling = .28f;
 bool finite(float value)
 {
     std::uint32_t bits;
@@ -44,9 +45,13 @@ struct BurstGpu
     glm::vec4 colorLift{0};
     glm::vec4 radiusStrength{0};
     glm::uvec4 seedCounts{0};
+    glm::vec4 coneDirectionAngle{0, 1, 0, 40};
+    glm::vec4 launchMotion{0, 0, 2, .15f};
+    glm::vec4 windDisplacement{0, 0, 0, AirResponse};
 };
-static_assert(sizeof(BurstGpu) == 28 * sizeof(float), "Footstep GPU settings ABI");
+static_assert(sizeof(BurstGpu) == 40 * sizeof(float), "Footstep GPU settings ABI");
 static_assert(offsetof(BurstGpu, seedCounts) == 24 * sizeof(float), "Footstep seed/count offset");
+static_assert(offsetof(BurstGpu, coneDirectionAngle) == 28 * sizeof(float), "Footstep cone offset");
 
 struct IndexedBinding
 {
@@ -137,7 +142,13 @@ struct RenderState
 
 struct EnduranceFootstepParticles::Impl
 {
-    struct Slot { std::size_t id = 0; BurstGpu gpu; bool used = false; };
+    struct Slot
+    {
+        std::size_t id = 0;
+        BurstGpu gpu;
+        glm::vec3 airVelocity{0};
+        bool used = false;
+    };
     const ptrClass* engine = nullptr;
     std::unique_ptr<Ge::ParticleSystem> system;
     std::unique_ptr<Ge::ComputeShader> noOp;
@@ -235,7 +246,7 @@ bool EnduranceFootstepParticles::emit(const EnduranceCharacter::FootstepBurst& b
     const std::array<float, 9> values{{burst.opacity, burst.lifeSeconds, burst.initialRadius,
         burst.finalRadius, burst.lift, burst.spread, burst.speedStrength, burst.density, glm::dot(burst.normal, burst.normal)}};
     if (!finite(burst.point) || !finite(burst.normal) || !finite(burst.wind) ||
-        !finite(burst.surfaceVelocity) || !finite(burst.color) ||
+        !finite(burst.surfaceVelocity) || !finite(burst.travelVelocity) || !finite(burst.color) ||
         !std::all_of(values.begin(), values.end(), [](float value) { return finite(value); }) ||
         values.back() < 1.e-8f || burst.opacity <= 0 || burst.lifeSeconds <= 0 ||
         burst.density <= 0 || burst.initialRadius < 0 || burst.finalRadius <= 0)
@@ -261,6 +272,27 @@ bool EnduranceFootstepParticles::emit(const EnduranceCharacter::FootstepBurst& b
         std::clamp(burst.speedStrength, 0.0f, 2.0f), SizeMultiplier);
     slot.gpu.seedCounts = glm::uvec4(burst.seed ? burst.seed : std::uint32_t(m->stats.emitted + 1),
         billows, grains, MaxBillows);
+    const glm::vec3 normal(slot.gpu.normalLife);
+    glm::vec3 travel = boundedVector(burst.travelVelocity, 60);
+    travel -= normal * glm::dot(travel, normal);
+    const float travelSpeed = glm::length(travel);
+    const glm::vec3 travelDirection = travelSpeed > .01f ? travel / travelSpeed : glm::vec3(0);
+    // Reuse the engine's cone settings and its shared GPU cone sampler. A step
+    // kicks back; a dragging sole ploughs forward. Both leave the ground plane.
+    Ge::ParticleBaseGroup launch;
+    const float tilt = burst.sliding ? .85f : -.65f;
+    launch.emitDirection = glm::normalize(normal + travelDirection * tilt);
+    launch.spreadAngle = burst.sliding ? 48.0f : 42.0f;
+    const float recipeSpeed = slot.gpu.surfaceSpread.w + slot.gpu.colorLift.w;
+    const float impulse = recipeSpeed * (.75f + .65f * slot.gpu.radiusStrength.z);
+    launch.velocityMin = impulse * (burst.sliding ? 2.2f : 1.5f);
+    launch.velocityMax = impulse * (burst.sliding ? 4.5f : 3.4f);
+    launch.drag = burst.sliding ? 1.7f : 2.0f;
+    slot.gpu.coneDirectionAngle = glm::vec4(launch.emitDirection, launch.spreadAngle);
+    slot.gpu.launchMotion = glm::vec4(launch.velocityMin, launch.velocityMax, launch.drag,
+        std::clamp(recipeSpeed * .28f, .045f, .32f));
+    slot.gpu.windDisplacement = glm::vec4(0, 0, 0, AirResponse);
+    slot.airVelocity = glm::vec3(0);
     {
         const UpdateState state;
         // No allocator mutation or batch rebuild on emission. Birth time is
@@ -276,14 +308,30 @@ void EnduranceFootstepParticles::update(float dt)
 {
     if (!m->system || !m->stats.liveBursts || !finite(dt) || dt <= 0) return;
     const UpdateState state;
+    const float step = (std::min)(dt, 100.0f);
+    const float response = -std::expm1(-AirResponse * step);
+    const float integral = response / AirResponse;
     for (auto& slot : m->slots)
     {
         if (slot.gpu.anchorAge.w < 0) continue;
-        slot.gpu.anchorAge.w += (std::min)(dt, 100.0f);
+        const glm::vec3 airTarget = glm::vec3(slot.gpu.windOpacity) * AirCoupling;
+        slot.gpu.windDisplacement += glm::vec4(slot.airVelocity * integral + airTarget * (step - integral), 0);
+        slot.airVelocity += (airTarget - slot.airVelocity) * response;
+        slot.gpu.anchorAge.w += step;
         if (slot.gpu.anchorAge.w >= slot.gpu.normalLife.w) slot.gpu.anchorAge.w = -1;
         m->system->updateGroup(slot.id, &slot.gpu, sizeof slot.gpu);
     }
     m->countLive();
+}
+
+void EnduranceFootstepParticles::update(float dt, const glm::vec3& wind)
+{
+    if (!finite(wind)) { update(dt); return; }
+    const glm::vec3 air = boundedVector(wind, 40);
+    for (auto& slot : m->slots)
+        if (slot.gpu.anchorAge.w >= 0)
+            slot.gpu.windOpacity = glm::vec4(air, slot.gpu.windOpacity.w);
+    update(dt);
 }
 
 void EnduranceFootstepParticles::clear()

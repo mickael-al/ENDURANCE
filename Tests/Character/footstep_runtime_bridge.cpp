@@ -232,8 +232,9 @@ struct Fixture {
 struct BurstReadback {
     glm::vec4 anchorAge,normalLife,windOpacity,surfaceSpread,colorLift,radiusStrength;
     glm::uvec4 seedCounts;
+    glm::vec4 coneDirectionAngle,launchMotion,windDisplacement;
 };
-static_assert(sizeof(BurstReadback)==112,"Test reads the published footstep settings ABI");
+static_assert(sizeof(BurstReadback)==160,"Test reads the published footstep settings ABI");
 
 std::vector<BurstReadback> readBursts() {
     require(drawData && drawInstances,"No actual instanced particle buffers were bound");
@@ -244,7 +245,7 @@ std::vector<BurstReadback> readBursts() {
         require(offset>=offsets.size() && offset<offsets.size()*5,"Invalid instanced-group address");
         std::array<std::uint32_t,4> group{};
         glGetNamedBufferSubData(drawInstances,offset*sizeof(float),sizeof group,group.data());
-        require(group[1]==28 && group[3]==EnduranceFootstepParticles::ParticlesPerBurst,
+        require(group[1]==40 && group[3]==EnduranceFootstepParticles::ParticlesPerBurst,
             "Footstep group has wrong settings stride or particle capacity");
         BurstReadback burst{};
         glGetNamedBufferSubData(drawData,group[0]*sizeof(float),sizeof burst,&burst);
@@ -294,6 +295,13 @@ void run() {
         require(snapshot()==before,"Footstep update leaked indexed buffers, program or VAO");
         checkGL("footstep update");
     };
+    const auto updateWind=[&](float dt, const glm::vec3& wind) {
+        const auto before=snapshot();
+        adapter.update(dt,wind);
+        require(stableCallback(),"Live wind replaced the permanent callback");
+        require(snapshot()==before,"Live wind update leaked GL state");
+        checkGL("footstep live wind update");
+    };
     const auto emit=[&](const FootstepBurst& burst) {
         const auto before=snapshot();
         const bool result=adapter.emit(burst);
@@ -333,7 +341,7 @@ void run() {
     burst.initialRadius=.07f;burst.finalRadius=.32f;burst.lifeSeconds=.8f;burst.seed=101;
     std::vector<FootstepBurst> invalid;
     const float nan=std::numeric_limits<float>::quiet_NaN();
-    for(unsigned field=0;field<14;++field) {
+    for(unsigned field=0;field<15;++field) {
         auto value=burst;
         switch(field) {
         case 0:value.point.x=nan;break;case 1:value.normal.y=nan;break;
@@ -342,7 +350,8 @@ void run() {
         case 6:value.lifeSeconds=nan;break;case 7:value.initialRadius=nan;break;
         case 8:value.finalRadius=nan;break;case 9:value.lift=nan;break;
         case 10:value.spread=nan;break;case 11:value.speedStrength=nan;break;
-        case 12:value.density=nan;break;default:value.normal={0,0,0};break;
+        case 12:value.density=nan;break;case 13:value.travelVelocity.x=nan;break;
+        default:value.normal={0,0,0};break;
         }
         invalid.push_back(value);
     }
@@ -499,6 +508,63 @@ void run() {
     }
     require(sameResources(allocated),"Scaled biome recipes reallocated the fixed pool");
     std::cout<<"PASS all 26 biome recipes: exact rounded quantity x10, lifetime/radii x2, unchanged material, marine suppression, red sand lasts 2.3s\n";
+
+    const auto liveSettings=[&]() {
+        const auto all=readBursts();
+        const auto found=std::find_if(all.begin(),all.end(),[](const auto& value){return value.anchorAge.w>=0;});
+        require(found!=all.end(),"No live settings available for motion checks");
+        return *found;
+    };
+    // Existing clouds must follow changing environmental air. A frozen birth
+    // vector or a change of anchor would miss the two reversals below.
+    clear();
+    auto moving=burst;moving.travelVelocity={0,0,40};
+    require(emit(moving),"Running cone was rejected");render();
+    const auto launched=liveSettings();
+    require(std::abs(glm::length(glm::vec3(launched.coneDirectionAngle))-1.f)<1e-6f &&
+        launched.coneDirectionAngle.y>.5f && launched.coneDirectionAngle.z<-.2f &&
+        launched.launchMotion.x>0 && launched.launchMotion.y>launched.launchMotion.x &&
+        launched.launchMotion.z>0 && launched.launchMotion.w>0,
+        "A running footfall did not configure a normalized backward/upward cone with speed variance and drag");
+    updateWind(.2f,{10,0,0});render();
+    const auto rightWind=liveSettings();
+    require(rightWind.windDisplacement.x>.03f && std::abs(rightWind.windDisplacement.y)<1e-6f &&
+        glm::vec3(rightWind.anchorAge)==moving.point && rightWind.coneDirectionAngle==launched.coneDirectionAngle,
+        "Changing wind did not advect the existing cloud independently of its birth anchor and cone");
+    updateWind(.4f,{-10,0,0});render();
+    const auto leftWind=liveSettings();
+    require(leftWind.windDisplacement.x<rightWind.windDisplacement.x &&
+        glm::vec3(leftWind.anchorAge)==moving.point,
+        "Live wind reversal could not bend an already-emitted cloud");
+    const auto beforeInvalidWind=calls;
+    updateWind(0,{nan,0,0});
+    require(calls.subdata==beforeInvalidWind.subdata,"Invalid wind with zero time uploaded live settings");
+
+    clear();moving.sliding=true;
+    require(emit(moving),"Braking cone was rejected");render();
+    const auto slide=liveSettings();
+    require(slide.coneDirectionAngle.y>.5f && slide.coneDirectionAngle.z>.2f &&
+        slide.coneDirectionAngle.w>launched.coneDirectionAngle.w &&
+        slide.launchMotion.x>launched.launchMotion.x && slide.launchMotion.y>launched.launchMotion.y,
+        "A dragging sole failed to plough a wider, stronger forward cone than a footstep");
+    require(slide.seedCounts.y+slide.seedCounts.z<=EnduranceFootstepParticles::ParticlesPerBurst,
+        "A stronger braking launch bypassed the fixed particle count budget");
+
+    // The CPU integrates air once per burst analytically; presentation rate
+    // must not alter a cloud's drift for an identical piecewise-constant gust.
+    std::array<glm::vec3,3> drift{};
+    unsigned rateIndex=0;
+    for(int rate:{30,60,120}) {
+        clear();require(emit(moving),"Wind cadence fixture emission failed");
+        for(int frame=0;frame<rate;++frame)
+            updateWind(1.f/rate, frame<rate/2 ? glm::vec3(10,0,2) : glm::vec3(-5,0,-1));
+        render();drift[rateIndex++]=glm::vec3(liveSettings().windDisplacement);
+    }
+    require(glm::length(drift[0]-drift[1])<1e-5f && glm::length(drift[0]-drift[2])<1e-5f,
+        "Wind integration changed with presentation rate");
+    require(sameResources(allocated) && ownedBuffers==allocatedBuffers && ownedPrograms==allocatedPrograms &&
+        ownedVaos==allocatedVaos,"Cone/air/braking motion reallocated GPU resources or shaders");
+    std::cout<<"PASS cone and live air: backward running/stronger forward braking, world anchors preserved, gust reversal, rate-independent drift and no extra allocation\n";
 
     const auto resources=ownedBuffers,programs=ownedPrograms,vaos=ownedVaos;
     f.bindSentinels();const auto releaseState=snapshot();

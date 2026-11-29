@@ -2,6 +2,7 @@
 
 #include "EnduranceCharacterAnimation.hpp"
 #include "EnduranceLocomotionPose.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -53,4 +54,72 @@ inline bool footstepContact(const FootstepEvent& event, const LocomotionState& s
     result = {point + normal * .012f, normal};
     return true;
 }
+
+struct FootstepScrape
+{
+    FootstepEvent event;
+    FootstepContact contact;
+    float strength = 0;
+};
+struct FootstepScrapeBatch
+{
+    std::array<FootstepScrape, 2> emissions{};
+    unsigned count = 0;
+};
+
+// A sliding foot has no repeating gait impacts. Emit from its validated sole
+// at a bounded, simulation-time cadence instead. No additional collision query
+// or allocation, and no deferred burst after a missing surface or a pause.
+class FootstepScrapeEmitter
+{
+public:
+    void reset() { m_phase = 0; m_active = false; m_nextFoot = 0; }
+    FootstepScrapeBatch update(CharacterAnimationMode mode, const LocomotionState& state,
+        const LocomotionPoseDiagnostics& pose, float dt)
+    {
+        FootstepScrapeBatch batch;
+        const bool slide = mode == CharacterAnimationMode::SlideEntry ||
+            mode == CharacterAnimationMode::SlideHold || mode == CharacterAnimationMode::SlideRecovery;
+        const bool slowing = mode == CharacterAnimationMode::RunToWalk;
+        std::uint32_t bits;
+        std::memcpy(&bits, &dt, sizeof(bits));
+        if (!state.braking || (!slide && !slowing) || (bits & 0x7f800000u) == 0x7f800000u || dt < 0)
+        { reset(); return batch; }
+        std::array<FootstepContact, 2> contacts;
+        std::array<bool, 2> valid{};
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            FootstepEvent event; event.foot = side;
+            valid[side] = footstepContact(event, state, pose, contacts[side]);
+        }
+        if (!valid[0] && !valid[1]) { reset(); return batch; }
+        const float speed = glm::length(state.relativeVelocity);
+        if (speed < .75f)
+        { reset(); return batch; }
+        if (dt == 0) return batch;
+        const float strength = std::clamp(speed / 40.0f, 0.0f, 1.0f);
+        const float rate = slide ? 10.0f + 8.0f * strength : 4.0f + 4.0f * strength;
+        if (!m_active) { m_phase = 1; m_active = true; }
+        m_phase += (std::min)(dt, .1f) * rate;
+        const unsigned due = static_cast<unsigned>(m_phase);
+        m_phase -= float(due); // Never replay excess events after a slow frame.
+        batch.count = (std::min)(due, unsigned(batch.emissions.size()));
+        for (unsigned i = 0; i < batch.count; ++i)
+        {
+            const unsigned side = valid[m_nextFoot] ? m_nextFoot : 1u - m_nextFoot;
+            auto& emission = batch.emissions[i];
+            emission.event.foot = side;
+            emission.event.sequence = ++m_sequence;
+            emission.contact = contacts[side];
+            emission.strength = strength;
+            m_nextFoot = 1u - side;
+        }
+        return batch;
+    }
+private:
+    float m_phase = 0;
+    unsigned m_nextFoot = 0;
+    std::uint64_t m_sequence = 0;
+    bool m_active = false;
+};
 }
