@@ -3,6 +3,7 @@
 #include "EnduranceCharacterAsset.hpp"
 #include "EnduranceCharacterColliders.hpp"
 #include "EnduranceCharacterPose.hpp"
+#include "EnduranceSpeedTrailHistory.hpp"
 #include "EnduranceLocomotionPose.hpp"
 #include "ProceduralTerrain.hpp"
 #include "EnduranceBiomeEffects.hpp"
@@ -40,6 +41,7 @@
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
     movementEnabled, footstepParticles, footstepDensity, footstepBiomeOverride, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
+    speedTrail, speedTrailLifetime, speedTrailLength, speedTrailWidth, speedTrailIntensity,
     groundSupportMargin, groundSnap,
     speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
@@ -136,6 +138,7 @@ struct EnduranceCharacterComponent::Impl
     EnduranceCharacter::CharacterAnimation animation;
     EnduranceCharacter::LocomotionPose locomotionPose;
     std::unique_ptr<EnduranceFootstepParticles> footsteps;
+    std::unique_ptr<EnduranceSpeedTrail> speedTrail;
     FootstepScrapeEmitter footstepScrapes;
     bool footstepSampleRequested = false;
     int lastFootstepBiome = -1;
@@ -507,6 +510,7 @@ void EnduranceCharacterComponent::stop()
         m->pc->physicsEngine->removeCharacterTask(m->motionTask);
     m->motionTask.reset();
     m->footsteps.reset();
+    m->speedTrail.reset();
     if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
     if (m->motion && ProceduralTerrainComponent::active())
         ProceduralTerrainComponent::active()->clearCollisionInterest();
@@ -544,6 +548,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
     if (!finite(position)) return;
     m->gripYawOffset = 0.0f;
     if (m->footsteps) m->footsteps->clear();
+    if (m->speedTrail) m->speedTrail->clear();
     m->footstepScrapes.reset();
     if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
     m->footstepSampleRequested = false;
@@ -604,6 +609,9 @@ CharacterAnimationDiagnostics EnduranceCharacterComponent::animationDiagnostics(
 
 FootstepParticleDiagnostics EnduranceCharacterComponent::footstepDiagnostics() const
 { return m->footsteps ? m->footsteps->diagnostics() : FootstepParticleDiagnostics{}; }
+
+EnduranceSpeedTrail::Stats EnduranceCharacterComponent::speedTrailDiagnostics() const
+{ return m->speedTrail ? m->speedTrail->stats() : EnduranceSpeedTrail::Stats{}; }
 
 bool EnduranceCharacterComponent::setBasePose(const std::vector<glm::mat4>& pose)
 {
@@ -717,6 +725,17 @@ void EnduranceCharacterComponent::update()
     }
     // Compile and allocate once while entering gameplay, never on an individual
     // foot impact. A failed initialization remains visible in the inspector.
+    if (speedTrail && movementEnabled)
+    {
+        // Prepare the small fixed buffer and cached pipeline before the first
+        // sprint. Initialization alone does not register a render callback.
+        if (!m->speedTrail)
+        {
+            m->speedTrail = std::make_unique<EnduranceSpeedTrail>();
+            m->speedTrail->initialize(m->pc);
+        }
+    }
+    else if (m->speedTrail) m->speedTrail->clear();
     if (footstepParticles && movementEnabled)
     {
         if (!m->footsteps)
@@ -759,6 +778,7 @@ void EnduranceCharacterComponent::update()
             m->poseSeconds = -1.0;
             m->hasPoseProbes = false;
             if (m->footsteps) m->footsteps->clear();
+            if (m->speedTrail) m->speedTrail->clear();
             m->footstepScrapes.reset();
             EnduranceAtmosphereComponent::clearFootstepBiomeSample();
             m->footstepSampleRequested = false;
@@ -1090,6 +1110,34 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     // Publish after the worker snapshot: base may refer to this transform's
     // current pose when ordinary engine playback is used.
     m->pc->skinnedTransformManager->applyProceduralGlobalPose(m->skeleton, composed);
+    if (m->speedTrail && speedTrail && movementEnabled)
+    {
+        auto& trail = *m->speedTrail;
+        trail.settings.lifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);
+        trail.settings.maxLength = safe(speedTrailLength, 24.0f, 1.0f, 60.0f);
+        trail.settings.width = safe(speedTrailWidth, .028f, .003f, .12f);
+        trail.settings.intensity = safe(speedTrailIntensity, 2.4f, 0.0f, 8.0f);
+        SpeedTrailInput input;
+        // Sample the final animated head, but keep a stable upright emission
+        // frame. Head-look rotations must not twist the whole trail.
+        const glm::quat facing = glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0));
+        input.right = facing * glm::vec3(1, 0, 0);
+        const glm::vec3 back = facing * glm::vec3(0, 0, -.12f);
+        const glm::mat4 sourceToWorld = m->skeleton->getModelMatrix() * m->buffer->getSkeleton().inverseBindTransform;
+        const glm::vec3 anchor = m->head >= 0 && std::size_t(m->head) < composed.size()
+            ? glm::vec3(sourceToWorld * composed[m->head][3])
+            : m->displayedMotion.position + glm::vec3(0, m->normalization.heightMetres * .84f, 0);
+        input.position = glm::dvec3(anchor + back);
+        // Relative velocity prevents a stationary rider from earning sprint
+        // trails just because a platform moves. Fast flight keeps its trail.
+        input.speed = glm::length(m->displayedMotion.relativeVelocity);
+        input.maximumSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
+        input.emit = !m->displayedMotion.spawnPending && !m->displayedMotion.waitingForCollision &&
+            m->displayedMotion.mode != LocomotionMode::Hanging;
+        // Age with render time even when collision streaming holds the body.
+        // Unlike a solver, the history can safely consume a full long frame.
+        trail.update(input, safe(deltaSeconds, 0.0f, 0.0f, 10.0f));
+    }
     const auto& capsules = m->bodyColliders.update(composed, m->skeleton->getModelMatrix());
     for (auto& c : m->clothes)
     {
@@ -1165,6 +1213,17 @@ void EnduranceCharacterComponent::onGUI()
         if (m->footsteps && !m->footsteps->error().empty()) ImGui::TextWrapped("%s", m->footsteps->error().c_str());
         ImGui::TreePop();
     }
+    if (ImGui::TreeNode("Speed trail"))
+    {
+        ImGui::Checkbox("Green sprint filaments", &speedTrail);
+        ImGui::Text("Appears from %.1f to %.1f m/s (last 5%% of running speed)", maximumRunSpeed * .95f, maximumRunSpeed);
+        ImGui::SliderFloat("Trail lifetime (s)", &speedTrailLifetime, .1f, 2.0f);
+        ImGui::SliderFloat("Trail maximum length (m)", &speedTrailLength, 1.0f, 60.0f);
+        ImGui::SliderFloat("Filament width (m)", &speedTrailWidth, .003f, .12f, "%.3f");
+        ImGui::SliderFloat("Trail glow", &speedTrailIntensity, 0.0f, 8.0f);
+        if (m->speedTrail && !m->speedTrail->error().empty()) ImGui::TextWrapped("%s", m->speedTrail->error().c_str());
+        ImGui::TreePop();
+    }
     if (ImGui::TreeNode("Sprint contact timing"))
     {
         ImGui::DragFloat4("Left start/end; right start/end", sprintContactFrames.data(), .25f, 0.0f, 500.0f);
@@ -1231,6 +1290,10 @@ void EnduranceCharacterComponent::load(std::string data)
     if (context.parseTo(*this) != JS::Error::NoError) m->error = "Invalid character settings.";
     footstepDensity = safe(footstepDensity, 1.0f, 0.0f, 1.0f);
     footstepBiomeOverride = std::clamp(footstepBiomeOverride, -1, int(ProceduralTerrain::BiomeCount) - 1);
+    speedTrailLifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);
+    speedTrailLength = safe(speedTrailLength, 24.0f, 1.0f, 60.0f);
+    speedTrailWidth = safe(speedTrailWidth, .028f, .003f, .12f);
+    speedTrailIntensity = safe(speedTrailIntensity, 2.4f, 0.0f, 8.0f);
     height = safe(height, 1.7f, .3f, 5.0f);
     for (float& p : spawnPosition) if (!finite(p)) p = 0.0f;
     for (float& w : wind) w = safe(w, 0.0f, -100.0f, 100.0f);

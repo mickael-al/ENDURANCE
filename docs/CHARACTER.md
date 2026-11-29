@@ -19,6 +19,9 @@ commandes, les clips et la caméra en mouvement.
   et permet de prévisualiser une recette de biome. Laisser `Automatic terrain
   biome` pour le jeu. Ces paramètres s'appliquent pendant Play et se sauvegardent
   avec le composant.
+- `Speed trail` règle les filaments verts qui apparaissent entre 95 et 100 % de
+  la vitesse maximale (38–40 m/s par défaut) : durée, longueur, largeur et
+  intensité lumineuse. Voir [Traînée de vitesse](character-speed-trail.md).
 - `Extra foot support radius (m)` ajoute une marge d'appui sous les pieds
   (0,08 m par défaut). `Ground snap distance (m)` règle le suivi des petits
   creux (0,28 m). Ces réglages s'appliquent pendant Play et se sauvegardent dans
