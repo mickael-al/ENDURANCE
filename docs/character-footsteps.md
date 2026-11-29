@@ -6,6 +6,10 @@ s'élargissent, dérivent légèrement avec le vent puis disparaissent. Les quel
 grains retombent plus vite. Le nuage reste à son point de naissance lorsque le
 personnage repart.
 
+Le réglage global applique désormais **×10 particules par appui, ×2 durée de vie
+et ×2 taille** à toutes les recettes. Les différences de couleur et de densité
+entre biomes sont conservées ; Marine reste sans poussière.
+
 ## Réglages
 
 Dans **Character Manager → Footstep particles** :
@@ -20,6 +24,9 @@ Dans **Character Manager → Footstep particles** :
 Les couleurs, opacités, durées, rayons initial/final, soulèvements, dispersions
 et quantités sont regroupés dans
 `ANTAGONIZ/Header/ProjectUser/EnduranceFootstepProfiles.hpp`.
+Ces valeurs sont les recettes de base ; les multiplicateurs communs se trouvent
+dans `EnduranceFootstepParticles.hpp`. Ils sont appliqués après les limites des
+recettes : le sable rouge vit bien 2,30 s et son rayon final atteint 0,58 m.
 
 | Terrain | Aspect |
 | --- | --- |
@@ -51,7 +58,10 @@ Les résultats éloignés de plus de 12 m sont rejetés. Tant qu'aucun résultat
 valide n'est prêt, le système attend sans bloquer le rendu. Le ciel continue à
 utiliser son propre échantillon ; la poussière ne change pas sa palette.
 
-Le pool contient **16 bouffées de 12 particules au maximum**, soit **192**.
+Le pool contient **32 bouffées de 120 particules au maximum**, soit **3 840**.
+Chaque appui émet dix fois son ancien nombre entier de volutes et de grains,
+y compris dans les biomes peu denses. Doubler le nombre de bouffées disponibles
+accompagne le doublement de leur durée de vie, sans raccourcir les anciens nuages.
 Une émission recycle un emplacement libre sans recréer de buffer ni de shader.
 Si le pool est plein, le nouveau pas est ignoré et les nuages existants finissent
 leur vie. Les positions, rayons et opacités sont évalués directement dans le

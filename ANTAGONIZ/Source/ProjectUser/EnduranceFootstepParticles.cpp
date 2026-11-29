@@ -241,24 +241,26 @@ bool EnduranceFootstepParticles::emit(const EnduranceCharacter::FootstepBurst& b
         burst.density <= 0 || burst.initialRadius < 0 || burst.finalRadius <= 0)
     { ++m->stats.dropped; return false; }
     const float density = std::clamp(burst.density, 0.0f, 1.0f);
-    const unsigned billows = unsigned(std::lround(8 * density));
-    const unsigned grains = unsigned(std::lround(float((std::min)(burst.grains, 4u)) * density));
+    const unsigned billows = unsigned(std::lround(8 * density)) * QuantityMultiplier;
+    const unsigned grains = unsigned(std::lround(float((std::min)(burst.grains, 4u)) * density)) * QuantityMultiplier;
     if (!billows && !grains) { ++m->stats.dropped; return false; }
     auto found = std::find_if(m->slots.begin(), m->slots.end(), [](const Impl::Slot& slot) { return slot.gpu.anchorAge.w < 0; });
     if (found == m->slots.end()) { ++m->stats.dropped; return false; }
     auto& slot = *found;
     if (slot.used) ++m->stats.reused;
     slot.used = true;
-    const float life = std::clamp(burst.lifeSeconds, .08f, 2.0f);
+    const float life = std::clamp(burst.lifeSeconds, .08f, 2.0f) * LifetimeMultiplier;
     slot.gpu.anchorAge = glm::vec4(burst.point, 0);
     slot.gpu.normalLife = glm::vec4(glm::normalize(burst.normal), life);
     slot.gpu.windOpacity = glm::vec4(boundedVector(burst.wind, 40), std::clamp(burst.opacity, 0.0f, .85f));
     slot.gpu.surfaceSpread = glm::vec4(boundedVector(burst.surfaceVelocity, 60), std::clamp(burst.spread, 0.0f, 3.0f));
     slot.gpu.colorLift = glm::vec4(glm::clamp(burst.color, glm::vec3(0), glm::vec3(2)), std::clamp(burst.lift, 0.0f, 3.0f));
     const float initial = std::clamp(burst.initialRadius, .001f, .6f);
-    slot.gpu.radiusStrength = glm::vec4(initial, std::clamp(burst.finalRadius, initial, .6f),
-        std::clamp(burst.speedStrength, 0.0f, 2.0f), 0);
-    slot.gpu.seedCounts = glm::uvec4(burst.seed ? burst.seed : std::uint32_t(m->stats.emitted + 1), billows, grains, 0);
+    slot.gpu.radiusStrength = glm::vec4(initial * SizeMultiplier,
+        std::clamp(burst.finalRadius, initial, .6f) * SizeMultiplier,
+        std::clamp(burst.speedStrength, 0.0f, 2.0f), SizeMultiplier);
+    slot.gpu.seedCounts = glm::uvec4(burst.seed ? burst.seed : std::uint32_t(m->stats.emitted + 1),
+        billows, grains, MaxBillows);
     {
         const UpdateState state;
         // No allocator mutation or batch rebuild on emission. Birth time is

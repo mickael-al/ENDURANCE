@@ -11,7 +11,8 @@ namespace EnduranceCharacter
 // CPU recipe for one grounded foot impact. Color is linear diffuse reflectance,
 // not display RGB or emission. Radii are metres; lift/spread are metres/second.
 // Density controls quantity only; opacity controls each particle's extinction.
-// The renderer owns the fixed 192-particle pool and clamps grains to four.
+// These are base recipes. The renderer applies the shared quantity/lifetime/size
+// multipliers and bounds its fixed pool; grains names the base count (0..4).
 struct FootstepProfile
 {
     glm::vec3 color{.27f, .23f, .17f};

@@ -25,7 +25,7 @@ def main():
                  '-DGLEW_NO_GLU','-DGLFW_INCLUDE_NONE','-pthread',
                  '-fvisibility=hidden','-ffunction-sections','-fdata-sections']
         for path in ('Tests/BiomeEffects/particle_runtime_fixture','Tests/SSAO/runtime_fixture',
-                     'ANTAGONIZ/Header/Struct','ANTAGONIZ/Header/Interface',
+                     'ANTAGONIZ/Header','ANTAGONIZ/Header/Struct','ANTAGONIZ/Header/Interface',
                      'ANTAGONIZ/Header/Miscellaneous','ANTAGONIZ/Header/ProjectUser',
                      'ANTAGONIZ/Header/Rendering/Shader','ANTAGONIZ/Header/Rendering/Window',
                      'ThirdParty','ThirdParty/glm','ThirdParty/glfw/include'):

@@ -38,8 +38,9 @@ void main()
     float age=particle.data[sid+3u],life=particle.data[sid+7u];
     uint billows=floatBitsToUint(particle.data[sid+25u]);
     uint grains=floatBitsToUint(particle.data[sid+26u]);
-    bool grain=id>=8u;
-    if(age<0.0 || life<=0.0 || (grain?id-8u>=grains:id>=billows)) return;
+    uint grainStart=floatBitsToUint(particle.data[sid+27u]);
+    bool grain=id>=grainStart;
+    if(age<0.0 || life<=0.0 || (grain?id-grainStart>=grains:id>=billows)) return;
     float duration=life*(grain?.35:1.0);
     if(age>=duration) return;
     float opacity=particle.data[sid+11u];
@@ -62,7 +63,8 @@ void main()
     {
         local+=radial*spread*strength*mix(.6,1.5,variation)*age;
         local+=normal*(.012+lift*strength*mix(.7,1.6,variation)*age-1.6*age*age);
-        radius=clamp(startRadius*mix(.12,.25,variation),.002,.018)*(1.0-.3*phase);
+        float sizeMultiplier=particle.data[sid+23u];
+        radius=clamp(startRadius*mix(.12,.25,variation),.002*sizeMultiplier,.018*sizeMultiplier)*(1.0-.3*phase);
         alpha=opacity*.85*(1.0-smoothstep(.15,1.0,phase));
     }
     else

@@ -2,6 +2,7 @@
 // Engine entry points are fixtures; GPU work and resource ownership are real.
 #include "glcore.hpp"
 #include "EnduranceFootstepParticles.hpp"
+#include "EnduranceFootstepProfiles.hpp"
 #include "ParticleSystem.hpp"
 #include "Engine.hpp"
 #include "RenderingEngine.hpp"
@@ -257,6 +258,14 @@ bool sameResources(const Calls& before) {
 }
 
 void run() {
+    static_assert(EnduranceFootstepParticles::QuantityMultiplier==10 &&
+        EnduranceFootstepParticles::LifetimeMultiplier==2.f &&
+        EnduranceFootstepParticles::SizeMultiplier==2.f,
+        "Requested footstep changes must stay exactly 10x quantity, 2x lifetime and 2x size");
+    static_assert(EnduranceFootstepParticles::MaxBursts==32 &&
+        EnduranceFootstepParticles::MaxBillows==80 && EnduranceFootstepParticles::MaxGrains==40 &&
+        EnduranceFootstepParticles::ParticlesPerBurst==120 && EnduranceFootstepParticles::MaxParticles==3840,
+        "Review lifecycle coverage when the fixed footstep pool capacity changes");
     Fixture f;
     Hooks hooks;
     EnduranceFootstepParticles adapter;
@@ -349,7 +358,7 @@ void run() {
         "Rejected footstep bursts changed GPU work, allocation or live state");
 
     require(emit(burst),"Valid first footstep was rejected");
-    require(adapter.diagnostics().liveBursts==1 && adapter.diagnostics().liveParticles==12 &&
+    require(adapter.diagnostics().liveBursts==1 && adapter.diagnostics().liveParticles==120 &&
         stableCallback(),"First burst changed the permanent adapter callback");
     update(.15f);
     glClearColor(0,0,0,0);glClear(GL_COLOR_BUFFER_BIT);
@@ -370,8 +379,11 @@ void run() {
         "Inactive GPU settings were not hidden in the fixed pool");
     for(const auto& data:firstReadback) if(data.anchorAge.w>=0) {
         require(glm::vec3(data.anchorAge)==burst.point && std::abs(data.anchorAge.w-.15f)<1e-6f &&
-            data.seedCounts.x==101 && data.seedCounts.y==8 && data.seedCounts.z==4,
-            "The emitted GPU settings did not preserve the independent world birth anchor/counts");
+            data.seedCounts.x==101 && data.seedCounts.y==80 && data.seedCounts.z==40 && data.seedCounts.w==80 &&
+            std::abs(data.normalLife.w-1.6f)<1e-6f &&
+            std::abs(data.radiusStrength.x-.14f)<1e-6f && std::abs(data.radiusStrength.y-.64f)<1e-6f &&
+            data.radiusStrength.w==2.f,
+            "GPU burst lost its birth anchor or exact 10x count / 2x lifetime / 2x size multipliers");
     }
     const auto invalidTime=calls;
     for(float dt:{nan,std::numeric_limits<float>::infinity(),-1.f,0.f}) update(dt);
@@ -382,34 +394,34 @@ void run() {
         auto next=burst;next.seed=101+i;next.point.x=float(i)*.04f;
         require(emit(next),"The fixed pool refused a legal slot");
     }
-    require(adapter.diagnostics().liveBursts==16 && adapter.diagnostics().liveParticles==192,
-        "The sixteen-burst pool did not reach its exact 192-particle limit");
+    require(adapter.diagnostics().liveBursts==32 && adapter.diagnostics().liveParticles==3840,
+        "The thirty-two-burst pool did not reach its exact 3840-particle limit");
     const auto beforeOverflow=calls;const auto drops=adapter.diagnostics().dropped;
     require(!emit(burst) && adapter.diagnostics().dropped==drops+1 &&
-        adapter.diagnostics().liveParticles==192 && calls.subdata==beforeOverflow.subdata,
-        "The seventeenth burst overwrote live particles or uploaded beyond capacity");
+        adapter.diagnostics().liveParticles==3840 && calls.subdata==beforeOverflow.subdata,
+        "The thirty-third burst overwrote live particles or uploaded beyond capacity");
     largestDrawInstanceCount=0;const auto fullDraw=calls;
     render();
     require(calls.draw==fullDraw.draw+1 && calls.dispatch==fullDraw.dispatch+1 &&
-        largestDrawInstanceCount==16 && sameResources(allocated),
+        largestDrawInstanceCount==32 && sameResources(allocated),
         "Multiple footfalls rebuilt resources or failed to share one instanced batch");
     const auto fullReadback=readBursts();
     for(const auto& data:fullReadback) {
-        require(data.anchorAge.w>=0 && data.seedCounts.y+data.seedCounts.z<=12,
+        require(data.anchorAge.w>=0 && data.seedCounts.y+data.seedCounts.z<=120,
             "A full GPU pool contained an invalid or oversized live burst");
         std::array<float,24> values{};
         std::memcpy(values.data(),&data,sizeof values);
         for(float value:values) require(std::isfinite(value),"GPU footstep settings became non-finite");
     }
-    update(.30f);
-    require(adapter.diagnostics().liveBursts==16 && adapter.diagnostics().liveParticles==128,
+    update(.60f);
+    require(adapter.diagnostics().liveBursts==32 && adapter.diagnostics().liveParticles==2560,
         "Short-lived grains did not expire independently before the billows");
     const auto agedReadback=readBursts();
     for(unsigned i=0;i<fullReadback.size();++i)
         require(glm::vec3(agedReadback[i].anchorAge)==glm::vec3(fullReadback[i].anchorAge) &&
             agedReadback[i].seedCounts==fullReadback[i].seedCounts,
             "Age updates moved an immutable footfall anchor or changed its seed/counts");
-    update(1.f);
+    update(1.1f);
     require(adapter.diagnostics().liveBursts==0 && adapter.diagnostics().liveParticles==0 &&
         stableCallback(),"Expiration retained particles or changed the permanent callback");
     const auto expired=calls;
@@ -418,8 +430,8 @@ void run() {
         "An expired pool continued uploading or rendering dormant groups");
 
     auto sparse=burst;sparse.density=.25f;sparse.grains=4;
-    require(emit(sparse) && adapter.diagnostics().liveParticles==3 && adapter.diagnostics().reused==1,
-        "Expired slot reuse or sparse two-billow/one-grain density failed");
+    require(emit(sparse) && adapter.diagnostics().liveParticles==30 && adapter.diagnostics().reused==1,
+        "Expired slot reuse or sparse twenty-billow/ten-grain density failed");
     require(sameResources(allocated) && ownedBuffers==allocatedBuffers &&
         ownedPrograms==allocatedPrograms && ownedVaos==allocatedVaos,
         "Slot reuse reallocated a GPU resource or recompiled shaders");
@@ -437,7 +449,56 @@ void run() {
     require(calls.subdata==cleared.subdata && calls.draw==cleared.draw && calls.dispatch==cleared.dispatch,
         "Clearing an already dormant pool did GPU work");
     require(emit(burst),"A cleared pool could not emit again");
-    std::cout<<"PASS live pool: finite pixels/settings, fixed 16/192 limit, one batch, anchored ages, grain expiry and allocation-free reuse\n";
+    std::cout<<"PASS live pool: finite pixels/settings, fixed 32/3840 limit, one batch, anchored ages, grain expiry and allocation-free reuse\n";
+
+    // Verify the central scaling on the real settings uploaded for every
+    // catalog recipe. Rounded legacy counts are multiplied, not density before
+    // rounding: tiny wetland effects must receive the same exact 10x increase.
+    for(std::uint32_t id=0;id<ProceduralTerrain::BiomeCount;++id) {
+        clear();
+        const auto profile=profileForBiome(id);
+        auto recipe=burst;
+        recipe.color=profile.color;recipe.opacity=profile.opacity;recipe.lifeSeconds=profile.lifeSeconds;
+        recipe.initialRadius=profile.initialRadius;recipe.finalRadius=profile.finalRadius;
+        recipe.lift=profile.lift;recipe.spread=profile.spread;recipe.grains=profile.grains;
+        recipe.density=profile.density;recipe.seed=1000+id;
+        if(id==ProceduralTerrain::MarineBiome) {
+            const auto inactive=calls;
+            require(!emit(recipe) && adapter.diagnostics().liveBursts==0 &&
+                calls.subdata==inactive.subdata,"Marine recipe began emitting after scaling");
+            continue;
+        }
+        require(emit(recipe),"A land biome failed to emit its scaled recipe");
+        render();
+        const auto all=readBursts();
+        const auto found=std::find_if(all.begin(),all.end(),[&](const auto& value) {
+            return value.anchorAge.w>=0 && value.seedCounts.x==recipe.seed;
+        });
+        require(found!=all.end(),"A scaled biome recipe did not reach GPU settings");
+        const auto& data=*found;
+        const auto billows=unsigned(std::lround(8.f*profile.density))*10;
+        const auto grains=unsigned(std::lround(float(profile.grains)*profile.density))*10;
+        require(data.seedCounts.y==billows && data.seedCounts.z==grains && data.seedCounts.w==80 &&
+            adapter.diagnostics().liveParticles==billows+grains,
+            "A biome count was not exactly ten times its original rounded counts");
+        require(std::abs(data.normalLife.w-profile.lifeSeconds*2.f)<1e-6f &&
+            std::abs(data.radiusStrength.x-profile.initialRadius*2.f)<1e-6f &&
+            std::abs(data.radiusStrength.y-profile.finalRadius*2.f)<1e-6f && data.radiusStrength.w==2.f,
+            "A biome lifetime, billow radius or grain radius multiplier was clipped or not doubled");
+        require(glm::vec3(data.colorLift)==profile.color && data.windOpacity.w==profile.opacity &&
+            data.colorLift.w==profile.lift && data.surfaceSpread.w==profile.spread,
+            "Scaling changed a biome's tint, opacity, lift or spread");
+        if(id==21) {
+            require(std::abs(data.normalLife.w-2.3f)<1e-6f,"Red-desert lifetime clipped at the old 2-second cap");
+            update(2.01f);
+            require(adapter.diagnostics().liveBursts==1 && adapter.diagnostics().liveParticles==80,
+                "Red-desert billows expired before their doubled 2.3-second lifetime");
+            update(.31f);
+            require(adapter.diagnostics().liveBursts==0,"Red-desert billows outlived their finite doubled lifetime");
+        }
+    }
+    require(sameResources(allocated),"Scaled biome recipes reallocated the fixed pool");
+    std::cout<<"PASS all 26 biome recipes: exact rounded quantity x10, lifetime/radii x2, unchanged material, marine suppression, red sand lasts 2.3s\n";
 
     const auto resources=ownedBuffers,programs=ownedPrograms,vaos=ownedVaos;
     f.bindSentinels();const auto releaseState=snapshot();

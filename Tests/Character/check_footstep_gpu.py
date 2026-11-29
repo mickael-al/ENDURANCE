@@ -22,11 +22,12 @@ def translated(y):
     return result
 
 
-def settings(age, *, altitude=0., opacity=.45, life=1., billows=8, grains=4,
-             normal=(0., 1., 0.), radius=.28, surface=(0., 0., 0.)):
+def settings(age, *, altitude=0., opacity=.45, life=2., billows=80, grains=40,
+             normal=(0., 1., 0.), initial_radius=.05, radius=.56, size_scale=2.,
+             surface=(0., 0., 0.)):
     return struct.pack("<24f4I", 0., altitude, -2., age, *normal, life,
                        .5, 0., .1, opacity, *surface, .35, .52, .38, .24, .3,
-                       .025, radius, 1., 0., 741, billows, grains, 0)
+                       initial_radius, radius, 1., size_scale, 741, billows, grains, 80)
 
 
 class Fixture:
@@ -35,7 +36,7 @@ class Fixture:
         self.camera = gl.buffer(208, 0)
         self.settings = gl.buffer(settings(-1), 6)
         # One group; records unused, the VS consumes its compact settings only.
-        self.instances = gl.buffer(struct.pack("<5I", 1, 0, 28, 28, 12), 7)
+        self.instances = gl.buffer(struct.pack("<5I", 1, 0, 28, 28, 120), 7)
         self.depth = gl.texture((SIZE, SIZE), internal=RG32F, value=(-20., 0.), linear=False)
         gl.sampler(0, self.depth)
         gl.glActiveTexture(0x84C0 + 15)
@@ -48,14 +49,14 @@ class Fixture:
         gl._fn("glUniform2ui", None, C.c_int, C.c_uint, C.c_uint)
         gl.uniform(program, "uAtmosphereActive", "1i", 0)
         gl.uniform(program, "uFootstepInvResolution", "2f", 1 / SIZE, 1 / SIZE)
-        gl.uniform(program, "u_count", "2ui", 12, 0)
+        gl.uniform(program, "u_count", "2ui", 120, 0)
         # Allocate a framebuffer/VAO through the existing test helper.
         self.render(-1)
         gl.fullscreen(program, SIZE, SIZE, [self.output])
 
-    def render(self, age, *, altitude=0., depth=20., sky=False, **kwargs):
+    def render(self, age, *, altitude=0., depth=20., sky=False, fov=55., **kwargs):
         gl = self.gl
-        f = 1 / math.tan(math.radians(55) / 2)
+        f = 1 / math.tan(math.radians(fov) / 2)
         projection = (f, 0., 0., 0., 0., f, 0., 0., 0., 0., -1.002002, -1., 0., 0., -.2002002, 0.)
         gl.write(self.camera, struct.pack("<52f", 0., altitude, 0., 0.,
                                         *translated(-altitude), *translated(altitude), *projection))
@@ -75,7 +76,7 @@ class Fixture:
         gl.glClearColor(0, 0, 0, 0); gl.glClear(0x4000)
         gl.glEnable(0x0BE2)
         gl.glBlendFuncSeparate(0x0302, 0x0303, 1, 0x0303)
-        gl.glDrawArraysInstanced(0x0004, 0, 36, 1)
+        gl.glDrawArraysInstanced(0x0004, 0, 360, 1)
         gl.glDisable(0x0BE2)
         gl.glBindFramebuffer(0x8D40, 0)
         gl.check("analytic footstep draw")
@@ -129,28 +130,59 @@ def main():
                               (0x8B30, shader_source(root / "footstep.fs.glsl"))], "footstep pixels")
         gl.compute(root / "footstep_noop.C.glsl")
         fixture = Fixture(gl, program)
-        initial, middle, late = (fixture.render(age) for age in (0., .25, .92))
+        initial, middle, late = (fixture.render(age) for age in (0., .5, 1.96))
         assert alpha_mass(initial) > .1, "Birth impact must be visible on its first draw"
         assert spread(middle) > spread(initial) * 4, "Billows failed to expand"
+        # Ten times as many overlapping billows retain more total opacity;
+        # the full cloud approaches zero at 98% of its lifetime.
         assert max(late[3::4]) < max(middle[3::4]) * .2, "Late billows did not dissipate"
-        for age in (-1., 1., 2., 30001.):
+        single_middle = fixture.render(.5, billows=1, grains=0)
+        single_late = fixture.render(1.84, billows=1, grains=0)
+        assert max(single_late[3::4]) < max(single_middle[3::4]) * .2, "Individual billow fade changed"
+        for age in (-1., 2., 4., 30001.):
             assert alpha_mass(fixture.render(age)) == 0, "One-shot burst recycled after expiry"
-        assert alpha_mass(fixture.render(.25, opacity=0)) == 0
-        assert alpha_mass(fixture.render(.25, radius=0)) == 0
-        assert alpha_mass(fixture.render(.25, billows=0, grains=0)) == 0
-        assert alpha_mass(fixture.render(.36, billows=0)) == 0, "Impact grains outlived their short stage"
-        assert alpha_mass(fixture.render(.25, depth=1.)) == 0, "Opaque foreground failed to hide dust"
-        assert fixture.render(.25, depth=0., sky=True) == middle, "Sky marker incorrectly softened particles"
+        assert alpha_mass(fixture.render(.5, opacity=0)) == 0
+        assert alpha_mass(fixture.render(.5, radius=0)) == 0
+        assert alpha_mass(fixture.render(.5, billows=0, grains=0)) == 0
+        assert alpha_mass(fixture.render(.71, billows=0)) == 0, "Impact grains outlived their short stage"
+        assert alpha_mass(fixture.render(.5, depth=1.)) == 0, "Opaque foreground failed to hide dust"
+        assert fixture.render(.5, depth=0., sky=True) == middle, "Sky marker incorrectly softened particles"
         full = fixture.render(0., normal=(0., 0., 1.), billows=1, grains=0)
         soft = fixture.render(0., normal=(0., 0., 1.), billows=1, grains=0, depth=2.028)
         ratio = alpha_mass(soft) / alpha_mass(full)
         assert .499 < ratio < .501, ("Soft contact does not use an8cm depth band", ratio)
-        shifted = fixture.render(.25, altitude=4096.)
+        shifted = fixture.render(.5, altitude=4096.)
         assert max(abs(a - b) for a, b in zip(middle, shifted)) < 1e-6, "World origin changed near-camera billows"
+        # GPU count ranges must use the expanded billow/grain partition (80),
+        # rather than silently dropping particles after the old 8+4 layout.
+        for kind in ("billows", "grains"):
+            counts = {"billows": 0, "grains": 0}
+            counts[kind] = 8 if kind == "billows" else 4
+            old_count = fixture.render(0., opacity=.05, **counts)
+            counts[kind] *= 10
+            more = fixture.render(0., opacity=.05, **counts)
+            assert alpha_mass(more) > 3 * alpha_mass(old_count), ("Expanded particle IDs were discarded", kind)
+
+        # Isolated particles keep the same random seed and opacity. Twice the
+        # physical radius covers four times the screen area; check small grains
+        # at the minimum clamp, unclamped grains, and the maximum clamp.
+        for initial_radius, fov in ((.001, 5.), (.03, 5.), (.18, 55.)):
+            small = fixture.render(0., normal=(0., 0., 1.), billows=0, grains=1,
+                                   initial_radius=initial_radius, size_scale=1., fov=fov)
+            large = fixture.render(0., normal=(0., 0., 1.), billows=0, grains=1,
+                                   initial_radius=initial_radius * 2, size_scale=2., fov=fov)
+            ratio = alpha_mass(large) / alpha_mass(small)
+            assert 3.6 < ratio < 4.4, ("Grain radius did not double through its clamp", initial_radius, ratio)
+        small = fixture.render(0., normal=(0., 0., 1.), billows=1, grains=0,
+                               initial_radius=.025, size_scale=1., fov=15.)
+        large = fixture.render(0., normal=(0., 0., 1.), billows=1, grains=0,
+                               initial_radius=.05, size_scale=2., fov=15.)
+        ratio = alpha_mass(large) / alpha_mass(small)
+        assert 3.6 < ratio < 4.4, ("Billow radius did not double", ratio)
         if options.snapshots:
-            save_snapshots(options.snapshots, [("Impact /0s", initial), ("Expansion /.25s", middle),
-                                               ("Dissipation /.92s", late), ("Expired /1s", fixture.render(1.))])
-        print("PASS real footstep GPU: first-draw impact, expansion/fade, no recycling, depth/sky, finite pixels, Y4096 invariance", flush=True)
+            save_snapshots(options.snapshots, [("Impact /0s", initial), ("Expansion /.5s", middle),
+                                               ("Dissipation /1.96s", late), ("Expired /2s", fixture.render(2.))])
+        print("PASS real footstep GPU: expanded 80+40 particle IDs, doubled billow/grain radii including clamps, first-draw impact, expansion/fade, no recycling, depth/sky, finite pixels, Y4096 invariance", flush=True)
 
 
 if __name__ == "__main__":

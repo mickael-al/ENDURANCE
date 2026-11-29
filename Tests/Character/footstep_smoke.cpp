@@ -1,6 +1,7 @@
 // Actual character contacts and rendering on a small, explicitly classified
 // Bullet triangle surface. Biome sampling/recipes have separate GL/CPU tests.
 #include "engine_fixture.hpp"
+#include "EnduranceFootstepParticles.hpp"
 #include "PhysicsWraper.hpp"
 #include "StaticMeshCollider.hpp"
 #include "Camera.hpp"
@@ -106,7 +107,8 @@ struct FootstepScene final : SmokeScene
         }
         maximumBursts=std::max(maximumBursts,dust.liveBursts);
         maximumParticles=std::max(maximumParticles,dust.liveParticles);
-        require(dust.liveBursts<=16 && dust.liveParticles<=192,"Footstep live pool exceeded its hard budget");
+        require(dust.liveBursts<=EnduranceFootstepParticles::MaxBursts &&
+            dust.liveParticles<=EnduranceFootstepParticles::MaxParticles,"Footstep live pool exceeded its hard budget");
         trace << Json{{"phase",label(phase)},{"seconds",seconds},{"grounded",state.grounded},
             {"waiting",state.waitingForCollision},{"speed",glm::length(state.relativeVelocity)},
             {"events",animation.footstepCount},{"emitted",dust.emitted},{"live_bursts",dust.liveBursts},
@@ -190,7 +192,7 @@ struct FootstepScene final : SmokeScene
                 else require(dust.emitted==idleBirths,"Settled idle kept spawning footstep clouds");
                 ++idleSamples;
             }
-            if(seconds>2.0 && idleSamples>=5)
+            if(seconds>3.0 && idleSamples>=5)
             {
                 require(redCaptured && snowCaptured && dust.liveBursts==0,"Footstep clouds failed to dissipate completely");
                 capture("dissipated",false,false);

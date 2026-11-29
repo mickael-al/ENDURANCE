@@ -1,4 +1,5 @@
 #include "EnduranceFootstepProfiles.hpp"
+#include "EnduranceFootstepParticles.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -71,12 +72,15 @@ void validRecipesAndBoundedQuantity()
         if (id != ProceduralTerrain::MarineBiome)
             require(p.density > 0 && p.opacity > 0 && p.initialRadius > 0 && p.lifeSeconds > 0,
                 "A land biome unintentionally disables every footstep particle");
-        // Renderer contract: at most 8 billows and 4 grains per fixed slot.
-        const unsigned count = static_cast<unsigned>(std::lround(8 * p.density)) +
-            static_cast<unsigned>(std::lround(p.grains * p.density));
+        // The recipe remains unchanged; the renderer scales its original
+        // rounded counts centrally, including sparse wetlands.
+        const unsigned count = EnduranceFootstepParticles::QuantityMultiplier *
+            (static_cast<unsigned>(std::lround(8 * p.density)) +
+             static_cast<unsigned>(std::lround(p.grains * p.density)));
         largestBurst = (std::max)(largestBurst, count);
     }
-    require(largestBurst <= 12 && 16 * largestBurst <= 192,
+    require(largestBurst <= EnduranceFootstepParticles::ParticlesPerBurst &&
+        EnduranceFootstepParticles::MaxBursts * largestBurst <= EnduranceFootstepParticles::MaxParticles,
         "A profile asks the renderer for more than its fixed particle capacity");
     const auto marine = profileForBiome(ProceduralTerrain::MarineBiome);
     require(marine.density == 0 && marine.opacity == 0 && marine.grains == 0,

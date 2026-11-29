@@ -32,7 +32,13 @@ struct FootstepParticleDiagnostics
 class EnduranceFootstepParticles
 {
 public:
-    static constexpr unsigned MaxBursts = 16, ParticlesPerBurst = 12;
+    // Global art direction over the base biome recipes. Counts multiply after
+    // rounding so even sparse wetland bursts receive exactly ten times as many
+    // particles. Twice the slots preserve admission with twice the lifetime.
+    static constexpr unsigned QuantityMultiplier = 10;
+    static constexpr float LifetimeMultiplier = 2.0f, SizeMultiplier = 2.0f;
+    static constexpr unsigned MaxBillows = 8 * QuantityMultiplier, MaxGrains = 4 * QuantityMultiplier;
+    static constexpr unsigned MaxBursts = 32, ParticlesPerBurst = MaxBillows + MaxGrains;
     static constexpr unsigned MaxParticles = MaxBursts * ParticlesPerBurst;
     EnduranceFootstepParticles();
     ~EnduranceFootstepParticles();
