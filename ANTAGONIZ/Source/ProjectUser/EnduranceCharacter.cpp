@@ -331,7 +331,7 @@ void EnduranceCharacterComponent::start()
             if (auto* t = texture(files.albedo)) mat->setAlbedoTexture(t);
             if (auto* t = texture(files.normal)) mat->setNormalTexture(t);
             mat->setColor(glm::vec4(1.0f));
-            mat->setMetallic(0.0f);
+            mat->setMetallic(part == Part::Hair ? 1.0f : 0.0f);
             mat->setEmission(0.0f);
             mat->setNormal(isClothing(part) ? .55f : .35f);
             mat->setRoughness(isClothing(part) ? .85f : part == Part::Hair ? .34f : part == Part::Iris ? .18f : .36f);
