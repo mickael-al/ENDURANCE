@@ -493,9 +493,8 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
         const float frame = 1.0f + float(cycleTime(ClipId::Sprint, m_phase)) * clip(ClipId::Sprint).fps;
         const float contact = (std::max)(contactWeight(frame, contacts[0], 1 + float(clip(ClipId::Sprint).cycleDuration) * clip(ClipId::Sprint).fps),
             contactWeight(frame, contacts[1], 1 + float(clip(ClipId::Sprint).cycleDuration) * clip(ClipId::Sprint).fps));
-        const float flightRate = 1.0f + ((std::max)(1.0f, settings.fastFlightMultiplier) - 1.0f) * burst;
         const float contactRate = 1 + ((std::max)(1.0f, settings.fastContactMultiplier) - 1) * burst;
-        const float multiplier = glm::mix(flightRate, contactRate, contact);
+        const float multiplier = glm::mix(1.0f, contactRate, contact);
         const auto rate = [&](ClipId id) { return baseRate(id) * (id == ClipId::Sprint ? multiplier : 1); };
         const double firstCadence = rate(first) / (std::max)(clip(first).cycleDuration, .1);
         const double secondCadence = rate(second) / (std::max)(clip(second).cycleDuration, .1);
@@ -680,10 +679,10 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     for (float value : {settings.maximumRunSpeed, settings.walkToRunSpeed, settings.runToSprintSpeed,
         settings.gaitBlendWidth, settings.blendSeconds, settings.idleBlendMultiplier, settings.idleSpeed, settings.idleLookDelay,
         settings.slideMinimumSpeed, settings.slideRecoverySpeed, settings.slideHoldFrame,
-        settings.slideRecoveryEndFrame, settings.fastContactStartSpeed, settings.fastContactMultiplier, settings.fastFlightMultiplier,
+        settings.slideRecoveryEndFrame, settings.fastContactStartSpeed, settings.fastContactMultiplier,
         settings.sprintReferenceFps, settings.sprintReferenceFirstFrame, settings.aerialReferenceFps,
         settings.aerialReferenceFirstFrame, settings.aerialBlendSeconds, settings.offGroundBlendSeconds, settings.landingLeadSeconds,
-        settings.landingRecoverySeconds, settings.diveLoopBlendSeconds, settings.leapTakeoffStart,
+        settings.landingRecoverySeconds, settings.landingMoveBlendSeconds, settings.diveLoopBlendSeconds, settings.leapTakeoffStart,
         settings.leapTakeoffEnd, settings.leapFlipEnd, settings.leapFlatEnd, settings.leapTuckEnd,
         settings.leapEnd, settings.diveCrouchEnd, settings.diveTransitionEnd})
         if (!finite(value)) return false;
@@ -732,13 +731,15 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
         m_offGroundFrom = m_from;
         m_offGroundSourceBlendAge = m_blendAge; m_offGroundSourceBlendDuration = m_blendDuration;
     }
-    const bool brakeEdge = state.braking && !m_wasBraking;
+    // A brake held before impact must be honored on the first grounded frame,
+    // even though it no longer has a fresh input edge at that instant.
+    const bool brakeEdge = state.braking && (!m_wasBraking || justLanded || m_mode == CharacterAnimationMode::Landing);
     const bool crossingToWalk = m_previousSpeed > settings.walkToRunSpeed + .25f &&
         speed <= settings.walkToRunSpeed + .25f && speed < m_previousSpeed;
     const bool wantsSlide = !airborne && !isHanging && brakeEdge &&
         speed >= settings.slideMinimumSpeed && available(ClipId::Slide);
     const bool wantsSlow = !airborne && !isHanging && available(ClipId::Slow) && !state.backward &&
-        ((brakeEdge && speed > settings.walkToRunSpeed) || crossingToWalk);
+        ((brakeEdge && speed > settings.walkToRunSpeed) || (crossingToWalk && !justLanded));
 
     if (airborne)
     {
@@ -772,7 +773,8 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     }
     else
     {
-        if (justLanded && !briefGroundLoss && (available(ClipId::DiveStart) || available(ClipId::Leap)))
+        const bool resumeMoving = moving && (justLanded || m_mode == CharacterAnimationMode::Landing);
+        if (justLanded && !moving && !briefGroundLoss && (available(ClipId::DiveStart) || available(ClipId::Leap)))
         {
             beginAerial(CharacterAnimationMode::Landing,
                 available(ClipId::DiveStart) ? ClipId::DiveStart : ClipId::Leap,
@@ -780,35 +782,19 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
             m_blendDuration = (std::min)(m_blendDuration, .08f);
             m_landingAge = 0;
         }
-        if (m_mode == CharacterAnimationMode::Landing)
+        if (m_mode == CharacterAnimationMode::Landing && !moving)
         {
-            // No dedicated impact/recovery clip is supplied. Reuse its upright
-            // crouch, then crossfade to the standing or moving authored pose.
-            // This never delays the physical landing or replays a backflip.
+            // A stationary impact can retain its crouched recovery. As soon
+            // as motion resumes, the regular gait/braking path below takes
+            // over in this same update, without waiting for this clip to end.
             m_landingAge += dt;
             m_time = (std::min)(m_time + dt, authorTime(m_active,
                 m_active == ClipId::DiveStart ? settings.diveCrouchEnd : settings.leapEnd));
             sample(m_active, m_time, m_target, m_mode);
             if (m_landingAge >= (std::max)(settings.landingRecoverySeconds, .06f))
             {
-                if (moving)
-                {
-                    const auto mode = state.backward ? CharacterAnimationMode::Backward :
-                        speed < settings.walkToRunSpeed ? CharacterAnimationMode::Walk :
-                        speed < settings.runToSprintSpeed ? CharacterAnimationMode::Run : CharacterAnimationMode::Sprint;
-                    const ClipId id = mode == CharacterAnimationMode::Backward ? ClipId::Backward :
-                        mode == CharacterAnimationMode::Walk ? ClipId::Walk :
-                        mode == CharacterAnimationMode::Run ? ClipId::Run : ClipId::Sprint;
-                    switchTo(mode, id, false);
-                    ClipId dominant = id; double sampleTime = 0;
-                    evaluateGait(speed, 0, dominant, sampleTime, m_mode);
-                    m_active = dominant; m_time = sampleTime;
-                }
-                else
-                {
-                    switchTo(CharacterAnimationMode::Idle, chooseIdle());
-                    sample(m_active, 0, m_target, m_mode);
-                }
+                switchTo(CharacterAnimationMode::Idle, chooseIdle());
+                sample(m_active, 0, m_target, m_mode);
             }
         }
         else
@@ -885,6 +871,8 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                 sample(m_active, m_time, m_target, m_mode);
             }
         }
+        if (resumeMoving)
+            m_blendDuration = (std::max)(settings.landingMoveBlendSeconds, .001f);
     }
     m_blendAge += dt;
     float amount = smooth(0, (std::max)(m_blendDuration, .001f), m_blendAge);

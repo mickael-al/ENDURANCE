@@ -282,13 +282,121 @@ void headSmoothing(const Asset& asset)
     for (int frame = 0; frame < 360; ++frame) require(first.update(asset.base, state, asset.model, 1.0f / 120), "Look recovery");
     unchanged(asset, first, asset.base);
 }
+void sprintLean(const Asset& asset)
+{
+    auto state = grounded(); state.relativeVelocity = state.velocity = {0, 0, 40};
+    for (auto& foot : state.footProbes) foot.valid = false; // Isolate the torso layer from ground IK.
+    const auto advance = [&](LocomotionPose& pose, const LocomotionState& movement, float seconds, int rate)
+    {
+        for (int frame = 0; frame < int(std::round(seconds * rate)); ++frame)
+            require(pose.update(asset.base, movement, asset.model, 1.0f / rate), "Sprint lean update");
+        asset.check(pose);
+    };
+    const auto make = [&](float seconds, int rate)
+    {
+        LocomotionPose pose; require(pose.bind(asset.rig), "Bind sprint torso layer");
+        pose.setSprintLeanEnabled(true); advance(pose, state, seconds, rate);
+        return pose;
+    };
+    const int head = asset.bone("J_Bip_C_Head"), hips = asset.bone("J_Bip_C_Hips");
+    const auto checkLean = [&](const LocomotionPose& pose, const glm::mat4& actor, glm::vec3 forward)
+    {
+        const glm::mat4 toWorld = actor * asset.rig.inverseBindTransform;
+        const glm::mat3 delta = glm::mat3(toWorld * pose.pose()[head]) *
+            glm::inverse(glm::mat3(toWorld * asset.base[head]));
+        const auto leanedUp = glm::normalize(delta * glm::vec3(0, 1, 0));
+        const float angle = glm::radians(5.0f);
+        require(glm::length(leanedUp - (glm::vec3(0, std::cos(angle), 0) + forward * std::sin(angle))) < .0001f,
+            "Torso chain must add five degrees forward in total, not five per bone or backward");
+        for (std::size_t bone = 0; bone < asset.base.size(); ++bone)
+        {
+            bool leg = false;
+            for (int parent = int(bone); parent >= 0; parent = asset.rig.bones[parent].parent)
+                leg |= parent == asset.bone("J_Bip_L_UpperLeg") || parent == asset.bone("J_Bip_R_UpperLeg");
+            if (leg || int(bone) == hips)
+                require(difference(pose.pose()[bone], asset.base[bone]) < .002f,
+                    "Additional torso lean modified the pelvis, legs or feet");
+            const int parent = asset.rig.bones[bone].parent;
+            if (parent >= 0)
+            {
+                const float before = glm::length(glm::vec3(toWorld * (asset.base[bone][3] - asset.base[parent][3])));
+                const float after = glm::length(glm::vec3(toWorld * (pose.pose()[bone][3] - pose.pose()[parent][3])));
+                require(std::abs(before - after) < .0001f, "Sprint lean stretched a bone or detached a hair descendant");
+            }
+        }
+        asset.check(pose);
+    };
+    const auto full = make(2, 120);
+    require(std::abs(full.diagnostics().sprintLeanDegrees - 5) < .001f, "Vmax must reach the requested five-degree lean");
+    checkLean(full, asset.model, {0, 0, 1});
+    require(asset.world(full.pose(), head).z > asset.world(asset.base, head).z + .01f,
+        "The torso must actually move forward above the hips");
+    const auto thirty = make(.5f, 30), sixty = make(.5f, 60), oneTwenty = make(.5f, 120);
+    require(difference(thirty.pose()[head], oneTwenty.pose()[head]) < .002f &&
+        difference(sixty.pose()[head], oneTwenty.pose()[head]) < .002f,
+        "Sprint lean smoothing depends on render rate");
+    require(thirty.diagnostics().sprintLeanDegrees < full.diagnostics().sprintLeanDegrees,
+        "Sprint lean snapped immediately to its target");
+
+    LocomotionPose rotated; require(rotated.bind(asset.rig), "Bind turned sprint");
+    rotated.setSprintLeanEnabled(true);
+    auto turned = state; turned.forward = {1, 0, 0}; turned.relativeVelocity = turned.velocity = {40, 0, 0};
+    const auto turnedActor = glm::rotate(glm::mat4(1), glm::radians(90.0f), {0, 1, 0}) * asset.model;
+    for (int frame = 0; frame < 240; ++frame)
+        require(rotated.update(asset.base, turned, turnedActor, 1.0f / 120), "Turned sprint update");
+    checkLean(rotated, turnedActor, turned.forward);
+
+    for (const float speed : {0.0f, 25.0f, 32.5f})
+    {
+        LocomotionPose pose; require(pose.bind(asset.rig), "Bind sprint speed progression");
+        pose.setSprintLeanEnabled(true);
+        auto movement = state; movement.relativeVelocity = movement.velocity = {0, 0, speed};
+        advance(pose, movement, 2, 60);
+        require(std::abs(pose.diagnostics().sprintLeanDegrees - (speed > 25 ? 2.5f : 0.0f)) < .001f,
+            "Torso lean must progress only across the final 25-to-40 m/s sprint stage");
+        if (speed <= 25) unchanged(asset, pose, asset.base);
+    }
+    for (int exit = 0; exit < 6; ++exit)
+    {
+        auto pose = make(2, 120);
+        auto movement = state;
+        if (exit == 0) movement.braking = true;
+        if (exit == 1) movement.backward = true;
+        if (exit == 2) { movement.grounded = false; movement.mode = LocomotionMode::Airborne; }
+        if (exit == 3) movement.relativeVelocity = movement.velocity = glm::vec3(0);
+        if (exit == 4) pose.setSprintLeanEnabled(false);
+        if (exit == 5) movement.waitingForCollision = true;
+        advance(pose, movement, .05f, 120);
+        require(pose.diagnostics().sprintLeanDegrees > 0 && pose.diagnostics().sprintLeanDegrees < 4,
+            "Leaving sprint must smoothly release the lean rather than snapping or retaining it");
+        advance(pose, movement, 2, 120);
+        require(pose.diagnostics().sprintLeanDegrees < .001f, "Idle, braking, backward and airborne poses must release sprint lean");
+        unchanged(asset, pose, asset.base);
+    }
+    auto reset = make(2, 120);
+    require(reset.update(asset.base, state, asset.model, 0, true), "Teleport resets sprint lean");
+    require(reset.diagnostics().sprintLeanDegrees == 0, "Teleport retained old sprint lean state");
+    unchanged(asset, reset, asset.base);
+
+    auto fallbackRig = asset.rig;
+    fallbackRig.bones[asset.bone("J_Bip_C_Chest")].name = "NoChest";
+    fallbackRig.bones[asset.bone("J_Bip_C_UpperChest")].name = "NoUpperChest";
+    LocomotionPose fallback; require(fallback.bind(fallbackRig), "Spine-only rig may bind sprint lean");
+    fallback.setSprintLeanEnabled(true); advance(fallback, state, 2, 60);
+    checkLean(fallback, asset.model, {0, 0, 1});
+    fallbackRig.bones[asset.bone("J_Bip_C_Spine")].name = "NoSpine";
+    require(fallback.bind(fallbackRig), "Missing optional torso chain must not prevent normal animation");
+    fallback.setSprintLeanEnabled(true); advance(fallback, state, 2, 60);
+    require(fallback.diagnostics().sprintLeanDegrees == 0, "No torso chain must report no applied lean");
+    unchanged(asset, fallback, asset.base);
+}
 }
 int main(int argc, char** argv)
 {
     try
     {
         const Asset asset(argc > 1 ? argv[1] : "ENDURANCE/Ressources/Model/Character/Endurance.fbx");
-        authoredPreservation(asset); idleAnchors(asset); idleStanceReplant(asset); idleStanceReplant(asset, true); movingContact(asset); headSmoothing(asset);
+        authoredPreservation(asset); idleAnchors(asset); idleStanceReplant(asset); idleStanceReplant(asset, true); movingContact(asset); headSmoothing(asset); sprintLean(asset);
         LocomotionPose pose; require(pose.bind(asset.rig), "Bind validation rig");
         auto state = grounded();
         auto invalid = asset.base; invalid[0][0][0] = std::numeric_limits<float>::quiet_NaN();
@@ -298,7 +406,7 @@ int main(int argc, char** argv)
         require(!pose.update(asset.base, state, asset.model, .01f), "Reject invalid movement velocity");
         auto cyclic = asset.rig; cyclic.bones[0].parent = 0;
         require(!pose.bind(cyclic), "Reject cyclic skeleton");
-        std::cout << "Hybrid IK: real FBX, authored-pose preservation, idle anchors/replant transitions, moving supports, bounded stance correction, swing preservation and 30/60/120Hz head smoothing passed.\n";
+        std::cout << "Hybrid IK: real FBX, authored-pose preservation, idle anchors/replant transitions, moving supports, bounded stance correction, swing preservation, additive sprint torso lean and 30/60/120Hz smoothing passed.\n";
     }
     catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
 }

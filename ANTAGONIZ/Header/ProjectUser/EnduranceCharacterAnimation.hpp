@@ -30,7 +30,6 @@ struct CharacterAnimationSettings
     float slideMinimumSpeed = 14.0f, slideRecoverySpeed = 1.2f;
     float slideHoldFrame = 45.0f, slideRecoveryEndFrame = 91.0f;
     float fastContactStartSpeed = 25.0f, fastContactMultiplier = 2.8f;
-    float fastFlightMultiplier = 1.10f;
     // Authoring frames; an interval whose end precedes its start crosses the
     // loop seam. The current export is a 35-frame cycle, with frame 35 = 0.
     std::array<glm::vec2, 2> sprintContactFrames{{{13.0f, 24.0f}, {33.0f, 5.0f}}};
@@ -41,6 +40,7 @@ struct CharacterAnimationSettings
     float aerialReferenceFps = 60.0f, aerialReferenceFirstFrame = 0.0f;
     float aerialBlendSeconds = .18f, landingLeadSeconds = .65f;
     float offGroundBlendSeconds = .5f;
+    float landingMoveBlendSeconds = .06f;
     float landingRecoverySeconds = .32f, diveLoopBlendSeconds = .10f;
     float leapTakeoffStart = 3, leapTakeoffEnd = 25, leapFlipEnd = 79;
     float leapFlatEnd = 128, leapTuckEnd = 160, leapEnd = 187;

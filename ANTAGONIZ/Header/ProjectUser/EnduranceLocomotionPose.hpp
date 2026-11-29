@@ -18,6 +18,9 @@ struct LocomotionPoseSettings
     float maximumPelvisCorrection = .04f;
     float footResponse = 18.0f;
     float maximumFootTiltDegrees = 22.0f;
+    float maximumRunSpeed = 40.0f, sprintLeanStartSpeed = 25.0f;
+    float sprintLeanDegrees = 5.0f; // Total extra torso angle, shared by the spine chain.
+    float sprintLeanResponse = 10.0f;
     float headResponse = 7.0f;
     float maximumHeadYawDegrees = 40.0f, maximumHeadPitchDegrees = 20.0f;
 };
@@ -30,9 +33,10 @@ struct LocomotionPoseDiagnostics
     std::array<float, 2> footTargetError{{0.0f, 0.0f}};
     std::uint64_t footfallSequence = 0;
     float maximumLimbLengthError = 0.0f;
+    float sprintLeanDegrees = 0.0f;
 };
 
-// Adds small ground corrections and smoothed head look to an authored pose.
+// Adds small ground corrections, optional sprint lean and smoothed head look to an authored pose.
 // No gait, idle, landing, arm swing or airborne animation is synthesized.
 // actorModelMatrix has the same meaning as in EnduranceCharacter::Pose: the
 // normalized shared mesh-to-world transform. Input/output matrices are global
@@ -53,6 +57,9 @@ public:
     // Optional authored contact metadata (left, right). Without it, proximity
     // to the actual sampled ground gates corrections; swing feet stay authored.
     void setFootContactWeights(const std::array<float, 2>& weights, bool enabled = true);
+    // The animation controller enables this only for its authored sprint state.
+    // Disabling eases the previous angle out; reset clears it immediately.
+    void setSprintLeanEnabled(bool enabled) { m_sprintLeanEnabled = enabled; }
     LocomotionPoseSettings settings;
 
 private:
@@ -70,6 +77,7 @@ private:
     void rotate(int root, const glm::quat& rotation);
     glm::vec3 solve(const Limb& limb, const glm::vec3& target, const glm::vec3& pole);
     std::vector<int> m_parents;
+    std::vector<int> m_spine;
     std::vector<std::vector<std::size_t>> m_descendants;
     std::vector<glm::mat4> m_pose, m_world, m_baseWorld, m_bindPose;
     std::array<Limb, 2> m_legs, m_arms;
@@ -79,8 +87,10 @@ private:
     glm::mat4 m_inverseBind{1.0f};
     glm::vec2 m_headAngles{0};
     float m_pelvisCorrection = 0.0f;
+    float m_sprintLeanDegrees = 0.0f;
     LocomotionPoseDiagnostics m_diagnostics;
     int m_hips = -1, m_neck = -1, m_head = -1;
     bool m_hasContactWeights = false;
+    bool m_sprintLeanEnabled = false;
 };
 }

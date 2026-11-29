@@ -52,6 +52,9 @@ struct MovementScene final : SmokeScene
     float maximumPlantVerticalSettling = 0;
     float jumpApex = 0, jumpStartHeight = 0, landingImpact = 0, slopeHeight = 0, slopeNormal = 1;
     double jumpFlightStartedAt = -1, jumpFlightSeconds = 0;
+    double movingLandingAt = -1;
+    unsigned movingLandingFrame = 0;
+    bool movingLandingGait = false, movingLandingBlendFinished = false;
     float maximumWallX = -1000;
     float idleFov = 0;
     double brakeStartedAt = -1;
@@ -267,7 +270,7 @@ struct MovementScene final : SmokeScene
             {"cloth_outputs", character.readyClothCount()},
             {"feet", {vectorJson(pose.feetWorld[0]), vectorJson(pose.feetWorld[1])}},
             {"planted", pose.planted}, {"footfall", pose.footfallSequence}, {"gait_phase", animation.normalizedPhase},
-            {"limb_length_error", pose.maximumLimbLengthError},
+            {"limb_length_error", pose.maximumLimbLengthError}, {"sprint_lean_degrees", pose.sprintLeanDegrees},
             {"braking", state.braking}, {"backward", state.backward},
             {"air", {{"seconds", state.airborneSeconds}, {"fall_distance", state.fallDistance},
                 {"ground_distance", state.groundDistance}, {"predicted_landing_seconds", state.predictedLandingSeconds},
@@ -275,6 +278,7 @@ struct MovementScene final : SmokeScene
             {"animation", {{"clip", animation.activeClip}, {"frame", animation.frame},
                 {"authoring_frame", animation.authoringFrame},
                 {"phase", animation.normalizedPhase}, {"rate", animation.playbackRate},
+                {"blend_weight", animation.blendWeight},
                 {"sprint_reference_frame", animation.sprintReferenceFrame},
                 {"contacts", animation.contactWeights}, {"mode", static_cast<unsigned>(animation.mode)}}},
             {"hands", {state.hands[0].valid, state.hands[1].valid}}};
@@ -382,6 +386,9 @@ struct MovementScene final : SmokeScene
                             "Grounded acceleration did not translate the actual actor");
                     require(sawWalk && sawRun && sawSprint,
                             "Acceleration did not pass through walk, run and sprint authored states");
+                    require(std::abs(pose.sprintLeanDegrees - 5.0f) < .2f,
+                            "The final sprint did not progressively reach its five-degree torso lean");
+                    report["sprint_lean_degrees"] = pose.sprintLeanDegrees;
                     report["run_speed"] = state.velocity.x;
                     report["run_distance"] = state.position.x - phaseStart.x;
                     const float sprintFov = pc.cameraManager->getCurrentCamera()->getFieldOfView();
@@ -474,11 +481,38 @@ struct MovementScene final : SmokeScene
                     if (sawAir && jumpFlightStartedAt < 0)
                         jumpFlightStartedAt = state.seconds - state.airborneSeconds;
                     if (sawAir && state.grounded && !sawLanding)
+                    {
                         jumpFlightSeconds = state.seconds - jumpFlightStartedAt;
+                        movingLandingAt = state.seconds; movingLandingFrame = frame;
+                        const float landingSpeed = glm::length(glm::vec2(state.relativeVelocity.x, state.relativeVelocity.z));
+                        require(landingSpeed > 1.0f, "The moving-landing fixture lost its forward velocity before contact");
+                        report["moving_landing_speed"] = landingSpeed;
+                    }
                     sawLanding |= sawAir && state.grounded;
                     landingImpact = std::max(landingImpact, state.lastLandingImpact);
                     const auto animation = character.animationDiagnostics();
                     sawJumpClip |= animation.activeClip.find("Leap_of_Faith") != std::string::npos;
+                    if (movingLandingFrame && frame > movingLandingFrame)
+                    {
+                        // This fixture injects input before Character updates.
+                        // Its diagnostics now contain the first rendered pose
+                        // evaluated after the observed physics contact.
+                        if (!movingLandingGait)
+                        {
+                            require(animation.mode == CharacterAnimationMode::Walk ||
+                                animation.mode == CharacterAnimationMode::Run || animation.mode == CharacterAnimationMode::Sprint,
+                                "A moving landing retained its aerial/recovery mode for an extra animation update");
+                            movingLandingGait = true;
+                            report["moving_landing_immediate_gait"] = true;
+                        }
+                        if (!movingLandingBlendFinished && state.seconds - movingLandingAt >= .12)
+                        {
+                            require(animation.blendWeight > .999f,
+                                    "The moving-landing pose blend remained active after its short recovery window");
+                            movingLandingBlendFinished = true;
+                            report["moving_landing_blend_complete_seconds"] = state.seconds - movingLandingAt;
+                        }
+                    }
                 }
                 if (phaseSeconds > 4.3)
                 {
@@ -490,6 +524,8 @@ struct MovementScene final : SmokeScene
                     require(state.landingSequence > 0 && landingImpact > 1,
                             "Persistent landing feedback was lost between rendered frames");
                     require(sawJumpClip, "The 20 m jump never selected the authored Leap_of_Faith action");
+                    require(movingLandingGait && movingLandingBlendFinished,
+                            "The moving landing was not checked through its immediate gait recovery");
                     report["jump_apex"] = jumpApex; report["landing_impact"] = landingImpact;
                     report["jump_flight_seconds"] = jumpFlightSeconds;
                     report["landing_sequence"] = state.landingSequence;

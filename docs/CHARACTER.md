@@ -94,9 +94,12 @@ court à terminer une acrobatie complète.
 Le saut standard atteint environ 20 m, avec une impulsion calculée depuis la
 hauteur et la gravité. Sans saut demandé, une perte de contact fond la course
 encore animée vers la chute pendant 0,5 seconde; un bref retour au sol reprend
-la locomotion sans réception accroupie. Au dernier stade de sprint, les portions
-sans appui accélèrent progressivement jusqu'à ×1,10, tandis que les contacts
-conservent leur accélération plus forte.
+la locomotion sans réception accroupie. Au dernier stade de sprint, seuls les
+contacts accélèrent leur lecture; les portions sans appui restent à ×1,0. Le haut
+du torse se penche progressivement vers l'avant jusqu'à 5° à 40 m/s.
+
+À l'impact au sol en mouvement, la locomotion reprend immédiatement avec un
+fondu de pose de 0,06 seconde. La réception accroupie reste utilisée à l'arrêt.
 
 `EnduranceLocomotionPose` ajoute des corrections de sol limitées aux pieds et un
 regard amorti. Il ne fabrique plus les foulées, les mouvements de bras ou les

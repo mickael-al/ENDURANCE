@@ -99,6 +99,9 @@ int main()
         player.settings.maximumRunSpeed = std::numeric_limits<float>::quiet_NaN();
         require(!player.update(ground(40), .01f), "Invalid animation settings entered the sampler");
         player.settings = {};
+        player.settings.landingMoveBlendSeconds = std::numeric_limits<float>::quiet_NaN();
+        require(!player.update(ground(20), .01f), "Invalid moving-landing blend entered the sampler");
+        player.settings = {};
 
         // Idle selection happens only at cycle boundaries, and a long idle
         // eventually gives way to the authored look-around before returning.
@@ -185,7 +188,7 @@ int main()
 
         // The confirmed right-foot range crosses 35 -> 0. Contact timing and
         // fast playback must remain active on both sides of this seam.
-        player.reset(); bool rightBefore = false, rightAfter = false, fastContact = false, fasterFlight = false;
+        player.reset(); bool rightBefore = false, rightAfter = false, fastContact = false, normalFlight = false;
         for (int i = 0; i < 1200; ++i)
         {
             player.update(ground(40), 1.0f / 240);
@@ -194,12 +197,12 @@ int main()
             if (d.sprintReferenceFrame > 33.5f && d.contactWeights[1] > .3f) rightBefore = true;
             if (d.sprintReferenceFrame < 4.5f && d.contactWeights[1] > .3f) rightAfter = true;
             fastContact |= d.playbackRate > 2.4f;
-            fasterFlight |= std::abs(d.playbackRate - 1.10f) < .01f &&
+            normalFlight |= std::abs(d.playbackRate - 1.0f) < .01f &&
                 d.sprintReferenceFrame > 26 && d.sprintReferenceFrame < 30;
             validate(player, skeleton);
         }
-        require(rightBefore && rightAfter && fastContact && fasterFlight,
-            "Sprint does not accelerate contacts strongly and flight slightly");
+        require(rightBefore && rightAfter && fastContact && normalFlight,
+            "Sprint must accelerate only contact phases and preserve normal flight speed");
 
         // The sprint export contains 35 unique frames. Its missing duplicate
         // endpoint is supplied by interpolation, not a pose discontinuity.
@@ -286,9 +289,30 @@ int main()
                 require(std::abs(crest.diagnostics().locomotionPhase -
                     continuous.diagnostics().locomotionPhase) < .00001f,
                     "Returning from a brief ground loss restarted the running phase");
+                if ((i + 1) * dt >= .06f)
+                    require(crest.diagnostics().blendWeight > .9999f,
+                        "Brief ground loss did not use the short moving-contact blend");
             }
             require(difference(crest.pose(), continuous.pose()) < .002f,
                 "Brief ground loss did not blend back to the uninterrupted gait");
+
+            crest.reset(); step(crest, ground(8), .3f, fps);
+            float lostGroundSeconds = 0;
+            while (lostGroundSeconds < .49f)
+            {
+                const float advance = (std::min)(dt, .49f - lostGroundSeconds);
+                crest.update(airborne, advance); lostGroundSeconds += advance;
+            }
+            crest.update(contact, dt);
+            require(crest.diagnostics().mode == CharacterAnimationMode::Run,
+                "Recontact near the grace deadline inserted crouched recovery");
+            float contactBlendSeconds = dt;
+            while (crest.diagnostics().blendWeight < .9999f && contactBlendSeconds <= .08f)
+            {
+                crest.update(contact, dt); contactBlendSeconds += dt;
+            }
+            require(contactBlendSeconds <= .08001f && crest.diagnostics().blendWeight > .9999f,
+                "Recontact near the grace deadline did not resume gait within .08 seconds");
 
             // A late landing forecast starts an internal aerial transition
             // just before the outer fade ends. Ending that fade must not
@@ -420,10 +444,76 @@ int main()
         require(sawTakeoff && sawPrepare && !sawFlip, "Short jump missed takeoff or attempted a full backflip");
         auto landed = ground(3); landed.jumpSequence = 1; landed.landingSequence = 1;
         player.update(landed, 1.0f / 120);
-        require(player.diagnostics().mode == CharacterAnimationMode::Landing,
-            "Physical landing did not select upright authored recovery");
+        require(player.diagnostics().mode == CharacterAnimationMode::Walk,
+            "Moving physical landing did not resume walking immediately");
         step(player, landed, .6f);
         require(player.diagnostics().mode == CharacterAnimationMode::Walk, "Landing did not return to locomotion");
+
+        // Physics already owns the impact. A moving character must resume its
+        // gait in that update, completing the short visual blend in <= .08 s.
+        // Held opposing input instead selects the appropriate braking action.
+        for (float fps : {30.0f, 60.0f, 120.0f})
+        {
+            const float dt = 1.0f / fps;
+            struct ImpactCase { float speed; bool backward, braking; CharacterAnimationMode mode; };
+            for (const auto& impact : std::vector<ImpactCase>{
+                {3, false, false, CharacterAnimationMode::Walk},
+                {8, false, false, CharacterAnimationMode::Run},
+                {20, false, false, CharacterAnimationMode::Sprint},
+                {2, true, false, CharacterAnimationMode::Backward},
+                {8, false, true, CharacterAnimationMode::RunToWalk},
+                {20, false, true, CharacterAnimationMode::SlideEntry}})
+            {
+                CharacterAnimation landingPlayer;
+                require(landingPlayer.bind(skeleton, clips), "Moving impact fixture failed to bind");
+                step(landingPlayer, ground(20), .3f, fps);
+                auto falling = ground(20); falling.grounded = false;
+                falling.mode = LocomotionMode::Airborne; falling.velocity.y = -20;
+                falling.braking = impact.braking;
+                step(landingPlayer, falling, 1.0f, fps);
+                auto contact = ground(impact.speed); contact.landingSequence = 1;
+                contact.backward = impact.backward; contact.braking = impact.braking;
+                landingPlayer.update(contact, dt);
+                require(landingPlayer.diagnostics().mode == impact.mode,
+                    "Moving impact did not select its gait/brake in the same update");
+                float blendElapsed = dt;
+                while (landingPlayer.diagnostics().blendWeight < .9999f && blendElapsed <= .08f)
+                {
+                    landingPlayer.update(contact, dt); blendElapsed += dt;
+                    require(landingPlayer.diagnostics().mode == impact.mode,
+                        "Moving landing blend inserted idle or crouched recovery");
+                    validate(landingPlayer, skeleton);
+                }
+                require(blendElapsed <= .08001f && landingPlayer.diagnostics().blendWeight > .9999f,
+                    "Moving impact took longer than .08 seconds to blend into locomotion");
+            }
+
+            CharacterAnimation stationaryLanding;
+            require(stationaryLanding.bind(skeleton, clips), "Stationary impact fixture failed to bind");
+            auto falling = ground(); falling.grounded = false;
+            falling.mode = LocomotionMode::Airborne; falling.velocity.y = -20;
+            step(stationaryLanding, falling, .5f, fps);
+            auto contact = ground(); contact.landingSequence = 1;
+            step(stationaryLanding, contact, .1f, fps);
+            require(stationaryLanding.diagnostics().mode == CharacterAnimationMode::Landing,
+                "Stationary impact lost its crouched recovery");
+            CharacterAnimation resumed = stationaryLanding;
+            contact = ground(20); contact.landingSequence = 1;
+            resumed.update(contact, dt);
+            require(resumed.diagnostics().mode == CharacterAnimationMode::Sprint,
+                "Movement started during Landing waited for recovery to finish");
+            step(resumed, contact, .06f, fps);
+            require(resumed.diagnostics().mode == CharacterAnimationMode::Sprint &&
+                resumed.diagnostics().blendWeight > .9999f,
+                "Departure during Landing did not use the short movement blend");
+            contact = ground(); contact.landingSequence = 1;
+            step(stationaryLanding, contact, .15f, fps);
+            require(stationaryLanding.diagnostics().mode == CharacterAnimationMode::Landing,
+                "Stationary recovery was shortened by the moving-impact rule");
+            step(stationaryLanding, contact, .2f, fps);
+            require(stationaryLanding.diagnostics().mode == CharacterAnimationMode::Idle,
+                "Stationary recovery failed to return to idle");
+        }
 
         // Open-air running leaps can complete the backflip and fall flat;
         // falling from a ledge uses the crouch/dive sequence directly.

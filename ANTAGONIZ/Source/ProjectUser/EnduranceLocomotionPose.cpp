@@ -100,6 +100,11 @@ bool LocomotionPose::bind(const Skeleton& skeleton)
     m_hips = find("J_Bip_C_Hips");
     m_neck = find("J_Bip_C_Neck"); m_head = find("J_Bip_C_Head");
     if (m_hips < 0 || m_head < 0) return false;
+    const auto contains = [&](int ancestor, int child)
+    {
+        const auto& below = m_descendants[ancestor];
+        return std::find(below.begin(), below.end(), child) != below.end();
+    };
     for (int side = 0; side < 2; ++side)
     {
         const std::string prefix = side == 0 ? "J_Bip_L_" : "J_Bip_R_";
@@ -108,13 +113,19 @@ bool LocomotionPose::bind(const Skeleton& skeleton)
         for (const auto& limb : {m_legs[side], m_arms[side]})
         {
             if (limb.upper < 0 || limb.lower < 0 || limb.end < 0) return false;
-            const auto contains = [&](int ancestor, int child)
-            {
-                const auto& below = m_descendants[ancestor];
-                return std::find(below.begin(), below.end(), child) != below.end();
-            };
             if (!contains(limb.upper, limb.lower) || !contains(limb.lower, limb.end)) return false;
         }
+    }
+    // Optional: missing chest bones redistribute the angle over the remaining
+    // torso chain. Never accept a bone whose descendants include the legs.
+    for (const auto* name : {"J_Bip_C_Spine", "J_Bip_C_Chest", "J_Bip_C_UpperChest"})
+    {
+        const int bone = find(name);
+        if (bone < 0 || bone == m_hips || bone == m_head ||
+            !contains(m_hips, bone) || !contains(bone, m_head) ||
+            contains(bone, m_legs[0].upper) || contains(bone, m_legs[1].upper) ||
+            (!m_spine.empty() && !contains(m_spine.back(), bone))) continue;
+        m_spine.push_back(bone);
     }
     m_world.resize(count); m_baseWorld.resize(count);
     return true;
@@ -131,7 +142,7 @@ std::array<Ge::SurfaceAnchor, 2> LocomotionPose::footProbeAnchors() const
 
 void LocomotionPose::reset()
 {
-    m_headAngles = glm::vec2(0); m_pelvisCorrection = 0;
+    m_headAngles = glm::vec2(0); m_pelvisCorrection = 0; m_sprintLeanDegrees = 0;
     m_feet = {}; m_diagnostics = {}; m_probePositions = {};
 }
 
@@ -336,6 +347,29 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
         m_diagnostics.planted[i] = m_feet[i].planted;
         m_diagnostics.feetWorld[i] = solved;
     }
+
+    // A small additive torso tilt leaves the physical capsule, pelvis and the
+    // corrected legs untouched. The fixed world axis follows character facing,
+    // not the camera; sharing the angle avoids a single sharp spine hinge.
+    float wantedLean = 0;
+    if (m_sprintLeanEnabled && !m_spine.empty() && grounded &&
+        state.mode == LocomotionMode::Grounded && !state.braking && !state.backward)
+    {
+        const float maximumSpeed = bound(settings.maximumRunSpeed, 40, 1, 200);
+        const float startSpeed = bound(settings.sprintLeanStartSpeed,
+            (std::min)(25.0f, maximumSpeed - .001f), 0, maximumSpeed - .001f);
+        wantedLean = bound(settings.sprintLeanDegrees, 5, 0, 20) *
+            std::clamp((speed - startSpeed) / (maximumSpeed - startSpeed), 0.0f, 1.0f);
+    }
+    m_sprintLeanDegrees = glm::mix(m_sprintLeanDegrees, wantedLean,
+        1.0f - std::exp(-dt * bound(settings.sprintLeanResponse, 10, 1, 30)));
+    if (!m_spine.empty())
+    {
+        const glm::quat lean = glm::angleAxis(glm::radians(m_sprintLeanDegrees) /
+            static_cast<float>(m_spine.size()), right);
+        for (const int bone : m_spine) rotate(bone, lean);
+    }
+    m_diagnostics.sprintLeanDegrees = m_sprintLeanDegrees;
 
     glm::vec2 wantedLook(0);
     if (state.aiming && finite(state.aimDirection))

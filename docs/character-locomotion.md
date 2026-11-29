@@ -80,10 +80,12 @@ reste réglable indépendamment de cette fréquence d'échantillonnage. L'export
 97 est borné au dernier échantillon disponible.
 
 La boucle `Dive_Down_and_Land_1` raccorde sa fin à son début. À l'approche du sol,
-le personnage revient vers une pose accroupie orientée pour la réception, puis
-se redresse après le contact physique. L'export ne fournit pas de clip de réception
-dédié : cette étape réemploie les poses existantes, avec un fondu vers le repos ou
-le déplacement. Les animations ne déplacent pas une seconde fois la capsule.
+le personnage revient vers une pose orientée pour la réception. Si le personnage
+se déplace encore au contact, la marche ou la course reprend dès cette mise à jour,
+avec un fondu de pose de 0,06 seconde (`landingMoveBlendSeconds`). La réception
+accroupie et son redressement de 0,32 seconde sont conservés à l'arrêt. L'export
+ne fournit pas de clip de réception dédié : cette étape réemploie les poses
+existantes. Les animations ne déplacent pas une seconde fois la capsule.
 
 Le FBX actuel contient des échantillons à 60 Hz. Le sprint dure 35 échantillons
 (indices 0–34). Les repères de contact confirmés sont **13–24 à gauche** et
@@ -122,10 +124,10 @@ pour le freinage glissé. Les changements entre clips sont fondus en poses local
 avec interpolation des rotations. Un changement de direction ou de caméra ne
 réinitialise pas le cycle de marche/course. Au-delà de 25 m/s, le sprint peut
 accélérer progressivement ses phases de contact, avec un coefficient maximal de
-2,8. Les portions sans appui sont elles aussi progressivement accélérées, jusqu'à
-un facteur de 1,10 au dernier stade de vitesse (`fastFlightMultiplier`). Les contacts
-gardent ainsi une accélération plus marquée. Les fondus entre variantes de repos
-durent 2,5 fois plus longtemps; le départ vers la marche conserve son fondu court.
+2,8. Les portions sans appui gardent une vitesse de lecture de 1,0. Sur ce dernier
+stade, le haut du torse se penche progressivement vers l'avant, jusqu'à 5° à
+40 m/s; le bassin et les jambes gardent la pose animée. Les fondus entre variantes
+de repos durent 2,5 fois plus longtemps; le départ vers la marche conserve son fondu court.
 
 Le saut standard vise une hauteur de 20 m au-dessus du point de départ. Sa vitesse
 verticale initiale est calculée depuis cette hauteur et la gravité (18 m/s² par
@@ -225,7 +227,8 @@ Le parcours intégré utilise le vrai composant, le FBX, Bullet et les shaders d
 moteur. Il vérifie notamment l'accélération, le maintien du frein à l'arrêt,
 la nouvelle pression pour reculer, les directions avec caméra retournée,
 un saut mesuré à 20 ± 0,3 m et environ 3 secondes de vol, les clips de chute longue
-avec anticipation du sol, la glissade,
+avec anticipation du sol, la glissade, la reprise immédiate de la marche ou course
+après un impact en mouvement, l'inclinaison du torse à 40 m/s,
 les collisions de caméra, les pentes, les supports mobiles, l'absence de
 simulation de robe et Stop/Start. Il produit un
 rapport JSON, une trace de mouvement et des captures. Le rendu logiciel sert à
