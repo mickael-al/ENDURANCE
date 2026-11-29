@@ -46,6 +46,10 @@ vec4 geClothWorldPosition(ClothVertex deformedVertex, mat4 currentModel, out mat
         return currentSkin * vec4(a_Position, 1.0);
     }
     vec3 velocity = deformedVertex.worldVelocity.xyz;
+    // Actor-local accessories carry a relative velocity in mesh units. Their
+    // latest completed CPU shape follows the current rigid actor frame, even
+    // while a worker processes its next pose. Generic world cloth is unchanged.
+    if (cloth.presentation.z > 0.5) velocity = mat3(cloth.sourceWorld) * velocity;
     float speed = length(velocity);
     if (any(isnan(velocity)) || any(isinf(velocity)) || isnan(speed) || isinf(speed)) velocity = vec3(0.0);
     else velocity *= min(1.0, clamp(cloth.presentation.y, 0.0, 300.0) / max(speed, 0.00001));

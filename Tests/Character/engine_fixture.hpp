@@ -112,6 +112,7 @@ struct SmokeScene : Scene, Behaviour
     std::size_t baselineModels = 0;
     bool finished = false;
     Json report;
+    std::vector<glm::mat4> explicitPose;
 
     explicit SmokeScene(fs::path folder) : output(std::move(folder)) {}
     virtual bool controlsBeforeCharacter() const { return false; }
@@ -193,6 +194,19 @@ struct SmokeScene : Scene, Behaviour
             require(skinned->getGlobalPose() == previous, "Rejected pose changed current skeleton");
         }
         require(skeletonCount == 1, "Expected one shared character skeleton");
+    }
+
+    Ge::SkinnedTransform& characterSkeleton()
+    {
+        Ge::SkinnedTransform* result = nullptr;
+        for (auto* object : Ge::GObject::GetGObjects())
+            if (auto* skinned = dynamic_cast<Ge::SkinnedTransform*>(object))
+            {
+                require(!result, "Expected only one skeleton during pose override verification");
+                result = skinned;
+            }
+        require(result != nullptr, "Missing skeleton during pose override verification");
+        return *result;
     }
 
     void capture(const char* name, bool boundedActor = true, bool diagnostics = true)
@@ -288,6 +302,30 @@ struct SmokeScene : Scene, Behaviour
         require(character.clothParticleCount() > 0, "Cloth simulation is empty");
         ++frame;
         const unsigned warmup = option("ENDURANCE_SMOKE_ATMOSPHERE") ? 60 : 0;
+        // Tool-supplied poses must remain authoritative across frames instead
+        // of being silently replaced by the automatic gameplay clip player.
+        // Disable the additive hair pass so the full pose is comparable.
+        if (frame == 6) character.hairPhysics = false;
+        if (frame == 8)
+        {
+            explicitPose = characterSkeleton().getGlobalPose();
+            for (auto& bone : explicitPose) bone[3].x += 4.0f;
+            require(character.setBasePose(explicitPose), "Valid explicit base pose was rejected");
+            require(!character.setBasePose({}), "Incomplete explicit base pose was accepted");
+        }
+        if (frame > 8 && frame <= 14)
+            require(characterSkeleton().getGlobalPose() == explicitPose,
+                    "Automatic clip playback replaced the persistent explicit base pose");
+        if (frame == 14) character.clearBasePoseOverride();
+        if (frame == 18)
+        {
+            require(characterSkeleton().getGlobalPose() != explicitPose &&
+                    !character.animationDiagnostics().activeClip.empty(),
+                    "Clearing the base pose override did not restore automatic clip playback");
+            report["base_pose_override_persisted"] = true;
+            report["automatic_pose_resumed"] = true;
+            character.hairPhysics = true;
+        }
         if (frame == 1 && option("ENDURANCE_SMOKE_NO_NORMAL_MAPS"))
             for (auto* model : pc.modelManager->getModels()) model->getMaterial()->setNormal(0.0f);
         if (frame == 36 + warmup)
@@ -298,8 +336,8 @@ struct SmokeScene : Scene, Behaviour
                 require(sky->settings().enabled && sky->stats().environmentUpdates > 0,
                         "Actual game atmosphere did not publish its image-based lighting");
             }
-            require(!character.clothPhysics || character.readyClothCount() == 2,
-                    "Dress/belt worker results never reached the renderer");
+            require(!character.clothPhysics || character.readyClothCount() == 1,
+                    "Belt worker result never reached the renderer");
             checkPose();
             capture("front");
             character.cameraYaw = 155.0f;
@@ -334,7 +372,7 @@ struct SmokeScene : Scene, Behaviour
         if (frame >= 76 + warmup)
         {
             checkPose();
-            require(!character.clothPhysics || character.readyClothCount() == 2,
+            require(!character.clothPhysics || character.readyClothCount() == 1,
                     "Cloth did not resume after restart");
             report["restart_passed"] = true;
             report["frames"] = frame;

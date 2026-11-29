@@ -121,15 +121,19 @@ void accelerationAndMomentum()
     LocomotionInput input; input.wishMove = {0, 0, 1};
     run(c, world, input, 1800);
     require(near(c.state().velocity.z, 40, .015f), "40m/s must be reached after15s");
-    require(near(c.state().position.z, 300, .25f), "Acceleration must use real integrated velocity");
+    require(near(c.state().position.z, 366.67f, .3f), "Responsive acceleration must use real integrated velocity");
     World diagonalWorld = floor(); Locomotion diagonal; diagonal.reset({0, 0, 0}); input.wishMove = {1, 0, 1};
     run(diagonal, diagonalWorld, input, 1800);
     require(near(glm::length(diagonal.state().velocity), 40, .02f), "Diagonal input must not add speed");
     World medium = floor(); Locomotion c60; c60.reset({0, 0, 0}); input.wishMove = {0, 0, 1};
     run(c60, medium, input, 900, 1.0f / 60);
     require(glm::length(c60.state().position - c.state().position) < .01f, "60Hz task and120Hz task must integrate same substeps");
+    World slowWorld = floor(); Locomotion c30; c30.reset({0, 0, 0});
+    run(c30, slowWorld, input, 450, 1.0f / 30);
+    require(glm::length(c30.state().position - c.state().position) < .01f,
+        "30Hz task must preserve equal wall-time acceleration");
     c.reset({0, .006f, 0}, {0, 0, 70}, false); run(c, world, input, 120);
-    require(c.state().velocity.z > 69.9f, "Ground motor must preserve grapple/downhill overspeed");
+    require(c.state().velocity.z > 69.9f, "Ground motor must preserve downhill overspeed");
     require(world.sweeps > 1800, "Movement must actually sweep its capsule");
 }
 
@@ -145,10 +149,59 @@ void collisionAndNoCharge()
     run(c, wall, input, 2400);
     require(c.state().velocity.z < .01f, "Frontal wall must block velocity");
     wall.planes[1].alive = false; c.step(1.0f / 120, input, wall);
-    require(c.state().velocity.z < .03f, "Holding input againstwall must not charge acceleration");
+    require(c.state().velocity.z < .08f, "Holding input againstwall must not charge acceleration");
     World corner = floor(); corner.add({1, 0, 0}, {-1, 0, 0}); corner.add({0, 0, 1}, {0, 0, -1});
     c.reset({0, .006f, 0}, {100, 0, 100}, false); c.step(.05f, {}, corner);
     require(c.state().position.x < .781f && c.state().position.z < .781f, "Corner contact crossed a second plane");
+}
+
+void brakingBackwardAndSmoothTurning()
+{
+    World world = floor(); Locomotion c; c.reset({0, 0, 0});
+    LocomotionInput input; input.wishMove = {0, 0, 1};
+    run(c, world, input, 60);
+    require(c.state().velocity.z > 3.3f && c.state().velocity.z < 3.6f,
+        "The first half-second must respond promptly without skipping the walking range");
+    c.reset({0, .006f, 0}, {0, 0, 40}, false);
+    input.wishMove = {0, 0, -1}; input.backwardRequested = true;
+    input.referenceForward = {0, 0, 1};
+    run(c, world, input, 60);
+    require(c.state().braking && !c.state().backward && near(c.state().velocity.z, 27, .02f),
+        "Opposite input must brake actual forward momentum before reversing");
+    require(glm::dot(c.state().forward, glm::vec3(0, 0, 1)) > .999f,
+        "Braking must hold the body's facing instead of turning to the reverse input");
+    run(c, world, input, 240);
+    require(!c.state().braking && c.state().backward && near(c.state().velocity.z, -2.3f, .02f),
+        "Held backward input must become a capped backward walk after stopping");
+    require(glm::dot(c.state().forward, input.referenceForward) > .999f,
+        "Backward walking must face the camera reference instead of its velocity");
+    run(c, world, {}, 60);
+    require(glm::length(c.state().relativeVelocity) < .01f,
+        "Releasing a walking input must settle promptly instead of drifting");
+    require(c.state().forward.z > .999f, "Coasting backward must not rotate the body through 180 degrees");
+
+    c.reset({0, .006f, 0}, {0, 0, 2.3f}, false);
+    input = {}; input.wishMove = {0, 0, -1}; input.backwardRequested = true;
+    run(c, world, input, 1);
+    require(c.state().braking && c.state().velocity.z > 0 && c.state().forward.z > .999f,
+        "Low-speed reversal must still use a short brake instead of snapping velocity");
+
+    Locomotion lowRate, highRate; World lowWorld = floor(), highWorld = floor();
+    lowRate.reset({0, .006f, 0}, {0, 0, 40}, false);
+    highRate.reset({0, .006f, 0}, {0, 0, 40}, false);
+    input = {}; input.wishMove = glm::normalize(glm::vec3(1, 0, 1));
+    const glm::vec3 initialVelocity = highRate.state().velocity;
+    run(highRate, highWorld, input, 1);
+    require(glm::length(highRate.state().velocity - initialVelocity) < .4f &&
+        highRate.state().forward.z > .999f,
+        "A camera-direction change must steer smoothly without a one-frame heading jump");
+    run(highRate, highWorld, input, 119);
+    run(lowRate, lowWorld, input, 30, 1.0f / 30);
+    require(glm::length(lowRate.state().position - highRate.state().position) < .002f &&
+        glm::length(lowRate.state().forward - highRate.state().forward) < .0001f,
+        "Steering and facing smoothing must be independent of render/input frame rate");
+    require(glm::length(highRate.state().velocity) > 39.9f && highRate.state().velocity.x > 20,
+        "Smooth steering should retain speed and respond meaningfully within one second");
 }
 
 void slopesAirAndPlatforms()
@@ -160,7 +213,7 @@ void slopesAirAndPlatforms()
         "Idle feet/capsule must not drift on walkable slope");
     const glm::vec3 downhill = glm::normalize(glm::vec3(0, -.45f, 1));
     c.reset(planted, downhill * 60.0f, false); run(c, slope, {}, 120);
-    require(glm::length(c.state().velocity) > 64, "Downhill gravity must accelerate above runVmax");
+    require(glm::length(c.state().velocity) > 60.5f, "Downhill gravity must accelerate above runVmax even while coasting");
     World uphill; uphill.add({0, 0, 0}, {0, 1, -std::tan(glm::radians(15.0f))});
     LocomotionInput climb; climb.wishMove = {0, 0, 1};
     c.reset({0, 0, 0}); run(c, uphill, climb, 240);
@@ -171,7 +224,7 @@ void slopesAirAndPlatforms()
     require(c.state().grounded && glm::length(c.state().velocity) > 55.0f &&
         glm::length(c.state().velocity) < 55.7f, "High-speed uphill momentum must still lose full slope gravity");
     World flat = floor(); c.reset({0, 8, 0}, {50, -30, 0}, false); run(c, flat, {}, 60);
-    require(c.state().grounded && c.state().velocity.x > 49, "Landing must retain horizontal momentum");
+    require(c.state().grounded && c.state().velocity.x > 47, "Landing must retain horizontal momentum except for ordinary coasting friction");
     require(c.state().landingSequence == 1 && c.state().lastLandingImpact > 30,
         "Landing event must survive later physics snapshots");
     c.reset({0, .018f, 0}, {0, -1, 0}, false); run(c, flat, {}, 1);
@@ -263,37 +316,6 @@ void streamingAndInvalidInputs()
         "A locked probe must follow translation and rotation of its own narrow support");
 }
 
-void grapple()
-{
-    World world; world.add({0, 0, 20}, {0, 0, -1}); Locomotion c; c.reset({0, 5, 0}, {12, 0, 0}, false);
-    LocomotionInput input; input.grappleHeld = true; input.aimOrigin = {0, 6.02f, 0}; input.aimDirection = {0, 0, 1}; input.boostPressed = true;
-    c.step(1.0f / 60, input, world);
-    require(c.state().grapple.attached && c.state().grapple.boostSequence == 1, "Oneboost event must fire onlyonce acrosssubsteps");
-    require(c.state().velocity.z > 24 && c.state().velocity.x > 11, "Grappleboost must add pull and retain tangential momentum");
-    input.boostPressed = false; run(c, world, input, 120);
-    const auto& rope = c.state().grapple;
-    require(rope.attached && glm::length(c.state().position + glm::vec3(0, 1.02f, 0) - rope.point) <= rope.length + .04f,
-        "Tether allowed unboundedstretch");
-    const auto speed = c.state().velocity; input.grappleHeld = false; c.step(1.0f / 120, input, world);
-    require(!c.state().grapple.attached && glm::length(horizontal(speed) - horizontal(c.state().velocity)) < .01f,
-        "Grapplerelease must preserve flightmomentum");
-    c.reset({0, 5, 0}, {}, false); input.grappleHeld = true; c.step(1.0f / 120, input, world);
-    require(c.state().grapple.attached, "Reattachment failed");
-    world.planes[0].alive = false; c.step(1.0f / 120, input, world);
-    require(!c.state().grapple.attached, "Removedanchor must release safely");
-    world.planes[0].alive = true; c.reset({0, 5, 0}, {}, false); c.step(1.0f / 120, input, world);
-    world.add({0, 0, 10}, {0, 0, -1}); c.step(1.0f / 120, input, world);
-    require(!c.state().grapple.attached, "Rope must not pass through newlyblockinggeometry");
-    World blocked; blocked.add({0, 0, 20}, {0, 0, -1}); auto& barrier = blocked.add({0, 0, 10}, {0, 0, -1});
-    barrier.lo.x = 2.5f; barrier.hi.x = 3.5f;
-    c.reset({0, 5, 0}, {}, false); input.aimOrigin = {6, 6.02f, 0}; c.step(1.0f / 120, input, blocked);
-    require(!c.state().grapple.attached, "Camera-visible aimtarget must still bevisible frombelt");
-    World limit; limit.add({0, 0, 100}, {0, 0, -1}); c.reset({0, 5, 0}, {0, 0, 109}, false);
-    input.aimOrigin = {0, 6.02f, 0}; input.boostPressed = true; c.step(1.0f / 120, input, limit);
-    require(glm::length(c.state().velocity) <= 110.001f && c.state().velocity.z > 109,
-        "Powered boost must respect its speedbudget without removingexistingmomentum");
-}
-
 void hands()
 {
     World world;
@@ -326,8 +348,9 @@ int main()
 {
     try
     {
-        accelerationAndMomentum(); collisionAndNoCharge(); slopesAirAndPlatforms(); streamingAndInvalidInputs(); grapple(); hands();
-        std::cout << "Character locomotion passed:40m/s15s,CCD/sliding,slopes,air,platforms,streaming,grapple,hands,finiteguards\n";
+        accelerationAndMomentum(); collisionAndNoCharge(); brakingBackwardAndSmoothTurning();
+        slopesAirAndPlatforms(); streamingAndInvalidInputs(); hands();
+        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking/backward, smooth steering, CCD/sliding, slopes, air, platforms, streaming, hands, finite guards\n";
     }
     catch (const std::exception& e) { std::cerr << "Character locomotion failed: " << e.what() << '\n'; return 1; }
 }

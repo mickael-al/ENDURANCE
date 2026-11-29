@@ -420,12 +420,15 @@ namespace Ge
     struct SkinnedCloth::Frame
     {
         glm::mat4 world{1.0f}, inverseWorld{1.0f};
+        glm::mat4 simulationWorld{1.0f}, inverseSimulationWorld{1.0f};
         std::vector<glm::mat4> palette;
         std::vector<ClothCapsule> capsules;
         std::vector<ClothPlane> planes;
         ClothWind wind;
+        glm::vec3 gravity{0.0f, -9.81f, 0.0f};
         float scale = 1.0f, deltaSeconds = 0.0f, fixedSeconds = 1.0f / 120.0f;
         bool mirrored = false, needsReset = false, automaticTeleportReset = true;
+        bool actorLocal = false;
         std::uint64_t epoch = 1, inputSequence = 0;
         double gameSeconds = 0.0;
     };
@@ -476,6 +479,7 @@ namespace Ge
         m_transform = transform;
         m_syncFrame.reset(new Frame);
         m_simulation.reset(new ClothSimulation(m_mesh->m_topology, settings));
+        m_worldGravity = finite(settings.gravity) ? settings.gravity : ClothSettings{}.gravity;
         m_requestedFixedSeconds = m_simulation->fixedSeconds();
         m_collisionThickness = std::isfinite(settings.collisionThickness)
             ? (std::max)(0.0f, settings.collisionThickness) : ClothSettings{}.collisionThickness;
@@ -611,6 +615,35 @@ namespace Ge
         frame.capsules = capsules;
         frame.planes = planes;
         frame.wind = wind;
+        frame.gravity = m_worldGravity;
+        frame.actorLocal = m_actorLocalSimulation;
+        frame.simulationWorld = world;
+        frame.inverseSimulationWorld = frame.inverseWorld;
+        if (frame.actorLocal)
+        {
+            // Keep uniform import scale, but remove actor translation/rotation
+            // from every solver input, including collisions and gravity.
+            frame.simulationWorld = glm::mat4(scale);
+            frame.simulationWorld[3][3] = 1.0f;
+            frame.inverseSimulationWorld = glm::mat4(1.0f / scale);
+            frame.inverseSimulationWorld[3][3] = 1.0f;
+            const glm::mat4 localToWorld = world * frame.inverseSimulationWorld;
+            const glm::mat4 worldToLocal = glm::inverse(localToWorld);
+            const glm::mat3 directionToLocal(worldToLocal);
+            for (auto& capsule : frame.capsules)
+            {
+                capsule.a = glm::vec3(worldToLocal * glm::vec4(capsule.a, 1));
+                capsule.b = glm::vec3(worldToLocal * glm::vec4(capsule.b, 1));
+            }
+            for (auto& plane : frame.planes)
+            {
+                plane.offset -= glm::dot(plane.normal, glm::vec3(localToWorld[3]));
+                plane.normal = glm::transpose(glm::mat3(localToWorld)) * plane.normal;
+            }
+            frame.wind.velocity = directionToLocal * wind.velocity;
+            frame.gravity = directionToLocal * m_worldGravity;
+            frame.mirrored = false;
+        }
         frame.automaticTeleportReset = m_automaticTeleportReset;
         m_previousWorld = world;
         m_previousWorldValid = true;
@@ -624,13 +657,14 @@ namespace Ge
     bool SkinnedCloth::computeFrame(const Frame& frame, float deltaSeconds, bool needsReset)
     {
         m_simulation->setFixedSeconds(frame.fixedSeconds);
+        m_simulation->setGravity(frame.gravity);
         m_palette = frame.palette;
-        if (!skinTargets(frame.world, needsReset)) return false;
+        if (!skinTargets(frame.simulationWorld, needsReset)) return false;
         if (needsReset)
         {
             m_simulation->reset(m_targets, frame.scale, frame.mirrored);
             std::fill(m_surfaceFrameValid.begin(), m_surfaceFrameValid.end(), 0);
-            rebuildDeformationCache(frame.world, frame.scale);
+            rebuildDeformationCache(frame.simulationWorld, frame.scale);
             std::fill(m_nodeRotations.begin(), m_nodeRotations.end(), glm::quat(1, 0, 0, 0));
             std::fill(m_nodeMatrices.begin(), m_nodeMatrices.end(), glm::mat3(1.0f));
             m_rotationInputPositions.clear();
@@ -638,7 +672,10 @@ namespace Ge
         m_simulation->advance(deltaSeconds, m_targets, frame.capsules, frame.planes, frame.wind);
         clothPresentationVelocities(m_simulation->renderPositions(m_targets),
             m_rotationInputPositions, deltaSeconds, m_proxyPresentationVelocities);
-        deform(frame.world, frame.inverseWorld, frame.capsules, frame.planes);
+        deform(frame.simulationWorld, frame.inverseSimulationWorld, frame.capsules, frame.planes);
+        if (frame.actorLocal)
+            for (auto& vertex : m_renderVertices)
+                vertex.worldVelocity = frame.inverseSimulationWorld * vertex.worldVelocity;
         return true;
     }
 
@@ -890,6 +927,7 @@ namespace Ge
     {
         m_renderHeader.sourceWorld = sourceWorld;
         m_renderHeader.presentation.x = 0.0f;
+        m_renderHeader.presentation.z = m_actorLocalSimulation ? 1.0f : 0.0f;
         for (std::size_t i = 0; i < m_buffers.size(); ++i)
         {
             const auto& range = m_mesh->m_shapes[i];
@@ -908,11 +946,14 @@ namespace Ge
         // Old generations already disappear immediately on explicit reset.
         // A genuinely stalled worker uses the caller's ordinary skinned fallback
         // instead of stretching current pins toward arbitrarily old geometry.
-        if (age > 0.10) { m_outputReady = false; return; }
+        // Frame deltas are floats whereas the accumulated clock is double.
+        // One valid 0.10f frame is slightly greater than double(0.10); allow
+        // rounding at this boundary rather than hiding every low-FPS sample.
+        if (age > 0.10 + 1.0e-6) { m_outputReady = false; return; }
         const float prediction = float((std::min)(age, 1.0 / 30.0));
         m_presentationTargets.assign(m_mesh->m_topology->particleCount(), glm::vec3(0.0f));
         for (const auto& term : m_mesh->m_presentationSkinTerms)
-            m_presentationTargets[term.particle] += glm::vec3(current.world * current.palette[term.bone] * term.weightedRest);
+            m_presentationTargets[term.particle] += glm::vec3(current.simulationWorld * current.palette[term.bone] * term.weightedRest);
         float contactRadius = 0.0f;
         for (const auto& capsule : current.capsules)
             if (ClothPresentationDetail::finite(capsule.radius))
@@ -922,14 +963,25 @@ namespace Ge
             m_mesh->m_topology->pinWeights(), m_mesh->m_presentationEdges, prediction, current.scale, margin,
             m_presentationScratch, m_mesh->m_presentationTethers))
         { m_outputReady = false; return; }
-        if (prediction == m_renderHeader.presentation.x) return;
+        if (!current.actorLocal && prediction == m_renderHeader.presentation.x) return;
         m_renderHeader.presentation.x = prediction;
+        if (current.actorLocal) m_renderHeader.sourceWorld = current.world;
         for (const auto buffer : m_buffers)
         {
             glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
-            glBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(ClothRenderHeader, presentation),
-                sizeof(glm::vec4), &m_renderHeader.presentation);
+            if (current.actorLocal)
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(ClothRenderHeader), &m_renderHeader);
+            else
+                glBufferSubData(GL_SHADER_STORAGE_BUFFER, offsetof(ClothRenderHeader, presentation),
+                    sizeof(glm::vec4), &m_renderHeader.presentation);
         }
+    }
+
+    void SkinnedCloth::setActorLocalSimulation(bool enabled)
+    {
+        if (enabled == m_actorLocalSimulation) return;
+        m_actorLocalSimulation = enabled;
+        reset();
     }
 
     bool SkinnedCloth::startAsync()
@@ -1172,6 +1224,8 @@ namespace Ge
         m_outputReady = false;
         m_active = true;
         m_automaticTeleportReset = true;
+        m_actorLocalSimulation = false;
+        m_worldGravity = ClothSettings{}.gravity;
     }
 
     bool SkinnedCloth::valid() const

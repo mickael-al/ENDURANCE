@@ -3,6 +3,7 @@
 #include "Behaviour.hpp"
 #include "EnduranceLocomotion.hpp"
 #include "EnduranceLocomotionPose.hpp"
+#include "EnduranceCharacterAnimation.hpp"
 #include <array>
 #include <memory>
 #include <string>
@@ -27,10 +28,11 @@ public:
     std::string serialize() override;
     void load(std::string data) override;
 
-    // Render-thread entry points for future locomotion and IK. A true teleport
+    // Render-thread entry points for tools and IK. A true teleport
     // explicitly resets secondary motion; ordinary rapid movement does not.
     void setRootPosition(const glm::vec3& position, bool teleport = false);
     bool setBasePose(const std::vector<glm::mat4>& sourceGlobalPose);
+    void clearBasePoseOverride();
     void resetSecondaryMotion();
     // Render-thread input injection for replays, automated fixtures and future
     // input remapping. Button edges are consumed once by the physics task.
@@ -38,6 +40,7 @@ public:
     void clearMovementInputOverride();
     EnduranceCharacter::LocomotionState locomotionState() const;
     EnduranceCharacter::LocomotionPoseDiagnostics locomotionPoseDiagnostics() const;
+    EnduranceCharacter::CharacterAnimationDiagnostics animationDiagnostics() const;
     bool ready() const;
     const std::string& error() const;
     std::size_t meshCount() const;
@@ -49,7 +52,13 @@ public:
     bool enabled = true, hairPhysics = true, clothPhysics = true;
     bool movementEnabled = false;
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
-    float speedFovIncrease = 15.0f, cameraImpactStrength = 1.0f;
+    float speedFovIncrease = 8.0f;
+    float cameraOrbitResponse = 10.0f, facingResponse = 12.0f;
+    // The right contact crosses the loop boundary: [33, 35) then [0, 5].
+    std::array<float, 4> sprintContactFrames{{13.0f, 24.0f, 33.0f, 5.0f}};
+    float sprintReferenceFps = 0.0f, sprintReferenceFirstFrame = 0.0f;
+    float sprintContactMultiplier = 2.8f, sprintContactStartSpeed = 25.0f;
+    bool measuredSprintContacts = true;
     bool useEnvironmentWind = true;
     std::string modelFile = "../ENDURANCE/Ressources/Model/Character/Endurance.fbx";
     float height = 1.70f;
@@ -59,8 +68,7 @@ public:
     std::array<float, 3> wind{{3.0f, 0.0f, 1.0f}};
     float windStrength = 1.0f;
     float waistHeight = -1.0f;
-    float dressReleaseDistance = 0.20f;
-    unsigned dressParticles = 720, beltParticles = 240;
+    unsigned beltParticles = 240;
 private:
     void afterPose(float deltaSeconds);
     struct Impl;

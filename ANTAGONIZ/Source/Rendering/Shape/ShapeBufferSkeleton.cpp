@@ -345,6 +345,15 @@ namespace Ge
 			animation.bones.resize(boneCount);
 
 			std::vector<const ofbx::Object*> animationNodes(boneCount, nullptr);
+			struct NodeCurves
+			{
+				const ofbx::AnimationCurveNode* translation = nullptr;
+				const ofbx::AnimationCurveNode* rotation = nullptr;
+				const ofbx::AnimationCurveNode* scaling = nullptr;
+			};
+			// OpenFBX searches a layer linearly for each property lookup. Resolve
+			// those links once per bone rather than three times per sampled frame.
+			std::vector<NodeCurves> nodeCurves(boneCount);
 			size_t matchedBoneCount = 0;
 			const ofbx::Object* const* objects = scene->getAllObjects();
 			const int objectCount = scene->getAllObjectCount();
@@ -373,6 +382,7 @@ namespace Ge
 					layer->getCurveNode(*object, "Lcl Rotation");
 				const ofbx::AnimationCurveNode* scaling =
 					layer->getCurveNode(*object, "Lcl Scaling");
+				nodeCurves[boneID] = {translation, rotation, scaling};
 
 				boneAnimation.T.resize(3);
 				boneAnimation.R.resize(3);
@@ -454,23 +464,18 @@ namespace Ge
 					const ofbx::Object* object = animationNodes[boneIndex];
 					if (object != nullptr)
 					{
-						const ofbx::AnimationCurveNode* translation =
-							layer->getCurveNode(*object, "Lcl Translation");
-						const ofbx::AnimationCurveNode* rotation =
-							layer->getCurveNode(*object, "Lcl Rotation");
-						const ofbx::AnimationCurveNode* scaling =
-							layer->getCurveNode(*object, "Lcl Scaling");
+						const NodeCurves& curves = nodeCurves[boneIndex];
 
 						const ofbx::Vec3 localTranslation = evaluateCurveNode(
-							translation,
+							curves.translation,
 							object->getLocalTranslation(),
 							sourceTime);
 						const ofbx::Vec3 localRotation = evaluateCurveNode(
-							rotation,
+							curves.rotation,
 							object->getLocalRotation(),
 							sourceTime);
 						const ofbx::Vec3 localScaling = evaluateCurveNode(
-							scaling,
+							curves.scaling,
 							object->getLocalScaling(),
 							sourceTime);
 						const ofbx::Matrix localMatrix =

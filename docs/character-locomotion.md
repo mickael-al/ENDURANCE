@@ -1,178 +1,165 @@
-# ENDURANCE — déplacement et animation procédurale
+# ENDURANCE — déplacement et animation hybride
 
-La scène `ENDURANCE/Scene/Terrain.scene` active le personnage, ses déplacements et
-les collisions du terrain. `CharacterPreview.scene` conserve la présentation
-immobile. Le corps mesure 1,70 m après normalisation du FBX. Aucun clip externe
-n'est nécessaire pour les nouvelles poses.
+`Terrain.scene` active le personnage, le contrôleur et les collisions du terrain.
+`CharacterPreview.scene` permet de voir le personnage et ses mouvements secondaires
+sans déplacement. Le corps est normalisé à 1,70 m à partir du FBX livré.
 
 ## Commandes
 
 | Action | Commande |
 | --- | --- |
-| Avancer / reculer / direction | ZQSD ou WASD, relativement à la caméra |
-| Tourner la caméra / viser | Maintenir le bouton droit et déplacer la souris |
+| Avancer / direction | ZQSD ou WASD, relativement à la caméra |
+| Freiner | Direction opposée à la vitesse acquise |
+| Reculer à faible vitesse | S, après le freinage si le personnage courait |
+| Regarder autour du personnage | Maintenir le bouton droit et déplacer la souris |
 | Distance de caméra | Molette |
 | Sauter / quitter une prise vers le haut | Espace |
-| Lancer et conserver le grappin | Maintenir le bouton gauche |
-| Donner une impulsion vers son point d'accroche | Maj gauche, une impulsion par pression |
-| Rétracter le grappin | Relâcher le bouton gauche |
-| Chercher / conserver les prises de rebord | Maintenir E |
-| Lâcher les prises et le grappin | Ctrl gauche |
-| Freiner activement | Direction opposée au mouvement |
+| Chercher / conserver une prise de rebord | Maintenir E |
+| Lâcher une prise | Ctrl gauche |
 
-Le réticule apparaît pendant la visée; le point attaché reçoit un repère. Le
-grappin dispose de sa logique physique et de ses poses, sans modèle d'équipement.
+Le grappin, son impulsion, ses entrées et son réticule ont été retirés. Le bouton
+droit commande uniquement la caméra. Les clips de suspension restent disponibles
+pour les prochaines étapes du gameplay.
 
-## Déplacement
+## Bibliothèque d'animations
 
-La vitesse de course sur terrain plat atteint 40 m/s après environ 15 secondes
-d'accélération continue. La vitesse réelle, et non un compteur de touche maintenue,
-détermine la progression. Les murs, les freinages et les changements de direction
-agissent donc sur la vitesse acquise. Le plafond de course limite la propulsion
-au sol; une descente ou le grappin peuvent le dépasser.
+Le fichier `ENDURANCE/Ressources/Model/Character/Endurance.fbx` contient 13 actions.
+Les noms sont reconnus indépendamment du préfixe FBX `Armature|`, de leur casse et
+des suffixes de préparation comme `_inplace`.
 
-Les collisions balaient une capsule sur tout son déplacement. Un impact retire
-la composante entrante de la vitesse et conserve le mouvement tangent. Les
-réceptions sur pente suivent le même principe. La gravité projetée sur le sol
-accélère les descentes et ralentit les montées; un sommet convexe peut provoquer
-un décollage. Une traction supplémentaire à faible vitesse permet de démarrer
-en montée; elle disparaît progressivement lorsque le personnage prend de l'élan.
-L'immobilité sur une pente praticable conserve les appuis. En vol,
-la gravité et un contrôle aérien limité s'ajoutent à la vitesse existante.
+| Action exportée | Utilisation |
+| --- | --- |
+| `Idle_6`, `Idle_7` | Sélection aléatoire aux changements de cycle au repos |
+| `Long_Breathe_and_Look_Around` | Variation après un repos prolongé |
+| `Walk_Backward_inplace` | Recul lent |
+| `Quick_Walk` | Début de déplacement |
+| `Running` | Course intermédiaire |
+| `Lean_Forward_Sprint_inplace` | Sprint, puis appuis accélérés à grande vitesse |
+| `Run_to_Walk_Transition_inplace` | Ralentissement modéré |
+| `slide_stop` | Freinage à grande vitesse, maintien puis redressement |
+| `Bar_Hang_Idle` | Pose de suspension pour les prises existantes |
+| `Rope_Hang_Idle` | Conservée pour une future suspension au grappin, sans activation actuelle |
+| `Arise`, `T-Pose` | Non utilisées par la locomotion |
 
-Le grappin vise depuis la caméra puis vérifie le trajet depuis la ceinture. Sa
-portée initiale est de 120 m. L'impulsion initialement réglée à 25 m/s s'ajoute
-dans la direction du point d'attache et préserve la composante tangentielle.
-La propulsion respecte un plafond de vitesse de 110 m/s. Une corde tendue limite
-la distance, une corde détendue
-ne pousse pas le personnage. Le mou est repris à mesure que le joueur se
-rapproche. Les corrections de contrainte utilisent les mêmes balayages que le
-déplacement. Une obstruction ou une surface supprimée libère l'attache.
+Dans cet export, `Walk_Backward_inplace` est une pose figée : ses courbes de
+translation, rotation et échelle sont constantes sur les 53 échantillons. Le
+contrôleur sélectionne bien cette action en recul, mais les jambes ne pourront
+marcher qu'après correction/réexport du clip dans Blender. Le test d'import
+signale cette limite de l'asset.
 
-Les prises de rebord utilisent des points locaux à leur surface. Une ou deux
-mains peuvent être retenues, selon la géométrie accessible. Le corps pend sous
-les mains et conserve son mouvement au lâcher. Les attaches suivent la
-translation et la rotation des supports; leurs identifiants restent valables
-uniquement pendant la vie du collider.
+La bibliothèque fournie ne comporte pas de clip de saut ou de chute. Dans ces
+états, la dernière pose issue d'un clip est conservée; aucun mouvement aérien
+synthétique ne remplace l'animation manquante. La gravité, les collisions et le
+contrôle aérien limité restent actifs.
 
-## Pose et caméra
+Le FBX actuel contient des échantillons à 60 Hz. Le sprint dure 35 échantillons
+(indices 0–34). Les repères de contact confirmés sont **13–24 à gauche** et
+**33–35 puis 0–5 à droite** : le contact droit traverse la frontière de boucle.
+Le début 33 et la fin 5 décrivent explicitement cet intervalle circulaire.
+L'accélération de lecture reste continue lors du passage de la fin au début du
+clip. Les réglages du Character Manager permettent de modifier les quatre bornes,
+le FPS de référence et la première frame de référence; la configuration livrée
+utilise une origine 0 et le FPS exporté. Si un prochain export rend un intervalle
+invalide, la mesure des contacts depuis les pieds peut servir de repli et les
+diagnostics indiquent alors le décalage.
 
-La pose suit cet ordre: état physique, appuis, bassin et torse, IK des membres,
-cheveux, puis vêtements. Les bras et les jambes utilisent les longueurs du rig
-`J_Bip_*` importé; les cibles trop éloignées sont limitées plutôt que d'étirer
-les os.
+Le clip de glissade contient 91 échantillons. Les repères de maintien à 45 et de
+fin de redressement à 91 sont exprimés en frames d'animation à partir de 1, avec
+conversion vers le temps du clip. Ils sont configurables. Le maintien empêche de
+jouer prématurément le redressement; la sortie revient ensuite à la locomotion
+sans poursuivre une éventuelle portion de course ajoutée après le redressement.
 
-La course distingue le contact, la poussée et le retour de jambe. Le contact
-produit une compression brève; le retour suit une courbe plus douce. À grande
-vitesse, la cadence reste bornée et la durée d'appui diminue, laissant davantage
-de temps à la suspension. Le corps accompagne l'accélération, le freinage, les
-virages, les pentes, la chute, la réception et la tension du grappin. Les pieds
-plantés conservent leur position sur leur support pendant leur phase d'appui.
-Leurs sondes restent sur ce contact jusqu'au décollage, y compris à la frontière
-entre deux chunks. Sur une plateforme mobile, l'ancre locale transporte la sonde
-avant le test de sol; seuls les pieds libres sondent leur prochain appui.
+## Déplacement et transitions
 
-La caméra possède un pivot indépendant de l'orientation visuelle du corps.
-Son FOV passe progressivement de 55 à 70 degrés entre la faible vitesse et
-40 m/s, avant l'ajustement de visée. La réaction aux appuis reste faible et peut
-être désactivée. Une petite capsule protège le recul de caméra; le rapprochement
-devant un obstacle est immédiat et le retour est amorti.
+La propulsion sur sol plat atteint 40 m/s après environ 15 secondes. Le départ
+réagit davantage qu'auparavant; l'accélération diminue progressivement à mesure
+que la vitesse monte. Le freinage opposé conserve la direction du corps pendant
+la perte de vitesse, puis autorise le recul à environ 2,3 m/s. Relâcher les
+commandes ralentit aussi le personnage, sans le laisser dériver longuement.
 
-## Exécution et intégration
+Les seuils de base sont 4,5 m/s pour la course, 13 m/s pour le sprint et 14 m/s
+pour le freinage glissé. Les changements entre clips sont fondus en poses locales
+avec interpolation des rotations. Un changement de direction ou de caméra ne
+réinitialise pas le cycle de marche/course. Au-delà de 25 m/s, le sprint peut
+accélérer progressivement ses phases de contact, avec un coefficient maximal de
+2,8, tout en préservant davantage la phase de retour des jambes.
 
-`EnduranceLocomotion` fonctionne en sous-pas CPU de 1/120 s dans une tâche du
-thread physique existant. `CharacterSurfaceQuery` fournit les balayages, rayons,
-contacts et attaches Bullet sans transmettre de pointeurs Bullet au rendu.
-Le composant publie les entrées par copie et reçoit des instantanés protégés par
-mutex. Le rendu interpole deux positions physiques successives; la foulée suit
-le temps réellement simulé, y compris lors d'une attente du terrain. Aucun nouveau
-thread permanent n'est créé pour le contrôleur.
-Les scènes sans tâche de personnage ne parcourent pas les colliders pour ce
-service; une réactivation réinitialise l'historique de vitesse des supports.
+La capsule physique reste l'autorité pour la position monde. Le mouvement de
+racine des clips est neutralisé pour éviter un second déplacement du personnage;
+les mouvements locaux du bassin sont conservés autant que possible. Les collisions
+par balayage enlèvent la vitesse entrante et gardent la composante tangentielle.
+Les descentes peuvent dépasser le plafond de propulsion, les montées ralentissent
+l'élan. L'immobilité reste possible sur une pente praticable.
 
-Les commandes physiques différées possèdent désormais une copie de leurs
-arguments, y compris lorsque la méthode appelée reçoit une référence constante.
-Cette correction supprime une référence pendante dans les commandes de gravité
-et de translation, révélée par les supports mobiles du parcours intégré.
+## Pose, caméra et mouvements secondaires
 
-Le terrain reçoit une demande de collisions centrée sur le personnage et son
-trajet anticipé, le point d'attache et le rayon visé. Elle est bornée à 96 cellules
-LOD0 et utilise les budgets du générateur existant. Une zone vide
-n'est considérée prête qu'après sa classification. Le personnage attend une
-couverture valide avant d'avancer; une longue interruption du rendu expire
-également la couverture transmise au thread physique. La recherche de sol initiale
-peut découvrir une surface au-dessus ou en dessous de l'origine demandée.
+L'ordre de composition est : état physique, animation enregistrée, ajustements
+légers des pieds et du regard, cheveux, puis ceinture. L'ancienne génération
+complète de foulées, de gestes des bras et de réactions aériennes a été retirée.
+Les jambes gardent leurs longueurs; l'IK de sol est bornée et amortie pour ne pas
+écraser une jambe en phase de retour. Au repos, les appuis peuvent conserver une
+ancre locale au support mobile. Le regard se raccorde progressivement à la
+direction de caméra.
 
-Les cheveux et les vêtements continuent à employer le pool CPU existant. Les
-vêtements libres sont présentés dans le repère monde de leur résultat physique,
-avec une extrapolation courte et bornée; leurs points attachés suivent la palette
-osseuse courante. Le même calcul est utilisé pour les ombres. Une téléportation
-explicite réinitialise les mouvements secondaires.
+La caméra possède un pivot indépendant de l'orientation du corps. Les commandes
+d'orbite, les rotations visuelles et le suivi utilisent des interpolations
+indépendantes de la fréquence d'affichage. Le recul est protégé par une requête
+de collision, avec rapprochement immédiat et retour progressif. Le champ de
+vision varie doucement avec la vitesse; regarder autour de soi ne déclenche plus
+le zoom de visée du grappin.
 
-La vitesse de présentation est mesurée entre deux résultats géométriques
-successifs. Elle reste distincte de la vitesse d'intégration du solveur : une
-capsule de séparation peut déplacer le tissu sans lui communiquer une impulsion.
-Confondre les deux vitesses laisserait le résultat affiché en arrière du corps
-dès qu'une tâche arrive avec une image de retard.
+La robe suit uniquement le squelette. Aucune simulation ni aucun proxy de tissu
+n'est créé pour elle. Les cheveux et les extrémités pendantes de la ceinture
+continuent de simuler sur le pool CPU existant. Leur repère suit le personnage;
+la translation/rotation globale ne devient pas une brusque vitesse des particules.
+Le vent relatif au déplacement est exprimé dans ce repère. La simulation n'est
+pas progressivement coupée lorsque la vitesse augmente. Une téléportation réelle
+réinitialise explicitement les mouvements secondaires.
 
-Avant de présenter un résultat de vêtement, un contrôle vérifie ses arêtes et
-la distance le long du tissu jusqu'aux points attachés. Il tient compte du
-dégagement imposé par les capsules du corps. Un résultat trop ancien ou trop
-étiré laisse temporairement place au vêtement suivant les os, ce qui évite
-les longs triangles lors d'une accélération ou d'un retard du worker.
+## Exécution et réglages
 
-Le composant conserve `setBasePose` et la composition d'un clip actif: une future
-animation hybride peut fournir une pose de départ. Les poses procédurales ne
-désactivent pas la lecture des clips. `setMovementInputOverride`,
-`locomotionState` et `locomotionPoseDiagnostics` permettent les replays et les
-tests du chemin de production.
+`EnduranceLocomotion` avance par sous-pas de 1/120 s dans la tâche physique
+existante. Les instantanés publiés sont interpolés pour le rendu. Le terrain
+reçoit le trajet anticipé de la capsule, et l'avancement attend une couverture de
+collision valide. Les demandes et résultats des simulations secondaires sont
+copiés; les workers ne touchent pas OpenGL.
 
-## Références de conception
+`EnduranceCharacterAnimation` évalue les clips sur CPU et produit une pose globale
+source. `EnduranceLocomotionPose` ajoute seulement le sol et le regard. Les réglages
+de vitesse, de fondu, de contact de sprint et de maintien de glissade se trouvent
+dans `CharacterAnimationSettings`. `animationDiagnostics()` expose le clip actif,
+sa frame, sa phase, ses poids de contact et l'utilisation éventuelle de contacts
+mesurés. `frame` commence à 1; `sprintReferenceFrame` utilise les repères de sprint
+configurés, donc commence à 0 dans la configuration livrée. `locomotionState()`
+expose le freinage et le recul pour les tests/replays.
 
-- [SIMBICON, Yin, Loken et van de Panne, 2007](https://www.cs.ubc.ca/~van/papers/2007-siggraph-simbicon.pdf): séparation des états de locomotion, contacts et adaptation de l'appui. Le présent contrôleur est cinématique; il ne prétend pas reproduire le simulateur articulé piloté par couples de l'article.
-- [David Rosen, Animation Bootcamp: An Indie Approach to Procedural Animation, GDC 2014](https://www.gdcvault.com/play/1020583/Animation-Bootcamp-An-Indie-Approach): référence pour une animation réactive issue de peu de poses cibles. Ici les poses cibles et trajectoires sont calculées par le code, sans importer de clip.
+## Vérification
 
-Le rythme de course et les réactions de caméra sont des choix artistiques propres
-à ENDURANCE. À 40 m/s, la locomotion est volontairement stylisée; le rendu doit
-être évalué en jeu, avec les échelles et distances du terrain réel.
-
-## Vérifications reproductibles
-
-Depuis la racine du dépôt, après une compilation du moteur et de Bullet:
+Depuis la racine du dépôt :
 
 ```sh
+bash Tests/run-character-import.sh
+bash Tests/run-character-animation-import.sh
+bash Tests/run-character-animation.sh
+bash Tests/run-character-asset.sh
 bash Tests/run-character-locomotion.sh
 bash Tests/run-character-locomotion-pose.sh
-bash Tests/run-character-motion-query.sh build/character-debug/ThirdParty/Bullet3
-bash Tests/run-command-queue-lifetime.sh
+bash Tests/run-character-pose.sh
 bash Tests/run-cloth-async.sh
 bash Tests/run-character-cloth-presentation.sh
-python3 Tests/Terrain/check_collision_demand.py
+bash Tests/run-character-motion-query.sh build/character-debug/ThirdParty/Bullet3
+EGL_PLATFORM=surfaceless python3 Tests/Character/check_shaders.py
 EGL_PLATFORM=surfaceless python3 Tests/Character/check_cloth_presentation.py
-python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-movement --movement
-python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-terrain-walk --movement --terrain
+python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-hybrid --movement
+python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-hybrid-terrain --movement --terrain
 ```
 
-Les scripts CPU couvrent les mathématiques normales et `-ffast-math`, les
-balayages Bullet réels, les supports mobiles et les matrices du FBX réel. Les
-tests du terrain couvrent également le scheduler avec un GPU retardé et la
-publication effective des colliders dans Bullet.
-Le test de vêtement importe le FBX réel, applique la pose idle et les capsules
-du personnage, puis vérifie que la robe et la ceinture stabilisées restent
-simulées, tandis qu'un décalage de plusieurs mètres est rejeté. Il anime ensuite
-le rig à 60 et 120 Hz, avec accélération et paliers à 40 puis 110 m/s, pour
-vérifier qu'un résultat retardé d'une ou deux images reste utilisable.
+Le parcours intégré utilise le vrai composant, le FBX, Bullet et les shaders du
+moteur. Il vérifie notamment l'accélération, le freinage suivi du recul, la
+sélection des clips, la glissade, les collisions de caméra, les pentes, les
+supports mobiles, l'absence de simulation de robe et Stop/Start. Il produit un
+rapport JSON, une trace de mouvement et des captures. Le rendu logiciel sert à
+contrôler l'intégration; il ne mesure pas les performances de la carte du joueur.
 
-Le parcours intégré produit `report.json`, une trace `motion.jsonl` et des
-captures HDR du chemin de rendu normal. Il vérifie les commandes injectées
-dans le composant de production, la publication physique, les poses, la caméra
-et l'arrêt/redémarrage. Le mode terrain emploie une petite configuration du vrai
-générateur, afin de tester l'apparition et le déplacement sans lancer le rayon
-de visibilité de 40 km de la scène de travail.
-
-Les captures logicielles servent à vérifier la géométrie et les transitions;
-elles ne constituent pas une mesure de performances sur le GPU du joueur.
-Les [résultats de validation](character-locomotion-validation.json) conservent
-les mesures du parcours et du terrain. Avec environ 100 ms par image sous
-llvmpipe, les vêtements utilisent souvent leur repli skinné pendant la course;
-ce parcours confirme leur stabilité, mais pas leur fluidité sur le GPU cible.
+Les résultats de `character-locomotion-validation.json` concernent l'ancien
+contrôleur procédural et ne valident pas cette version hybride.

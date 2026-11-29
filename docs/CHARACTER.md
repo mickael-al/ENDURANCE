@@ -4,15 +4,15 @@ La scène `ENDURANCE/Scene/Terrain.scene` contient un empty **Character Manager*
 avec `EnduranceCharacterComponent`. En mode Play, il crée le personnage, son
 squelette partagé, les matériaux et la caméra. Stop libère les objets et rejoint
 les tâches en cours. La scène Terrain active désormais les déplacements et les
-collisions : voir [locomotion procédurale](character-locomotion.md) pour les
-commandes, les poses, le grappin et la caméra en mouvement.
+collisions : voir [locomotion hybride](character-locomotion.md) pour les
+commandes, les clips et la caméra en mouvement.
 
 ## Utilisation
 
 - Bouton droit maintenu : tourner le pivot de caméra.
 - Molette : avancer/reculer la caméra dans l'espace local du pivot.
 - Inspecteur du Character Manager : position, caméra, force du vent, activation
-  des cheveux et des vêtements, réinitialisation des simulations.
+  des cheveux et de la ceinture, réinitialisation des simulations.
 - La taille et le nombre de particules sont des paramètres de construction :
   arrêter puis relancer Play après leur modification.
 
@@ -28,9 +28,9 @@ nuages, pour régler le personnage.
 
 ## Import et rendu
 
-Le FBX livré contient 15 meshes pondérés, 128 os et aucune animation. Son corps
-mesure environ 1,597 m hors cheveux ; la transformation du FBX et les bounds de
-peau servent à le normaliser à 1,70 m, pieds à Y=0. Aucun facteur d'échelle
+Le FBX livré contient 15 meshes pondérés, 128 os et 13 animations. Son corps
+mesure environ 4,79 m hors cheveux dans le nouvel export ; la transformation du
+FBX et les bounds de peau servent à le normaliser à 1,70 m, pieds à Y=0. Aucun facteur d'échelle
 arbitraire n'est appliqué aux vertices ou aux poses de liaison.
 
 Les noms de matériaux et les chemins de textures accompagnent désormais chaque
@@ -56,54 +56,64 @@ de vue de 100 km. Les autres caméras conservent leur répartition habituelle.
 ## Simulation CPU
 
 Un `ThreadPool` existant, limité à deux workers, exécute des tâches courtes de
-cheveux, robe et corde. Il n'y a qu'une tâche active par simulation, avec entrées
+cheveux et corde. Il n'y a qu'une tâche active par simulation, avec entrées
 copiées et résultats complets ; aucune opération OpenGL sur les workers. Le
 thread de rendu publie les dernières géométries et poses terminées sans attendre
 chaque frame. Le chargement initial construit les proxies une seule fois.
 
 - Cheveux : chaînes `J_Sec_Hair*`, racines attachées à la tête, ressorts amortis,
   longueurs conservées, limites angulaires et capsules de tête/cou/haut du torse.
-- Robe : haut fixé, transition progressive autour de la ceinture, bas libre.
+- Robe : squelette seul, sans simulation de tissu.
 - Corde : tours de taille et nœud attachés, extrémités pendantes libérées.
 - Pantalon et bandeau : squelette seul.
 
 La position de la ceinture est déduite de ses parties larges, pour ne pas
 confondre les glands très détaillés avec les tours de taille. Les masques sont
 continus. Le solveur de tissu et sa reconstruction existants sont réutilisés,
-avec 720 particules demandées pour la robe et 240 pour la corde. Les collisions
+avec 240 particules demandées pour la corde. Les collisions
 du corps utilisent des capsules simples ; il n'y a pas encore de collision
 mutuelle précise entre robe et corde, ni de collision avec l'environnement.
-Les capsules du bassin et des cuisses enveloppent aussi le pantalon ample pour
-éviter qu'il traverse la robe. La résistance à la flexion de la robe est réglée
-pour préserver ses pans superposés, avec une base libre de réagir au vent.
+La robe et le pantalon suivent leurs poids de skinning; leur ajustement mutuel
+dépend désormais des animations et des pondérations du modèle.
 
 Le vent utilise la vitesse d'air des effets de biome existants, avec un vent de
 repli réglable si ces effets sont absents. Les nuages conservent leur vitesse
 atmosphérique indépendante. La traînée dépend de la vitesse relative de l'air,
 de la surface exposée et d'une accélération bornée.
 
-## Composition procédurale et hybride
+## Composition hybride
 
-`setBasePose()` accepte une pose globale de squelette issue du procédural ou de
-l'IK résolu par l'appelant. Si une animation est jouée sur le squelette, sa pose évaluée devient la
-base. La publication secondaire via `applyProceduralGlobalPose()` conserve les
-états d'animation et les cibles IK, contrairement à l'ancienne publication
-exclusive destinée au ragdoll.
+`EnduranceCharacterAnimation` évalue les clips du FBX et réalise les fondus entre
+repos, marche, course, sprint et freinage. Le déplacement global est contrôlé par
+la capsule, pas par la racine du clip. Les actions `Arise` et `T-Pose` restent
+inactives. Aucun clip aérien artificiel n'est généré lorsqu'une animation de saut
+ou de chute manque.
 
-`EnduranceLocomotionPose` résout les membres sur le rig `J_Bip_*` sans clip actif.
-Il compose les appuis, le bassin, le torse et les bras avant les simulations
-secondaires. Les détails et les tests figurent dans le document de locomotion.
+`EnduranceLocomotionPose` ajoute des corrections de sol limitées aux pieds et un
+regard amorti. Il ne fabrique plus les foulées, les mouvements de bras ou les
+poses de chute. Les cheveux sont ajoutés après ces corrections, puis la ceinture.
+Les timings, les clips disponibles et les réserves sur l'export figurent dans le
+document de locomotion.
 
-`setRootPosition(position, teleport)` distingue déplacement et vraie
-téléportation. Les déplacements rapides ne déclenchent pas automatiquement un
-reset du tissu. Les points attachés suivent les os courants ; les points libres
-utilisent le dernier résultat physique cohérent, avec une prédiction bornée.
-Les sorties trop anciennes ou étirées cèdent temporairement la place au skinning.
+Les cheveux et la ceinture disposent d'une simulation suivant le repère du
+personnage. Le vent tient compte du déplacement sans convertir la translation
+mondiale en un violent déplacement des particules. Les paramètres mécaniques ne
+s'affaiblissent pas avec la vitesse. `setRootPosition(position, teleport)` garde
+une réinitialisation explicite pour les véritables téléportations.
+
+La publication via `applyProceduralGlobalPose()` conserve les états d'animation
+et les cibles IK du moteur. `setBasePose()` impose une pose complète jusqu'à
+`clearBasePoseOverride()`. Sans cette priorité explicite, un clip lancé par l'API
+d'animation du moteur prend le relais; sinon le contrôleur de locomotion choisit
+les clips. Les corrections IK et les mouvements secondaires restent composés
+ensuite. Les simulations partagent le pool CPU existant.
 
 ## Vérification
 
 ```sh
 bash Tests/run-character-import.sh
+bash Tests/run-character-animation-import.sh
+bash Tests/run-character-animation.sh
 bash Tests/run-character-asset.sh
 bash Tests/run-character-pose.sh
 bash Tests/run-cloth-simulation.sh

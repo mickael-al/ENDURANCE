@@ -795,6 +795,13 @@ void ClothSimulation::setFixedSeconds(float seconds)
     if (m_ready) prepareConstraints();
 }
 
+void ClothSimulation::setGravity(const glm::vec3& gravity)
+{
+    if (!finite(gravity)) return;
+    m_settings.gravity = gravity;
+    m_gravityStep = gravity * m_settings.fixedSeconds;
+}
+
 void ClothSimulation::prepareConstraints()
 {
     m_thickness = m_settings.collisionThickness * m_scale;

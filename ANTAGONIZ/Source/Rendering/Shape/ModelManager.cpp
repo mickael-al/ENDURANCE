@@ -966,6 +966,9 @@ namespace Ge
 		fread(content, 1, file_size, fp);
 		ofbx::LoadFlags flags =
 			ofbx::LoadFlags::TRIANGULATE |
+			// Animation is sampled separately by ShapeBufferSkeleton. Avoid
+			// constructing every clip while importing geometry and bind poses.
+			ofbx::LoadFlags::IGNORE_ANIMATIONS |
 			ofbx::LoadFlags::IGNORE_CAMERAS |
 			ofbx::LoadFlags::IGNORE_LIGHTS |
 			ofbx::LoadFlags::IGNORE_VIDEOS;

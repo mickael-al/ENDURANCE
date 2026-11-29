@@ -189,6 +189,41 @@ int main(int argc, char** argv) {
         ThreadPool* sharedPool = argc > 1 ? &pool : nullptr;
         Fixture fixture;std::cout<<"PHASE fixture ready; bind two cloth instances"<<std::endl;Ge::SkinnedCloth first,second;ClothSettings settings;
         settings.iterations=16;settings.maxSubsteps=1;
+        {
+            Ge::SkinnedTransform stationary(&fixture.buffer), carried(&fixture.buffer);
+            Ge::SkinnedCloth localA, localB;
+            check(localA.bind(fixture.mesh,&stationary,settings)&&localB.bind(fixture.mesh,&carried,settings),
+                "local accessory fixtures failed to bind");
+            localA.setActorLocalSimulation(true);localB.setActorLocalSimulation(true);
+            localA.setAutomaticTeleportReset(false);localB.setAutomaticTeleportReset(false);
+            const std::vector<ClothCapsule> localCaps{{{0,.9f,-.17f},{0,1.4f,-.17f},.12f,.3f}};
+            const std::vector<ClothPlane> localPlanes{{{0,1,0},-.02f,.2f}};
+            ClothWind air;air.velocity={1,0,5};air.drag=.3f;
+            check(localA.update(0,localCaps,false,localPlanes,air)&&localB.update(0,localCaps,false,localPlanes,air),
+                "local accessory initialization failed");
+            const auto epoch=localB.currentEpoch();
+            for(unsigned frame=1;frame<=120;++frame) {
+                const glm::mat4 rotation=glm::rotate(glm::mat4(1),.04f*frame,glm::vec3(0,1,0));
+                carried.world=glm::translate(glm::mat4(1),glm::vec3(100+frame*2,0,-60))*rotation;
+                auto movingCaps=localCaps;
+                for(auto& cap:movingCaps) {
+                    cap.a=glm::vec3(carried.world*glm::vec4(cap.a,1));
+                    cap.b=glm::vec3(carried.world*glm::vec4(cap.b,1));
+                }
+                ClothWind movingAir=air;movingAir.velocity=glm::mat3(rotation)*air.velocity;
+                check(localA.update(1.f/120,localCaps,false,localPlanes,air)&&
+                    localB.update(1.f/120,movingCaps,false,localPlanes,movingAir),"local accessory step failed");
+                check(localB.currentEpoch()==epoch,"fast local accessory motion triggered an implicit reset");
+                check(localA.outputReady()&&localB.outputReady(),"actor-local motion suppressed accessory physics");
+                const auto& a=localA.renderVertices();const auto& b=localB.renderVertices();
+                for(std::size_t i=0;i<a.size();++i)
+                    check(glm::length(glm::vec3(a[i].position-b[i].position))<.002f,
+                        "rigid travel/rotation altered local accessory dynamics");
+                check(header(localB).presentation.z==1&&same(header(localB).sourceWorld,carried.world),
+                    "local accessory presentation did not follow current actor frame");
+            }
+            std::cout<<"PASS actor-local accessory wind/capsules/planes remain invariant during fast translation and rotation\n";
+        }
         check(first.bind(fixture.mesh,&fixture.first,settings)&&second.bind(fixture.mesh,&fixture.second,settings),"bind failed");
         check(first.getBufferID(0)!=second.getBufferID(0),"instances share SSBO");geometry(first);
         std::cout<<"PHASE bound; start two workers"<<std::endl;
@@ -315,6 +350,7 @@ int main(int argc, char** argv) {
         std::cout<<"PASS in-flight shutdown joins before mesh/GL release and other instance survives\n";
 
         std::cout<<"PHASE deliberately stalled shared worker and current root"<<std::endl;
+        for(bool actorLocal : {false, true})
         {
             ThreadPool blockedPool(1);
             std::promise<void> unblock,entered;
@@ -329,15 +365,25 @@ int main(int argc, char** argv) {
             } releaseGate{unblock};
             check(delayed.bind(fixture.mesh,&moving,settings),"delayed fixture bind failed");
             delayed.setAutomaticTeleportReset(false);
+            delayed.setActorLocalSimulation(actorLocal);
+            check(delayed.update(0,{}),"delayed local policy initialization failed");
             check(delayed.startAsync(&blockedPool),"delayed pooled worker failed");
             const auto sampledWorld=header(delayed).sourceWorld;
             const auto sampledGeometry=geometryBytes(delayed);
-            moving.world=glm::translate(glm::mat4(1),glm::vec3(.02f,0,0));
+            moving.world=glm::translate(glm::mat4(1),glm::vec3(actorLocal ? 8.0f : .02f,0,0));
+            if(actorLocal) moving.world=glm::rotate(moving.world,.8f,glm::vec3(0,1,0));
             moving.pose[0]=glm::translate(glm::mat4(1),glm::vec3(0,.002f,0));
-            for(unsigned i=0;i<5;++i)check(delayed.update(1.f/60,{}),"moving actor blocked on delayed simulation");
+            // A single 0.10f frame must not count as older than the 100ms
+            // presentation limit merely because its clock uses doubles.
+            if(actorLocal) check(delayed.update(.10f,{}),"low-FPS local actor update failed");
+            else for(unsigned i=0;i<5;++i)check(delayed.update(1.f/60,{}),"moving actor blocked on delayed simulation");
             const auto aged=header(delayed);
-            check(same(aged.sourceWorld,sampledWorld)&&!same(aged.sourceWorld,moving.world),
-                "free cloth inherited the new root before its CPU simulation ran");
+            if(actorLocal) {
+                check(same(aged.sourceWorld,moving.world)&&aged.presentation.z==1,
+                    "delayed local accessory failed to follow current actor frame");
+                check(delayed.outputReady(),"rapid actor travel suppressed valid local accessory physics");
+            } else check(same(aged.sourceWorld,sampledWorld)&&!same(aged.sourceWorld,moving.world),
+                "free world-space cloth inherited the new root before its CPU simulation ran");
             check(geometryBytes(delayed)==sampledGeometry,"presentation time rewrote delayed physical geometry");
             check(aged.presentation.x>0&&aged.presentation.x<=1.f/30+.00001f,"snapshot prediction age is unbounded");
             for(unsigned i=0;i<3;++i)check(delayed.update(1.f/60,{}),"stalled actor update failed");

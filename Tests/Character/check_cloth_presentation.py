@@ -88,14 +88,16 @@ def main():
             values = struct.unpack("<" + str(len(PINS) * stride) + "f", gl.read(captured, len(PINS) * stride * 4))
             return [values[i * stride:(i + 1) * stride] for i in range(len(PINS))]
 
-        def check(age, velocity, predicted_delta, label):
-            payload = struct.pack("<20f", *SOURCE, age, 300., 0., 0.)
+        def check(age, velocity, predicted_delta, label, actor_local=False):
+            payload = struct.pack("<20f", *(CURRENT if actor_local else SOURCE), age, 300., float(actor_local), 0.)
             for pin in PINS:
                 payload += struct.pack("<16f", .1, .2, -.3, 1., 0., 0., 1., pin,
                                        1., 0., 0., 1., *velocity, 0.)
             gl.write(cloth_buffer, payload)
             results, shadows = draw(vertex, 16), draw(shadow, 4)
-            physical = tuple(a+b for a, b in zip((-2.85, 4.3, .55), predicted_delta))
+            # Local accessories follow the current root: CURRENT*(.1,.2,-.3).
+            origin = (7.6, -.8, 1.4) if actor_local else (-2.85, 4.3, .55)
+            physical = tuple(a+b for a, b in zip(origin, predicted_delta))
             skin = (6.2, 0., 1.8)
             for i, pin in enumerate(PINS):
                 weight = 1. if pin >= .9999 else pin
@@ -113,6 +115,8 @@ def main():
         check(1./60, (110., 0., 0.), (110./60, 0., 0.), "110m/s prediction uses physical velocity; hard pins do not overshoot current skeleton")
         check(9., (10000., 0., 0.), (10., 0., 0.), "prediction age and velocity are bounded under extreme delayed input")
         check(float("nan"), (float("nan"), 0., 0.), (0., 0., 0.), "malformed prediction data cannot create NaN geometry")
+        check(0., (0., 0., 0.), (0., 0., 0.), "actor-local free belt follows current rotated root with unchanged CPU geometry", True)
+        check(1./60, (0., 3., 0.), (-.1, 0., 0.), "actor-local velocity rotates and scales once; belt and shadow agree", True)
         gl.check("cloth snapshot/current-pose presentation and shadow agreement")
 
 

@@ -119,7 +119,19 @@ namespace
             views.push_back({role, &vertices[i]});
         }
         const auto n = normalizeCharacter(views, bind);
-        require(n.valid && near(n.bodyHeight, 1.59701f, 0.001f), "actual FBX authoring height measured");
+        require(n.valid && n.bodyHeight > 0.0f && std::isfinite(n.bodyHeight), "actual FBX authoring height measured");
+        float skinMinimum = std::numeric_limits<float>::max();
+        float skinMaximum = std::numeric_limits<float>::lowest();
+        for (const auto& view : views)
+            if (view.part == Part::Skin)
+                for (const auto& v : *view.vertices)
+                {
+                    const float y = (n.meshToCharacter * glm::vec4(v.pos, 1.0f)).y;
+                    skinMinimum = std::min(skinMinimum, y);
+                    skinMaximum = std::max(skinMaximum, y);
+                }
+        require(near(skinMinimum, 0.0f) && near(skinMaximum, 1.70f),
+            "actual FBX export scale normalizes the skin to 1.70m with feet at zero");
         const auto layout = attachmentLayout(views, n);
         require(layout.waistFromBelt && layout.waistHeight > 0.9f && layout.waistHeight < 1.2f, "actual waist inferred from belt geometry");
         for (const auto& view : views)

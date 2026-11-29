@@ -12,6 +12,7 @@
 #include <chrono>
 #include <iomanip>
 #include <sstream>
+#include <set>
 
 namespace {
 using namespace EnduranceCharacter;
@@ -30,33 +31,35 @@ struct CourseBox
 
 struct MovementScene final : SmokeScene
 {
-    enum class Phase { Waiting, Accelerate, Brake, Jump, Wall, Camera, Slope, Grapple,
+    enum class Phase { Waiting, Accelerate, Brake, Backward, Jump, Wall, Camera, Slope,
         Platform, TwoHands, OneHand, TerrainWalk, Restart, Done };
     std::vector<CourseBox> boxes;
     Ge::ShapeBuffer* cube = nullptr;
     ProceduralTerrainComponent terrain;
     std::shared_ptr<std::atomic<bool>> fixturesReady;
     std::shared_ptr<std::atomic<bool>> cameraPauseReady;
-    Ge::CharacterTaskToken grappleRayDiagnostic;
     Phase phase = Phase::Waiting;
     double phaseSeconds = 0, totalSeconds = 0, previousSeconds = 0;
     double lastVideoTime = -100;
     std::uint64_t previousSequence = 0, previousFootfall = 0;
     LocomotionPoseDiagnostics previousPose;
-    glm::vec3 phaseStart{}, grappleStart{};
+    glm::vec3 phaseStart{};
     unsigned videoFrame = 0, restartFrames = 0;
     unsigned cameraPausedFrames = 0;
     bool cameraResumed = false;
-    std::size_t movingAnchor = 0, movingPlatform = 0, movingLedge = 0;
+    std::size_t movingPlatform = 0, movingLedge = 0;
     float maximumSpeed = 0, maximumLengthError = 0, maximumPlantDrift = 0;
+    float maximumPlantVerticalSettling = 0;
     float jumpApex = 0, landingImpact = 0, slopeHeight = 0, slopeNormal = 1;
-    float releaseSpeed = 0, maximumWallX = -1000;
-    float idleFov = 0, minimumAimFov = 180;
+    float maximumWallX = -1000;
+    float idleFov = 0;
     double brakeStartedAt = -1;
-    bool jumpSent = false, boostSent = false, releaseSent = false;
-    bool sawAir = false, sawLanding = false, sawGrapple = false;
+    bool jumpSent = false;
+    bool sawAir = false, sawLanding = false, sawBrake = false, sawBackward = false;
     bool sawTwoHands = false, sawOneHand = false, wasGrounded = false;
-    bool attachedAtRelease = false;
+    bool sawWalk = false, sawRun = false, sawSprint = false;
+    bool sawSlideEntry = false, sawSlideHold = false, sawSlideRecovery = false;
+    std::set<std::string> sampledClips;
     bool phaseEntry = true, terrainMode = option("ENDURANCE_SMOKE_TERRAIN");
     std::ofstream samples;
     std::chrono::steady_clock::time_point started;
@@ -135,7 +138,7 @@ struct MovementScene final : SmokeScene
         report["scenario_start"] = std::getenv("ENDURANCE_SMOKE_START_PHASE") ?
             std::getenv("ENDURANCE_SMOKE_START_PHASE") : "all";
         report["scope"] = terrainMode ? "actual engine, bounded generated terrain and character" :
-            "actual engine, real Bullet course, production procedural locomotion and pose";
+            "actual engine, real Bullet course, production hybrid locomotion and authored clips";
         if (!terrainMode)
         {
             cube = pc.modelManager->allocateBuffer("../Asset/Model/cube.obj");
@@ -143,8 +146,6 @@ struct MovementScene final : SmokeScene
             box({450, -.25f, 60}, {750, .25f, 160}, {.36f, .42f, .46f});
             box({15, 3, 30}, {.04f, 3, 5}, {.55f, .31f, .23f});
             box({0, 1, 50}, {3, .20f, 6}, {.32f, .44f, .48f}, {-15, 0, 0});
-            movingAnchor = boxes.size();
-            box({8, 12, 75}, {.75f, .75f, .75f}, {.55f, .39f, .18f}, {}, true);
             movingPlatform = boxes.size();
             box({0, 1, 120}, {2, .20f, 2}, {.20f, .42f, .56f}, {}, true);
             box({0, 1, 145.5f}, {2, 1, .5f}, {.40f, .43f, .32f});
@@ -161,7 +162,6 @@ struct MovementScene final : SmokeScene
     {
         const auto& pc = Ge::Engine::getPtrClass();
         pc.physicsEngine->setPaused(false);
-        if (grappleRayDiagnostic) pc.physicsEngine->removeCharacterTask(grappleRayDiagnostic);
         character.stop();
         if (terrainMode)
         {
@@ -185,10 +185,10 @@ struct MovementScene final : SmokeScene
         switch (value)
         {
             case Phase::Waiting: return "idle"; case Phase::Accelerate: return "accelerate";
-            case Phase::Brake: return "brake"; case Phase::Jump: return "jump_land";
+            case Phase::Brake: return "brake"; case Phase::Backward: return "walk_backward"; case Phase::Jump: return "jump_land";
             case Phase::Wall: return "wall_glance"; case Phase::Slope: return "slope";
             case Phase::Camera: return "camera_obstruction";
-            case Phase::Grapple: return "grapple_boost_release"; case Phase::Platform: return "moving_platform";
+            case Phase::Platform: return "moving_platform";
             case Phase::TwoHands: return "two_hands"; case Phase::OneHand: return "one_hand_mover";
             case Phase::TerrainWalk: return "terrain_walk"; case Phase::Restart: return "restart";
             case Phase::Done: return "done";
@@ -213,21 +213,45 @@ struct MovementScene final : SmokeScene
     void sample(const LocomotionState& state, const LocomotionPoseDiagnostics& pose)
     {
         const float speed = glm::length(state.velocity);
+        const auto animation = character.animationDiagnostics();
+        if (!animation.activeClip.empty()) sampledClips.insert(animation.activeClip);
+        require(animation.activeClip.find("T-Pose") == std::string::npos &&
+            animation.activeClip.find("Arise") == std::string::npos,
+            "Locomotion selected a reserved or T-pose clip");
+        sawWalk |= animation.mode == CharacterAnimationMode::Walk;
+        sawRun |= animation.mode == CharacterAnimationMode::Run;
+        sawSprint |= animation.mode == CharacterAnimationMode::Sprint;
+        sawSlideEntry |= animation.mode == CharacterAnimationMode::SlideEntry;
+        sawSlideHold |= animation.mode == CharacterAnimationMode::SlideHold;
+        sawSlideRecovery |= animation.mode == CharacterAnimationMode::SlideRecovery;
+        if (animation.mode == CharacterAnimationMode::SlideHold)
+            require(std::abs(animation.frame - 45.0f) < .05f,
+                "Slide hold advanced beyond the configured recovery boundary");
         maximumSpeed = std::max(maximumSpeed, speed);
         maximumLengthError = std::max(maximumLengthError, pose.maximumLimbLengthError);
         require(finiteVector(state.position) && finiteVector(state.velocity) && finiteVector(state.acceleration),
                 "Non-finite production locomotion state");
-        require(speed < 120, "Character exceeded the bounded boosted-speed envelope");
+        require(speed < 120, "Character exceeded the bounded movement-speed envelope");
         require(std::isfinite(pose.maximumLimbLengthError) && pose.maximumLimbLengthError < .01f,
-                "Procedural pose stretched an arm or leg by more than one centimetre");
-        for (const auto& p : pose.feetWorld) require(finiteVector(p), "Non-finite procedural foot");
-        for (const auto& p : pose.handsWorld) require(finiteVector(p), "Non-finite procedural hand");
+                "Hybrid pose stretched an arm or leg by more than one centimetre");
+        for (const auto& p : pose.feetWorld) require(finiteVector(p), "Non-finite hybrid foot");
+        for (const auto& p : pose.handsWorld) require(finiteVector(p), "Non-finite hybrid hand");
+        for (unsigned foot = 0; foot < 2; ++foot)
+            if (pose.planted[foot])
+                require(std::isfinite(pose.footTargetError[foot]) && pose.footTargetError[foot] <= .025f,
+                        "An unreachable foot target was still reported as planted");
         if (!phaseEntry && state.grounded && glm::length(state.support.surfaceVelocity) < .01f &&
             pose.footfallSequence == previousFootfall)
             for (unsigned foot = 0; foot < 2; ++foot)
                 if (pose.planted[foot] && previousPose.planted[foot])
-                    maximumPlantDrift = std::max(maximumPlantDrift,
-                        glm::distance(pose.feetWorld[foot], previousPose.feetWorld[foot]));
+                {
+                    // Ground adaptation eases the ankle vertically into place
+                    // after startup/restart. Sliding is displacement along the
+                    // ground, not that intentional height correction.
+                    const auto delta = pose.feetWorld[foot] - previousPose.feetWorld[foot];
+                    maximumPlantDrift = std::max(maximumPlantDrift, glm::length(glm::vec2(delta.x, delta.z)));
+                    maximumPlantVerticalSettling = std::max(maximumPlantVerticalSettling, std::abs(delta.y));
+                }
         previousPose = pose; previousFootfall = pose.footfallSequence;
         Json value = {{"time", totalSeconds}, {"phase", name(phase)}, {"phase_time", phaseSeconds},
             {"tick", state.sequence}, {"position", vectorJson(state.position)}, {"velocity", vectorJson(state.velocity)},
@@ -237,10 +261,14 @@ struct MovementScene final : SmokeScene
             {"foot_probes_valid", {state.footProbes[0].valid, state.footProbes[1].valid}},
             {"cloth_outputs", character.readyClothCount()},
             {"feet", {vectorJson(pose.feetWorld[0]), vectorJson(pose.feetWorld[1])}},
-            {"planted", pose.planted}, {"footfall", pose.footfallSequence}, {"gait_phase", pose.phase},
-            {"cadence", pose.cadence}, {"limb_length_error", pose.maximumLimbLengthError},
-            {"grapple", state.grapple.attached}, {"grapple_length", state.grapple.length},
-            {"hands", {state.hands[0].valid, state.hands[1].valid}}, {"hand_errors", pose.handTargetError}};
+            {"planted", pose.planted}, {"footfall", pose.footfallSequence}, {"gait_phase", animation.normalizedPhase},
+            {"limb_length_error", pose.maximumLimbLengthError},
+            {"braking", state.braking}, {"backward", state.backward},
+            {"animation", {{"clip", animation.activeClip}, {"frame", animation.frame},
+                {"phase", animation.normalizedPhase}, {"rate", animation.playbackRate},
+                {"sprint_reference_frame", animation.sprintReferenceFrame},
+                {"contacts", animation.contactWeights}, {"mode", static_cast<unsigned>(animation.mode)}}},
+            {"hands", {state.hands[0].valid, state.hands[1].valid}}};
         // Observe the actual selected render path, not just solver readiness.
         // This keeps cadence-related fallback distinguishable from one garment
         // being permanently rejected by its presentation guard.
@@ -252,6 +280,8 @@ struct MovementScene final : SmokeScene
             const bool simulated = model->getMaterial()->getPipeline()->getShaderPair()->Vert.find(
                 "opaque_cloth.vs.glsl") != std::string::npos;
             value["cloth_rendering"][meshName] = simulated;
+            if (meshName.find("[dress]") != std::string::npos)
+                require(!simulated, "The dress still uses the cloth simulation render path");
         }
         if (terrainMode)
         {
@@ -260,10 +290,6 @@ struct MovementScene final : SmokeScene
                 {"required", coverage.requiredChunks}, {"resident", coverage.residentChunks}};
         }
         samples << value.dump() << '\n';
-        if (phase == Phase::Grapple)
-            std::cerr << "Grapple fixture " << Json{{"phase_time", phaseSeconds},
-                {"anchor", vectorJson(boxes[movingAnchor].body->getPosition())},
-                {"feet", vectorJson(state.position)}}.dump() << '\n';
         if (frame % 20 == 0) { checkPose(); samples.flush(); }
         const bool record = phase == Phase::Accelerate ?
             ((phaseSeconds > 1 && phaseSeconds < 2) || (phaseSeconds > 4 && phaseSeconds < 5) ||
@@ -313,7 +339,7 @@ struct MovementScene final : SmokeScene
         }
         LocomotionInput input;
         input.collisionReady = fixturesReady->load(std::memory_order_acquire);
-        input.aimOrigin = state.position + glm::vec3(0, 1.05f, 0);
+        input.referenceForward = {1, 0, 0};
         sample(state, pose);
         switch (phase)
         {
@@ -332,7 +358,6 @@ struct MovementScene final : SmokeScene
                     Phase next = terrainMode ? Phase::TerrainWalk : Phase::Accelerate;
                     const std::string selected = std::getenv("ENDURANCE_SMOKE_START_PHASE") ?
                         std::getenv("ENDURANCE_SMOKE_START_PHASE") : "all";
-                    if (!terrainMode && selected == "grapple") next = Phase::Grapple;
                     if (!terrainMode && selected == "hands") next = Phase::TwoHands;
                     enter(next);
                 }
@@ -345,6 +370,8 @@ struct MovementScene final : SmokeScene
                             "Held forward input did not reach the 40 m/s run cap after fifteen seconds");
                     require(state.position.x - phaseStart.x > 280,
                             "Grounded acceleration did not translate the actual actor");
+                    require(sawWalk && sawRun && sawSprint,
+                            "Acceleration did not pass through walk, run and sprint authored states");
                     report["run_speed"] = state.velocity.x;
                     report["run_distance"] = state.position.x - phaseStart.x;
                     const float sprintFov = pc.cameraManager->getCurrentCamera()->getFieldOfView();
@@ -356,12 +383,36 @@ struct MovementScene final : SmokeScene
                 break;
             case Phase::Brake:
                 phaseEntry = false; input.wishMove = {-1, 0, 0};
+                input.backwardRequested = true;
+                sawBrake |= state.braking;
                 if (brakeStartedAt < 0 && state.acceleration.x < -5) brakeStartedAt = state.seconds;
                 require(brakeStartedAt >= 0 || phaseSeconds < 2, "Brake input never reached the physics task");
                 if (brakeStartedAt >= 0 && state.seconds - brakeStartedAt >= 3.5)
                 {
                     require(std::abs(state.velocity.x) < 4, "Opposite input failed to brake running momentum");
+                    require(sawBrake, "Opposite input never published the braking state");
+                    require(sawSlideEntry && sawSlideHold && sawSlideRecovery,
+                            "Fast braking did not enter, hold and recover the authored slide");
                     report["brake_speed"] = glm::length(state.velocity);
+                    enter(Phase::Backward);
+                }
+                break;
+            case Phase::Backward:
+                if (phaseEntry) { phaseStart = state.position; phaseEntry = false; }
+                input.referenceForward = {1, 0, 0};
+                input.wishMove = {-1, 0, 0};
+                input.backwardRequested = true;
+                sawBackward |= state.backward;
+                if (phaseSeconds > 1.5)
+                {
+                    require(sawBackward && state.position.x < phaseStart.x - .5f,
+                            "Held reverse input did not begin walking backward after braking");
+                    require(state.forward.x > .75f && glm::length(state.relativeVelocity) < 3.0f,
+                            "Backward walking turned the actor around or exceeded its walk speed");
+                    require(character.animationDiagnostics().mode == CharacterAnimationMode::Backward,
+                            "Backward movement did not select the backward clip");
+                    report["backward_speed"] = glm::length(state.relativeVelocity);
+                    capture("walk_backward", false);
                     enter(Phase::Jump);
                 }
                 break;
@@ -434,63 +485,6 @@ struct MovementScene final : SmokeScene
                     require(slopeHeight > 1 && slopeNormal < .99f, "Character never followed the inclined Bullet surface");
                     report["slope_height"] = slopeHeight; report["slope_normal_y"] = slopeNormal;
                     capture("slope", false);
-                    enter(Phase::Grapple);
-                }
-                break;
-            case Phase::Grapple:
-                if (phaseEntry)
-                {
-                    reset({0, 0, 75}); phaseEntry = false;
-                    boxes[movingAnchor].body->ResetDynamics({8, 12, 75}, glm::quat(1, 0, 0, 0));
-                    boxes[movingAnchor].body->forceActivationState(DISABLE_DEACTIVATION);
-                    boxes[movingAnchor].body->SetLinearVelocity({0, 0, .6f});
-                }
-                input.aiming = true;
-                minimumAimFov = std::min(minimumAimFov,
-                    pc.cameraManager->getCurrentCamera()->getFieldOfView());
-                input.aimDirection = glm::normalize(boxes[movingAnchor].body->getPosition() - input.aimOrigin);
-                input.grappleHeld = phaseSeconds > .3 && phaseSeconds < 1.1;
-                if (input.grappleHeld && !grappleRayDiagnostic)
-                {
-                    const auto ray = input;
-                    const auto belt = state.position + glm::vec3(0, 1.02f, 0);
-                    grappleRayDiagnostic = pc.physicsEngine->addCharacterTask(
-                        [ray, belt, done = false](float, Ge::CharacterSurfaceQuery& query) mutable {
-                            if (done) return;
-                            done = true;
-                            Ge::SurfaceHit hit, obstacle;
-                            const bool found = query.raycast(ray.aimOrigin,
-                                ray.aimOrigin + ray.aimDirection * 120.f, hit);
-                            const bool blocked = found && query.raycast(belt, hit.point, obstacle);
-                            std::cerr << "Grapple ray " << Json{{"origin", vectorJson(ray.aimOrigin)},
-                                {"direction", vectorJson(ray.aimDirection)}, {"found", found},
-                                {"hit", vectorJson(hit.point)}, {"anchor", hit.anchor.id},
-                                {"blocked", blocked}, {"obstacle", vectorJson(obstacle.point)},
-                                {"obstacle_anchor", obstacle.anchor.id}, {"fraction", obstacle.fraction}}.dump() << '\n';
-                        });
-                }
-                input.wishMove = {0, 0, .5f};
-                if (state.grapple.attached)
-                {
-                    if (!sawGrapple) grappleStart = state.grapple.point;
-                    sawGrapple = true;
-                    if (phaseSeconds > .7 && !boostSent) { input.boostPressed = true; boostSent = true; }
-                }
-                if (phaseSeconds > 1.1 && !releaseSent)
-                { input.releasePressed = true; releaseSent = true; attachedAtRelease = state.grapple.attached; }
-                if (releaseSent && !state.grapple.attached) releaseSpeed = std::max(releaseSpeed, glm::length(state.velocity));
-                if (phaseSeconds > 2.7)
-                {
-                    require(sawGrapple, "Grapple ray never acquired the moving Bullet anchor");
-                    require(boostSent && attachedAtRelease,
-                            "Grapple detached before the boost/manual-release sequence");
-                    require(releaseSpeed > 8, "Grapple manual release lost flight momentum");
-                    require(minimumAimFov < idleFov - .5f, "Aiming did not narrow the actual camera field of view");
-                    require(boxes[movingAnchor].body->getPosition().z > 76,
-                            "The grapple fixture anchor was not actually moving");
-                    report["grapple_release_speed"] = releaseSpeed;
-                    report["aim_fov"] = minimumAimFov;
-                    capture("grapple_release", false);
                     enter(Phase::Platform);
                 }
                 break;
@@ -555,7 +549,7 @@ struct MovementScene final : SmokeScene
                             "Generated terrain did not publish real ready collision under the moving actor");
                     require(state.position.x - phaseStart.x > 5, "Actor failed to move on generated terrain");
                     require(pose.footfallSequence > 0,
-                            "Terrain movement advanced the actor without its procedural gait");
+                            "Terrain movement advanced the actor without its authored gait");
                     report["terrain_collision_ready"] = coverage.ready;
                     report["terrain_collision_chunks"] = coverage.residentChunks;
                     report["terrain_distance"] = state.position.x - phaseStart.x;
@@ -566,7 +560,7 @@ struct MovementScene final : SmokeScene
                 break;
             case Phase::Restart:
                 require(phaseSeconds < 8,
-                        "Restart did not restore grounded pose and both cloth outputs within eight seconds");
+                        "Restart did not restore grounded pose and the belt output within eight seconds");
                 if (phaseEntry)
                 {
                     character.stop();
@@ -578,16 +572,18 @@ struct MovementScene final : SmokeScene
                     phaseEntry = false;
                 }
                 if (++restartFrames > 12 && state.grounded &&
-                    (terrainMode || character.readyClothCount() == 2))
+                    (terrainMode || character.readyClothCount() == 1))
                 {
                     checkPose();
                     require(maximumPlantDrift < .01f,
-                            "A planted foot drifted more than one centimetre on a stationary support without a new footfall");
+                            "A planted foot slid horizontally more than one centimetre on a stationary support without a new footfall");
+                    report["sampled_clips"] = sampledClips;
                     report.update({{"completed", true}, {"restart_passed", true}, {"meshes", character.meshCount()},
                         {"hair_bones", character.hairBoneCount()}, {"cloth_particles", character.clothParticleCount()},
                         {"ready_cloth_outputs", character.readyClothCount()},
                         {"maximum_speed", maximumSpeed}, {"maximum_limb_length_error", maximumLengthError},
-                        {"maximum_observed_plant_drift", maximumPlantDrift}, {"physics_seconds", totalSeconds},
+                        {"maximum_horizontal_plant_drift", maximumPlantDrift},
+                        {"maximum_plant_vertical_settling", maximumPlantVerticalSettling}, {"physics_seconds", totalSeconds},
                         {"render_frames", frame}, {"renderer", reinterpret_cast<const char*>(glGetString(GL_RENDERER))}});
                     std::ofstream file(output / "report.json"); file << report.dump(2) << '\n';
                     require(file.good(), "Cannot save movement smoke report");

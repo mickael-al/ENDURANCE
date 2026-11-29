@@ -98,6 +98,26 @@ int main()
     require(sixty.pose()[5][3].x > base[5][3].x + 0.2f, "wind bends hair in wind direction");
     require(sixty.maxLengthError() < 1e-5f, "bone length constraints preserved");
 
+    // Equivalent relative wind and authored motion must produce the same hair
+    // pose whether standing still or moving/turning rapidly far from origin.
+    EnduranceCharacter::Pose stationary, carried;
+    require(stationary.bind(rig) && carried.bind(rig), "local-frame fixtures bind");
+    const glm::vec3 localWind(6, 1, -8);
+    require(stationary.update(base, actor(rig), localWind, 0), "stationary local initialize");
+    require(carried.update(base, actor(rig), localWind, 0), "carried local initialize");
+    for (int frame = 1; frame <= 180; ++frame)
+    {
+        const glm::mat4 rotation = glm::rotate(glm::mat4(1), float(frame) * .045f, glm::vec3(0, 1, 0));
+        const glm::mat4 moving = glm::translate(glm::mat4(1), glm::vec3(12000 + frame * 2, 0, -8000)) *
+            rotation * actor(rig);
+        require(stationary.update(base, actor(rig), localWind, 1.f / 60), "stationary local step");
+        require(carried.update(base, moving, glm::mat3(rotation) * localWind, 1.f / 60), "carried local step");
+        for (std::size_t bone = 0; bone < base.size(); ++bone)
+            require(near(stationary.pose()[bone], carried.pose()[bone], .002f),
+                "rigid travel/rotation altered relative hair dynamics");
+        require(carried.lastSubsteps() == 2, "actor-local travel silently reset the hair solver");
+    }
+
     require(pose.update(base, actor(rig), {5, 0, 0}, 0), "initial frame");
     for (int frame = 1; frame <= 240; ++frame)
     {

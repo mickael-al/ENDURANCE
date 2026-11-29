@@ -19,7 +19,6 @@
 #include "Materials.hpp"
 #include "GraphiquePipeline.hpp"
 #include "ThreadPool.hpp"
-#include "ImguiBlock.hpp"
 #include "Debug.hpp"
 #include <algorithm>
 #include <chrono>
@@ -36,10 +35,12 @@
 #include <glm/gtx/quaternion.hpp>
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
-    movementEnabled, maximumRunSpeed, accelerationSeconds, speedFovIncrease, cameraImpactStrength,
+    movementEnabled, maximumRunSpeed, accelerationSeconds, speedFovIncrease, cameraOrbitResponse, facingResponse,
+    sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
+    sprintContactMultiplier, sprintContactStartSpeed, measuredSprintContacts,
     useEnvironmentWind, modelFile, height, spawnPosition, cameraDistance, cameraYaw,
     cameraPitch, cameraTargetHeight, cameraFov, wind, windStrength, waistHeight,
-    dressReleaseDistance, dressParticles, beltParticles);
+    beltParticles);
 
 namespace
 {
@@ -98,8 +99,7 @@ std::vector<ClothCapsule> bodyCapsules(const Skeleton& skeleton,
         result.push_back(c);
     };
     add("J_Bip_C_Hips", "J_Bip_C_UpperChest", .105f);
-    // The skirt collides with the trouser envelope, not the bare thighs. These
-    // radii fit the authored pants while leaving the pinned waist untouched.
+    // The loose belt ends collide with the trouser envelope.
     add("J_Bip_L_UpperLeg", "J_Bip_R_UpperLeg", .135f);
     for (const char* side : {"L", "R"})
     {
@@ -115,12 +115,6 @@ std::vector<ClothCapsule> bodyCapsules(const Skeleton& skeleton,
 
 struct EnduranceCharacterComponent::Impl
 {
-    struct MovementHud final : Ge::ImguiBlock
-    {
-        std::function<void()> draw;
-        void init(GraphicsDataMisc*) override {}
-        void render(GraphicsDataMisc*) override { if (draw) draw(); }
-    };
     struct ClothPart
     {
         std::size_t shape = 0, particles = 0;
@@ -146,7 +140,10 @@ struct EnduranceCharacterComponent::Impl
         EnduranceCharacter::LocomotionSettings settings;
         glm::vec3 resetPosition{0.0f}, cameraOffset{0.0f, 0.0f, 3.0f};
         glm::quat cameraRotation{1.0f, 0.0f, 0.0f, 0.0f}, checkedCameraRotation{1.0f, 0.0f, 0.0f, 0.0f};
+        glm::quat previousCameraRotation{1.0f, 0.0f, 0.0f, 0.0f};
+        glm::vec3 previousCameraOrigin{0.0f};
         float cameraHeight = 1.05f, cameraClearance = 3.0f, stepSeconds = 1.0f / 60.0f;
+        float checkedCameraHeight = 1.05f, previousCameraHeight = 1.05f;
         float coverageSeconds = 0.0f;
         bool terrainGate = false;
         bool cameraChecked = false;
@@ -159,8 +156,8 @@ struct EnduranceCharacterComponent::Impl
     Ge::SkinnedTransform* skeleton = nullptr;
     std::unique_ptr<Ge::Empty> root, visual, pivot;
     std::shared_ptr<Motion> motion;
-    std::unique_ptr<MovementHud> hud;
     Ge::CharacterTaskToken motionTask;
+    EnduranceCharacter::CharacterAnimation animation;
     EnduranceCharacter::LocomotionPose locomotionPose;
     EnduranceCharacter::LocomotionState displayedMotion;
     EnduranceCharacter::LocomotionInput overrideInput;
@@ -170,7 +167,8 @@ struct EnduranceCharacterComponent::Impl
     bool wasSpawnPending = true;
     double poseSeconds = -1.0;
     glm::vec3 poseProbeReferencePosition{0.0f};
-    float displayedCameraDistance = 3.0f, displayedFov = 55.0f, contactPulse = 0.0f;
+    float displayedCameraDistance = 3.0f, displayedFov = 55.0f;
+    float displayedCameraYaw = 180.0f, displayedCameraPitch = -8.0f;
     float visualYaw = 0.0f;
     Ge::Camera* camera = nullptr;
     std::vector<Ge::Model*> models;
@@ -185,6 +183,7 @@ struct EnduranceCharacterComponent::Impl
     HairResult lastHair;
     std::vector<std::size_t> hairIndices;
     std::vector<glm::mat4> basePose;
+    bool hasBasePoseOverride = false;
     std::vector<ClothPart> clothes;
     EnduranceCharacter::Normalization normalization;
     EnduranceCharacter::AttachmentLayout attachments;
@@ -252,7 +251,6 @@ void EnduranceCharacterComponent::start()
         if (!m->normalization.valid) { fail(m->normalization.error); return; }
         AttachmentSettings maskSettings;
         maskSettings.waistHeightMetres = waistHeight;
-        maskSettings.dressFreeBelowWaist = safe(dressReleaseDistance, .20f, .04f, .5f) / height;
         m->attachments = attachmentLayout(meshViews, m->normalization, maskSettings);
 
         m->root = std::make_unique<Ge::Empty>();
@@ -269,10 +267,25 @@ void EnduranceCharacterComponent::start()
         m->skeleton->setLocalRotation(normalized.rotation);
         m->skeleton->setLocalScale(normalized.scale);
         m->hair = std::make_shared<EnduranceCharacter::Pose>();
-        if (!m->hair->bind(m->buffer->getSkeleton())) { fail("Cannot initialize the character's procedural pose."); return; }
+        if (!m->hair->bind(m->buffer->getSkeleton())) { fail("Cannot initialize the character's hair skeleton."); return; }
         m->basePose = m->hair->relaxedPose();
+        if (!m->buffer->loadAnimation(path.c_str()) ||
+            !m->animation.bind(m->buffer->getSkeleton(), m->buffer->getAnimations()))
+        { fail("Character FBX has no usable authored animation clips."); return; }
+        for (const auto& warning : m->animation.warnings())
+        {
+            m->warning += warning + "\n";
+            Ge::Debug::Warn("ENDURANCE animation: %s", warning.c_str());
+        }
+        for (const auto& clip : m->animation.missingClips())
+            m->warning += "Missing animation: " + clip + "\n";
+        LocomotionState idle;
+        idle.grounded = true; idle.waitingForCollision = idle.spawnPending = false;
+        idle.mode = LocomotionMode::Grounded;
+        m->animation.update(idle, 0.0f, true);
+        if (!m->animation.pose().empty()) m->basePose = m->animation.pose();
         if (!m->locomotionPose.bind(m->buffer->getSkeleton()))
-        { fail("Cannot initialize procedural locomotion IK."); return; }
+        { fail("Cannot initialize additive foot IK."); return; }
         m->hairBones = m->hair->simulatedBoneCount();
         m->head = boneIndex(m->buffer->getSkeleton(), "J_Bip_C_Head");
         for (std::size_t i = 0; i < m->buffer->getSkeleton().bones.size(); ++i)
@@ -340,9 +353,11 @@ void EnduranceCharacterComponent::start()
         for (std::size_t i = 0; i < shapes.size(); ++i)
         {
             const Part part = m->parts[i];
-            if (part != Part::Dress && part != Part::Belt) continue;
+            // The dress follows its authored skinning. Only the belt ends
+            // allocate a cloth solver; its waist remains pinned to the bones.
+            if (part != Part::Belt) continue;
             ClothBuildSettings build;
-            build.maxParticles = std::clamp(part == Part::Dress ? dressParticles : beltParticles, 64u, 2400u);
+            build.maxParticles = std::clamp(beltParticles, 64u, 2400u);
             const auto pins = attachmentMask(part, shapes[i]->getVertices(), m->normalization.meshToCharacter, m->attachments);
             auto mesh = Ge::SkinnedClothMesh::build(m->buffer, pins, build, {i});
             if (!mesh) { fail("Cannot build cloth attachments for " + metadata[i].meshName); return; }
@@ -350,15 +365,14 @@ void EnduranceCharacterComponent::start()
             c.shape = i; c.part = part; c.particles = mesh->topology()->particleCount();
             c.simulation = std::make_unique<Ge::SkinnedCloth>();
             ClothSettings settings;
-            settings.density = part == Part::Dress ? .22f : .65f;
-            // Retain the layered silhouette while allowing the hem to respond
-            // to wind; the general cape default collapses this fitted dress.
-            settings.bendCompliance = part == Part::Dress ? .00002f : .0005f;
+            settings.density = .65f;
+            settings.bendCompliance = .0005f;
             settings.collisionThickness = .008f / (std::max)(normalized.scale.x, .0001f);
             // Solver speed, like thickness, is in topology units before scale.
             settings.maxSpeed = 1000.0f / (std::max)(normalized.scale.x, .0001f);
-            settings.selfCollision = part == Part::Dress;
+            settings.selfCollision = false;
             if (!c.simulation->bind(mesh, m->skeleton, settings)) { fail("Cannot bind character cloth."); return; }
+            c.simulation->setActorLocalSimulation(true);
             c.simulation->setAutomaticTeleportReset(false);
             if (!c.simulation->startAsync(m->workers.get())) { fail("Cannot schedule character cloth on CPU workers."); return; }
             m->clothes.push_back(std::move(c));
@@ -376,6 +390,8 @@ void EnduranceCharacterComponent::start()
         m->camera->setFirstShadowCascadeDistance(16.0f);
         m->displayedCameraDistance = cameraDistance;
         m->displayedFov = cameraFov;
+        m->displayedCameraYaw = cameraYaw;
+        m->displayedCameraPitch = cameraPitch;
         if (m->pc->physicsEngine)
         {
             m->motion = std::make_shared<Impl::Motion>();
@@ -397,10 +413,11 @@ void EnduranceCharacterComponent::start()
                     LocomotionInput input;
                     LocomotionSettings settings;
                     glm::vec3 cameraOffset, resetPosition;
-                    glm::quat cameraRotation;
+                    glm::vec3 previousCameraOrigin;
+                    glm::quat cameraRotation, previousCameraRotation;
                     float cameraHeight;
                     std::uint64_t resetRevision;
-                    bool enabled, reset, findGround;
+                    bool enabled, reset, findGround, cameraChecked;
                     {
                         std::lock_guard<std::mutex> guard(motion->mutex);
                         input = motion->input;
@@ -409,7 +426,7 @@ void EnduranceCharacterComponent::start()
                             input.collisionReady &= motion->coverageSeconds >= dt;
                             motion->coverageSeconds = (std::max)(0.0f, motion->coverageSeconds - dt);
                         }
-                        motion->input.jumpPressed = motion->input.boostPressed = motion->input.releasePressed = false;
+                        motion->input.jumpPressed = motion->input.releasePressed = false;
                         settings = motion->settings;
                         enabled = motion->enabled; reset = motion->reset;
                         resetPosition = motion->resetPosition; findGround = motion->findGround;
@@ -417,11 +434,16 @@ void EnduranceCharacterComponent::start()
                         motion->reset = false;
                         cameraOffset = motion->cameraOffset; cameraHeight = motion->cameraHeight;
                         cameraRotation = motion->cameraRotation;
+                        previousCameraRotation = motion->checkedCameraRotation;
+                        previousCameraOrigin = motion->previousCameraOrigin;
+                        cameraChecked = motion->cameraChecked;
                     }
                     motion->controller.settings = settings;
+                    const bool wasSpawnPending = motion->controller.state().spawnPending;
                     if (reset) motion->controller.reset(resetPosition, glm::vec3(0.0f), findGround);
                     if (enabled) motion->controller.step(dt, input, query);
                     const auto state = motion->controller.state();
+                    const bool relocated = reset || (wasSpawnPending && !state.spawnPending);
                     float clearance = glm::length(cameraOffset);
                     const glm::vec3 origin = state.position + glm::vec3(0.0f, cameraHeight, 0.0f);
                     Ge::SurfaceHit obstruction;
@@ -429,13 +451,49 @@ void EnduranceCharacterComponent::start()
                     if (enabled && query.sweepCapsule(origin + sphereFeet, origin + cameraOffset + sphereFeet,
                         .14f, .28f, obstruction))
                         clearance = (std::max)(.12f, clearance * obstruction.fraction - .04f);
+                    if (enabled && cameraChecked && !relocated)
+                    {
+                        // Cover the whole swept camera arm, including shorter
+                        // radii used while zooming back out. Inflated radial
+                        // samples enclose every intermediate orbit, not just
+                        // the outer arc where an inner pillar could be missed.
+                        const float angle = 2.0f * std::acos(std::clamp(
+                            std::abs(glm::dot(previousCameraRotation, cameraRotation)), 0.0f, 1.0f));
+                        for (unsigned attempt = 0; attempt < 6; ++attempt)
+                        {
+                            // Refine fast travel/turns before inflating probes:
+                            // an oversized pivot sphere would falsely retract
+                            // the camera while the capsule slides beside a wall.
+                            const unsigned intervals = std::clamp(static_cast<unsigned>(std::ceil(
+                                (glm::length(origin - previousCameraOrigin) + clearance * angle) / .07f)), 4u, 24u);
+                            const float radius = .14f + 2.0f * clearance * std::sin(angle / (4.0f * intervals)) +
+                                glm::length(origin - previousCameraOrigin) / (2.0f * intervals);
+                            const glm::vec3 feet(0, -radius, 0);
+                            bool blocked = false;
+                            for (unsigned sample = 0; sample <= intervals; ++sample)
+                            {
+                                const float t = float(sample) / intervals;
+                                const glm::vec3 from = glm::mix(previousCameraOrigin, origin, t);
+                                const glm::quat rotation = glm::normalize(glm::slerp(previousCameraRotation, cameraRotation, t));
+                                const glm::vec3 to = from + rotation * glm::vec3(0, 0, clearance);
+                                if (query.sweepCapsule(from + feet, to + feet, radius, 2 * radius, obstruction))
+                                { blocked = true; break; }
+                            }
+                            if (!blocked) break;
+                            clearance = attempt == 5 ? .12f : (std::max)(.12f, clearance * .60f);
+                        }
+                    }
                     {
                         std::lock_guard<std::mutex> guard(motion->mutex);
                         if (resetRevision != motion->resetRevision) return;
-                        motion->previous = reset ? state : motion->published;
+                        motion->previous = relocated ? state : motion->published;
                         motion->published = state;
                         motion->cameraClearance = clearance;
+                        motion->previousCameraRotation = relocated || !cameraChecked ? cameraRotation : previousCameraRotation;
+                        motion->previousCameraHeight = relocated || !cameraChecked ? cameraHeight : motion->checkedCameraHeight;
                         motion->checkedCameraRotation = cameraRotation;
+                        motion->checkedCameraHeight = cameraHeight;
+                        motion->previousCameraOrigin = origin;
                         motion->cameraChecked = enabled;
                         motion->stepSeconds = dt;
                         motion->publishedAt = std::chrono::steady_clock::now();
@@ -445,34 +503,6 @@ void EnduranceCharacterComponent::start()
         if (!m->pc->skinnedTransformManager->registerPostPoseCallback(m->skeleton, this,
             [this](float dt) { afterPose(dt); })) { fail("Cannot register character pose composition."); return; }
         m->registered = true;
-        if (m->pc->hud)
-        {
-            m->hud = std::make_unique<Impl::MovementHud>();
-            m->hud->draw = [this]()
-            {
-                if (!movementEnabled || !m->registered) return;
-                const auto& state = m->displayedMotion;
-                if (!state.aiming && !state.grapple.attached) return;
-                const ImVec2 size = ImGui::GetIO().DisplaySize;
-                const ImVec2 center(size.x * .5f, size.y * .5f);
-                auto* draw = ImGui::GetForegroundDrawList();
-                const ImU32 color = state.grapple.attached ? IM_COL32(195, 230, 180, 230) : IM_COL32(245, 240, 220, 210);
-                draw->AddCircle(center, 4.0f, color, 16, 1.2f);
-                draw->AddLine(ImVec2(center.x - 10, center.y), ImVec2(center.x - 7, center.y), color);
-                draw->AddLine(ImVec2(center.x + 7, center.y), ImVec2(center.x + 10, center.y), color);
-                if (state.grapple.attached)
-                {
-                    const glm::vec4 clip = m->camera->getProjectionMatrix() * m->camera->getViewMatrix() * glm::vec4(state.grapple.point, 1);
-                    if (clip.w > .01f)
-                    {
-                        const glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
-                        if (std::abs(ndc.x) < 1 && std::abs(ndc.y) < 1)
-                            draw->AddCircle(ImVec2((ndc.x * .5f + .5f) * size.x, (.5f - ndc.y * .5f) * size.y), 7.0f, color, 20, 1.5f);
-                    }
-                }
-            };
-            m->pc->hud->addImgui(m->hud.get());
-        }
         activeCharacter = this;
         scrollDelta = 0.0;
         previousScroll = glfwSetScrollCallback(m->pc->gdm->str_window, characterScroll);
@@ -487,8 +517,6 @@ void EnduranceCharacterComponent::start()
 void EnduranceCharacterComponent::stop()
 {
     if (!m) return;
-    if (m->hud && m->pc && m->pc->hud) m->pc->hud->removeImgui(m->hud.get());
-    m->hud.reset();
     if (m->motionTask && m->pc && m->pc->physicsEngine)
         m->pc->physicsEngine->removeCharacterTask(m->motionTask);
     m->motionTask.reset();
@@ -540,7 +568,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
         m->motion->terrainGate = terrain;
         m->motion->coverageSeconds = 0.0f;
         m->motion->input.collisionReady = !terrain;
-        m->motion->input.jumpPressed = m->motion->input.boostPressed = m->motion->input.releasePressed = false;
+        m->motion->input.jumpPressed = m->motion->input.releasePressed = false;
         m->motion->input.usePoseFootProbes = false;
         m->motion->published = {};
         m->motion->published.position = position;
@@ -551,6 +579,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
     }
     if (teleport)
     {
+        m->animation.reset();
         m->locomotionPose.reset();
         m->hasPoseProbes = false;
         m->poseSeconds = -1.0;
@@ -576,6 +605,9 @@ LocomotionState EnduranceCharacterComponent::locomotionState() const
 LocomotionPoseDiagnostics EnduranceCharacterComponent::locomotionPoseDiagnostics() const
 { return m->locomotionPose.diagnostics(); }
 
+CharacterAnimationDiagnostics EnduranceCharacterComponent::animationDiagnostics() const
+{ return m->animation.diagnostics(); }
+
 bool EnduranceCharacterComponent::setBasePose(const std::vector<glm::mat4>& pose)
 {
     if (!m->skeleton || pose.size() != m->basePose.size()) return false;
@@ -587,7 +619,13 @@ bool EnduranceCharacterComponent::setBasePose(const std::vector<glm::mat4>& pose
         if (!finite(determinant) || std::abs(determinant) < 1.0e-10f) return false;
     }
     m->basePose = pose;
+    m->hasBasePoseOverride = true;
     return true;
+}
+
+void EnduranceCharacterComponent::clearBasePoseOverride()
+{
+    m->hasBasePoseOverride = false;
 }
 
 void EnduranceCharacterComponent::resetSecondaryMotion()
@@ -619,10 +657,15 @@ void EnduranceCharacterComponent::update()
     cameraDistance = safe(cameraDistance, 3.0f, .55f, 8.0f);
     cameraPitch = safe(cameraPitch, -8.0f, -75.0f, 65.0f);
     cameraYaw = finite(cameraYaw) ? std::remainder(cameraYaw, 360.0f) : 180.0f;
+    const float orbitAlpha = 1.0f - std::exp(-safe(cameraOrbitResponse, 10.0f, 1.0f, 40.0f) * dt);
+    m->displayedCameraYaw = std::remainder(m->displayedCameraYaw +
+        std::remainder(cameraYaw - m->displayedCameraYaw, 360.0f) * orbitAlpha, 360.0f);
+    m->displayedCameraPitch = glm::mix(m->displayedCameraPitch, cameraPitch, orbitAlpha);
     LocomotionInput input;
     const auto* controls = m->pc->inputManager;
-    const glm::quat orbit(glm::radians(glm::vec3(cameraPitch, cameraYaw, 0.0f)));
-    const glm::quat flatOrbit(glm::radians(glm::vec3(0.0f, cameraYaw, 0.0f)));
+    const glm::quat orbit(glm::radians(glm::vec3(m->displayedCameraPitch, m->displayedCameraYaw, 0.0f)));
+    const glm::quat flatOrbit(glm::radians(glm::vec3(0.0f, m->displayedCameraYaw, 0.0f)));
+    input.referenceForward = flatOrbit * glm::vec3(0.0f, 0.0f, -1.0f);
     if (!keyboardCapture)
     {
         const float forward = (controls->getKey(GLFW_KEY_W) || controls->getKey(GLFW_KEY_Z) ? 1.0f : 0.0f)
@@ -630,21 +673,21 @@ void EnduranceCharacterComponent::update()
         const float right = (controls->getKey(GLFW_KEY_D) ? 1.0f : 0.0f)
             - (controls->getKey(GLFW_KEY_A) || controls->getKey(GLFW_KEY_Q) ? 1.0f : 0.0f);
         input.wishMove = flatOrbit * glm::vec3(right, 0.0f, -forward);
+        input.backwardRequested = forward < 0.0f;
         if (glm::length(input.wishMove) > 1.0f) input.wishMove = glm::normalize(input.wishMove);
         input.jumpPressed = m->pc->inputManager->getKeyDown(GLFW_KEY_SPACE);
-        input.boostPressed = m->pc->inputManager->getKeyDown(GLFW_KEY_LEFT_SHIFT);
         input.grabHeld = controls->getKey(GLFW_KEY_E);
         input.releasePressed = m->pc->inputManager->getKeyDown(GLFW_KEY_LEFT_CONTROL);
     }
     input.aiming = !capture && controls->getMouse(GLFW_MOUSE_BUTTON_RIGHT);
-    input.grappleHeld = !capture && controls->getMouse(GLFW_MOUSE_BUTTON_LEFT);
     input.aimDirection = orbit * glm::vec3(0.0f, 0.0f, -1.0f);
     if (m->hasInputOverride)
     {
         input = m->overrideInput;
-        m->overrideInput.jumpPressed = m->overrideInput.boostPressed = m->overrideInput.releasePressed = false;
+        m->overrideInput.jumpPressed = m->overrideInput.releasePressed = false;
     }
     float clearance = cameraDistance;
+    float checkedCameraHeight = safe(cameraTargetHeight, 1.05f, .2f, 3.0f);
     glm::quat checkedCameraRotation = orbit;
     bool cameraChecked = false;
     LocomotionState state;
@@ -656,10 +699,16 @@ void EnduranceCharacterComponent::update()
         const float age = std::chrono::duration<float>(std::chrono::steady_clock::now() - m->motion->publishedAt).count();
         const float alpha = std::clamp(age / (std::max)(m->motion->stepSeconds, .001f), 0.0f, 1.0f);
         m->displayedMotion.position = glm::mix(m->motion->previous.position, state.position, alpha);
+        m->displayedMotion.velocity = glm::mix(m->motion->previous.velocity, state.velocity, alpha);
+        m->displayedMotion.relativeVelocity = glm::mix(m->motion->previous.relativeVelocity, state.relativeVelocity, alpha);
+        const glm::vec3 facing = glm::mix(m->motion->previous.forward, state.forward, alpha);
+        if (glm::dot(facing, facing) > 1e-6f) m->displayedMotion.forward = glm::normalize(facing);
         m->displayedMotion.seconds = m->motion->previous.seconds +
             (state.seconds - m->motion->previous.seconds) * alpha;
         clearance = m->motion->cameraClearance;
-        checkedCameraRotation = m->motion->checkedCameraRotation;
+        checkedCameraRotation = glm::normalize(glm::slerp(m->motion->previousCameraRotation,
+            m->motion->checkedCameraRotation, alpha));
+        checkedCameraHeight = glm::mix(m->motion->previousCameraHeight, m->motion->checkedCameraHeight, alpha);
         cameraChecked = m->motion->cameraChecked;
     }
     bool terrainGate = false;
@@ -676,6 +725,7 @@ void EnduranceCharacterComponent::update()
             // placement, not a high-speed move through the intervening space.
             m->displayedMotion.position = state.position;
             m->displayedMotion.seconds = state.seconds;
+            m->animation.reset();
             m->locomotionPose.reset();
             m->poseSeconds = -1.0;
             m->hasPoseProbes = false;
@@ -685,9 +735,9 @@ void EnduranceCharacterComponent::update()
         }
         m->wasSpawnPending = state.spawnPending;
         m->root->setPosition(m->displayedMotion.position);
-        const float targetYaw = std::atan2(state.forward.x, state.forward.z);
+        const float targetYaw = std::atan2(m->displayedMotion.forward.x, m->displayedMotion.forward.z);
         const float turn = std::remainder(targetYaw - m->visualYaw, glm::two_pi<float>());
-        m->visualYaw += turn * (1.0f - std::exp(-12.0f * dt));
+        m->visualYaw += turn * (1.0f - std::exp(-safe(facingResponse, 12.0f, 1.0f, 40.0f) * dt));
         m->visual->setLocalRotation(glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0)));
         input.poseFootProbePositions = m->locomotionPose.footProbePositions();
         input.poseFootProbeLocked = m->locomotionPose.diagnostics().planted;
@@ -697,9 +747,9 @@ void EnduranceCharacterComponent::update()
     }
     const float speed = movementEnabled ? glm::length(state.velocity) : 0.0f;
     const float speedBlend = glm::smoothstep(2.0f, 40.0f, speed);
-    const float impact = movementEnabled ? m->contactPulse * safe(cameraImpactStrength, 1.0f, 0.0f, 2.0f) : 0.0f;
-    const glm::vec3 pivotPosition(0.0f, safe(cameraTargetHeight, 1.05f, .2f, 3.0f) - .018f * impact, 0.0f);
-    const glm::quat requestedRotation(glm::radians(glm::vec3(cameraPitch + .6f * impact, cameraYaw, 0.0f)));
+    const float targetHeight = safe(cameraTargetHeight, 1.05f, .2f, 3.0f);
+    const glm::vec3 pivotPosition(0.0f, movementEnabled && cameraChecked ? checkedCameraHeight : targetHeight, 0.0f);
+    const glm::quat requestedRotation = orbit;
     // A clearance belongs to its tested orbit. Display that orbit until the
     // next asynchronous query arrives, rather than using its distance on an
     // untested direction during a fast camera turn.
@@ -714,7 +764,6 @@ void EnduranceCharacterComponent::update()
     if (m->camera->getLocalPosition() != cameraPosition) m->camera->setLocalPosition(cameraPosition);
     if (!m->hasInputOverride)
     {
-        input.aimOrigin = m->camera->getPosition();
         input.aimDirection = pivotRotation * glm::vec3(0.0f, 0.0f, -1.0f);
     }
     if (movementEnabled && m->motion)
@@ -726,15 +775,10 @@ void EnduranceCharacterComponent::update()
             interest.capsuleRadius = .22f * height / 1.70f; interest.capsuleHeight = height;
             interest.lookaheadSeconds = 1.2f; interest.maxLookaheadDistance = 144.0f;
             interest.findGround = state.spawnPending;
-            interest.hasAnchor = state.grapple.attached;
-            interest.anchor = state.grapple.point;
-            interest.hasAim = input.aiming || input.grappleHeld;
-            interest.aimOrigin = input.aimOrigin;
-            interest.aimEnd = input.aimOrigin + input.aimDirection * LocomotionSettings{}.grappleRange;
             terrain->setCollisionInterest(interest);
             m->hasTerrainInterest = true;
             // Cover at least the next four fixed steps, including a possible
-            // drive/boost change before the next render-thread publication.
+            // steering/braking change before the next render publication.
             const glm::vec3 future = state.position + state.velocity * .075f + input.wishMove * .12f;
             const auto coverage = terrain->queryCollisionCoverage(state.position, future,
                 interest.capsuleRadius + 2.5f, interest.capsuleHeight);
@@ -744,7 +788,6 @@ void EnduranceCharacterComponent::update()
     {
         std::lock_guard<std::mutex> guard(m->motion->mutex);
         input.jumpPressed |= m->motion->input.jumpPressed;
-        input.boostPressed |= m->motion->input.boostPressed;
         input.releasePressed |= m->motion->input.releasePressed;
         m->motion->input = input;
         m->motion->terrainGate = terrainGate;
@@ -754,10 +797,10 @@ void EnduranceCharacterComponent::update()
         m->motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
         m->motion->cameraOffset = requestedRotation * glm::vec3(0.0f, 0.0f, cameraDistance);
         m->motion->cameraRotation = requestedRotation;
-        m->motion->cameraHeight = pivotPosition.y;
+        m->motion->cameraHeight = targetHeight;
     }
     const float desiredFov = safe(cameraFov, 55.0f, 25.0f, 90.0f)
-        + safe(speedFovIncrease, 15.0f, 0.0f, 30.0f) * speedBlend - (movementEnabled && input.aiming ? 7.0f : 0.0f);
+        + safe(speedFovIncrease, 8.0f, 0.0f, 30.0f) * speedBlend;
     m->displayedFov = glm::mix(m->displayedFov, desiredFov, 1.0f - std::exp(-5.0f * dt));
     const float fov = std::clamp(m->displayedFov, 25.0f, 105.0f);
     if (m->camera->getFieldOfView() != fov) m->camera->setFieldOfView(fov);
@@ -785,29 +828,53 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     }
     if (!finite(air)) air = glm::vec3(0.0f);
     air *= safe(windStrength, 1.0f, 0.0f, 4.0f);
-    auto base = m->skeleton->isAnimationPlaying() ? m->skeleton->getGlobalPose() : m->basePose;
+    // Secondary solvers follow the actor's reference frame. Travel generates
+    // relative wind instead of translating world-space particles every frame.
+    if (movementEnabled) air -= m->displayedMotion.velocity;
+    air /= std::sqrt(1.0f + glm::dot(air, air) / (45.0f * 45.0f));
+    auto base = m->basePose;
     auto poseState = m->displayedMotion;
+    poseState.forward = glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0)) * glm::vec3(0, 0, 1);
     // A streaming lease may expire after useful physics steps but before a
     // slow render samples them. Evaluate those steps once; when simulation is
     // truly held, its clock is unchanged and the gait stays at the same phase.
-    const float poseDt = m->poseSeconds < 0.0 ? 0.0f :
+    const float poseDt = !movementEnabled ? dt : m->poseSeconds < 0.0 ? 0.0f :
         safe(static_cast<float>(poseState.seconds - m->poseSeconds), 0.0f, 0.0f, .10f);
-    poseState.waitingForCollision = false;
+    // Consume the last completed physics interval even when streaming has
+    // since paused. A paused simulation has zero elapsed time; retain its
+    // grounded state and existing foot anchors instead of inventing a fall.
+    if (!poseState.spawnPending) poseState.waitingForCollision = false;
+    if (!movementEnabled)
+    {
+        poseState.velocity = poseState.relativeVelocity = glm::vec3(0);
+        poseState.grounded = true; poseState.spawnPending = poseState.waitingForCollision = false;
+        poseState.mode = LocomotionMode::Grounded;
+    }
+    m->animation.settings.maximumRunSpeed = maximumRunSpeed;
+    m->animation.settings.sprintContactFrames = {{{sprintContactFrames[0], sprintContactFrames[1]},
+        {sprintContactFrames[2], sprintContactFrames[3]}}};
+    m->animation.settings.sprintReferenceFps = sprintReferenceFps;
+    m->animation.settings.sprintReferenceFirstFrame = sprintReferenceFirstFrame;
+    m->animation.settings.fastContactMultiplier = sprintContactMultiplier;
+    m->animation.settings.fastContactStartSpeed = sprintContactStartSpeed;
+    m->animation.settings.allowMeasuredSprintContacts = measuredSprintContacts;
+    const bool automaticAnimation = !m->hasBasePoseOverride && !m->skeleton->isAnimationPlaying();
+    if (automaticAnimation)
+    {
+        if (m->animation.update(poseState, poseDt)) base = m->animation.pose();
+    }
+    else if (!m->hasBasePoseOverride)
+        base = m->skeleton->getGlobalPose();
+    m->poseSeconds = poseState.seconds;
+    const auto& animation = m->animation.diagnostics();
+    m->locomotionPose.setFootContactWeights(animation.contactWeights,
+        automaticAnimation && animation.hasContactWeights);
     if (movementEnabled && !poseState.spawnPending &&
         m->locomotionPose.update(base, poseState, m->skeleton->getModelMatrix(), poseDt))
     {
         base = m->locomotionPose.pose();
-        m->poseSeconds = poseState.seconds;
         m->poseProbeReferencePosition = m->displayedMotion.position;
         m->hasPoseProbes = true;
-        const auto& diagnostics = m->locomotionPose.diagnostics();
-        m->contactPulse = (std::max)(diagnostics.footImpact[0], diagnostics.footImpact[1]);
-        m->contactPulse = (std::max)(m->contactPulse, diagnostics.landingCompression * 7.0f);
-    }
-    else
-    {
-        m->contactPulse *= std::exp(-20.0f * dt);
-        if (!movementEnabled) m->poseSeconds = -1.0;
     }
     if (m->hairJob.valid() && m->hairJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {
@@ -857,7 +924,7 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         c.simulation->setActive(clothPhysics);
         ClothWind windInput;
         windInput.velocity = air;
-        windInput.drag = c.part == Part::Dress ? .65f : .30f;
+        windInput.drag = .30f;
         c.simulation->update(dt, capsules, false, {}, windInput);
         const bool drawCloth = clothPhysics && c.simulation->outputReady() && !c.simulation->workerFailed();
         if (drawCloth != c.drawingCloth)
@@ -879,9 +946,9 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::TextUnformatted("ENDURANCE character");
     if (ImGui::Checkbox("Enabled##character", &enabled) && enabled) m->error.clear();
     ImGui::Checkbox("Hair physics", &hairPhysics);
-    ImGui::SameLine(); ImGui::Checkbox("Cloth physics", &clothPhysics);
+    ImGui::SameLine(); ImGui::Checkbox("Belt physics", &clothPhysics);
     ImGui::Checkbox("Use environment wind", &useEnvironmentWind);
-    ImGui::Checkbox("Movement and procedural locomotion", &movementEnabled);
+    ImGui::Checkbox("Movement and hybrid animation", &movementEnabled);
     ImGui::DragFloat("Flat running speed (m/s)", &maximumRunSpeed, .5f, 1.0f, 100.0f);
     ImGui::DragFloat("Acceleration time (s)", &accelerationSeconds, .1f, .1f, 60.0f);
     ImGui::DragFloat3("Fallback wind (m/s)", wind.data(), .1f, -50.0f, 50.0f);
@@ -895,23 +962,46 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::SliderFloat("Camera target height", &cameraTargetHeight, .2f, 2.0f);
     ImGui::SliderFloat("Field of view", &cameraFov, 25.0f, 90.0f);
     ImGui::SliderFloat("Speed FOV increase", &speedFovIncrease, 0.0f, 30.0f);
-    ImGui::SliderFloat("Foot contact camera response", &cameraImpactStrength, 0.0f, 2.0f);
+    ImGui::SliderFloat("Camera orbit response", &cameraOrbitResponse, 1.0f, 25.0f);
+    ImGui::SliderFloat("Facing response", &facingResponse, 1.0f, 25.0f);
+    if (ImGui::TreeNode("Sprint contact timing"))
+    {
+        ImGui::DragFloat4("Left start/end; right start/end", sprintContactFrames.data(), .25f, 0.0f, 500.0f);
+        ImGui::TextUnformatted("Start > end: contact continues through the end of the loop.");
+        ImGui::DragFloat("Reference FPS (0 = exported FPS)", &sprintReferenceFps, 1.0f, 0.0f, 240.0f);
+        ImGui::DragFloat("First reference frame", &sprintReferenceFirstFrame, 1.0f, 0.0f, 10000.0f);
+        ImGui::SliderFloat("Maximum contact speed multiplier", &sprintContactMultiplier, 1.0f, 4.0f);
+        ImGui::DragFloat("Contact acceleration starts (m/s)", &sprintContactStartSpeed, .5f, 0.0f, 100.0f);
+        ImGui::Checkbox("Measure contacts if reference range differs", &measuredSprintContacts);
+        if (m->registered)
+        {
+            const auto& animation = m->animation.diagnostics();
+            ImGui::Text("Sprint reference frame %.2f; contacts L %.2f / R %.2f",
+                animation.sprintReferenceFrame, animation.contactWeights[0], animation.contactWeights[1]);
+        }
+        ImGui::TreePop();
+    }
     ImGui::TextUnformatted("ZQSD / WASD: move. Space: jump. E: hold ledge. Ctrl: release.");
-    ImGui::TextUnformatted("Right mouse: aim / orbit. Left mouse: hold grapple. Shift: yank. Wheel: zoom.");
+    ImGui::TextUnformatted("Right mouse: orbit / look. Wheel: zoom. Opposite movement: brake, then reverse.");
     if (m->registered)
     {
         ImGui::Text("Authored body %.3fm; target %.3fm; %u meshes", importedBodyHeight(), m->normalization.heightMetres, static_cast<unsigned>(meshCount()));
         const auto state = locomotionState();
         ImGui::Text("Speed %.2f m/s (%.0f km/h); %s", glm::length(state.velocity),
             glm::length(state.velocity) * 3.6f, state.waitingForCollision ? "waiting for collision streaming" :
-            state.hands[0].valid || state.hands[1].valid ? "hanging" : state.grapple.attached ? "grapple" :
+            state.hands[0].valid || state.hands[1].valid ? "hanging" :
             state.grounded ? "grounded" : "airborne");
         ImGui::Text("Hair: %u bones, %.3f ms CPU; cloth: %u particles, %u ready parts", static_cast<unsigned>(hairBoneCount()), m->lastHair.milliseconds,
             static_cast<unsigned>(clothParticleCount()), static_cast<unsigned>(readyClothCount()));
         double clothMilliseconds = 0.0;
         for (const auto& c : m->clothes) clothMilliseconds += c.simulation->asyncDiagnostics().workerSeconds * 1000.0;
         ImGui::Text("Cloth CPU work (sum of latest jobs): %.3f ms", clothMilliseconds);
-        ImGui::Text("Belt height %.3fm; dress release %.3f to %.3fm", m->attachments.waistHeight, m->attachments.dressPinnedHeight, m->attachments.dressFreeHeight);
+        ImGui::Text("Belt height %.3fm; dress uses authored skinning", m->attachments.waistHeight);
+        const auto& animation = m->animation.diagnostics();
+        ImGui::Text("Animation: %s; frame %.2f; rate %.2f", animation.activeClip.c_str(), animation.frame, animation.playbackRate);
+        if (animation.sprintContactRangeMismatch)
+            ImGui::TextWrapped("Sprint reference range exceeds the exported cycle. %s",
+                animation.measuredSprintContacts ? "Using measured foot contacts." : "Adjust reference frames/FPS to enable contact timing.");
         if (ImGui::Button("Reset secondary motion")) resetSecondaryMotion();
     }
     if (!m->error.empty()) ImGui::TextWrapped("%s", m->error.c_str());
@@ -928,11 +1018,15 @@ void EnduranceCharacterComponent::load(std::string data)
     for (float& w : wind) w = safe(w, 0.0f, -100.0f, 100.0f);
     windStrength = safe(windStrength, 1.0f, 0.0f, 4.0f);
     waistHeight = safe(waistHeight, -1.0f, -1.0f, height);
-    dressReleaseDistance = safe(dressReleaseDistance, .20f, .04f, .5f);
-    dressParticles = std::clamp(dressParticles, 64u, 2400u);
     beltParticles = std::clamp(beltParticles, 64u, 2400u);
     maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
     accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
-    speedFovIncrease = safe(speedFovIncrease, 15.0f, 0.0f, 30.0f);
-    cameraImpactStrength = safe(cameraImpactStrength, 1.0f, 0.0f, 2.0f);
+    speedFovIncrease = safe(speedFovIncrease, 8.0f, 0.0f, 30.0f);
+    cameraOrbitResponse = safe(cameraOrbitResponse, 10.0f, 1.0f, 40.0f);
+    facingResponse = safe(facingResponse, 12.0f, 1.0f, 40.0f);
+    sprintReferenceFps = safe(sprintReferenceFps, 0.0f, 0.0f, 240.0f);
+    sprintReferenceFirstFrame = safe(sprintReferenceFirstFrame, 0.0f, -10000.0f, 10000.0f);
+    sprintContactMultiplier = safe(sprintContactMultiplier, 2.8f, 1.0f, 4.0f);
+    sprintContactStartSpeed = safe(sprintContactStartSpeed, 25.0f, 0.0f, 100.0f);
+    for (float& frame : sprintContactFrames) frame = safe(frame, 1.0f, -10000.0f, 10000.0f);
 }

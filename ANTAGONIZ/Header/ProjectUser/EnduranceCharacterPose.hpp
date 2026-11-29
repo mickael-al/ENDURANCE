@@ -33,6 +33,9 @@ public:
     bool bind(const Skeleton& skeleton);
     const std::vector<glm::mat4>& relaxedPose() const { return m_relaxed; }
     const std::vector<glm::mat4>& pose() const { return m_pose; }
+    // Dynamics use a co-moving actor frame in metres. windWorld is relative
+    // air (ambient minus actor velocity), expressed in world axes. Root motion
+    // never becomes a particle impulse; animated movement still affects hair.
     bool update(const std::vector<glm::mat4>& baseGlobalPose,
         const glm::mat4& actorModelMatrix, const glm::vec3& windWorld,
         float deltaSeconds, bool forceReset = false,
@@ -54,7 +57,8 @@ private:
     };
     bool buildPose(const std::vector<glm::mat4>& localPose,
         const glm::mat4& skeletonToWorld, const glm::vec3& windWorld,
-        float step, bool initialize, const std::vector<ClothCapsule>& capsules);
+        const glm::vec3& gravity, float step, bool initialize,
+        const std::vector<ClothCapsule>& capsules);
     std::vector<ClothCapsule> bodyCapsules(const std::vector<glm::mat4>& base,
         const glm::mat4& skeletonToWorld) const;
 

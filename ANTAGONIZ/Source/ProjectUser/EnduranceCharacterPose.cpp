@@ -188,7 +188,8 @@ std::vector<ClothCapsule> Pose::bodyCapsules(const std::vector<glm::mat4>& base,
 }
 
 bool Pose::buildPose(const std::vector<glm::mat4>& localPose, const glm::mat4& skeletonToWorld,
-    const glm::vec3& windWorld, float step, bool initialize, const std::vector<ClothCapsule>& capsules)
+    const glm::vec3& windWorld, const glm::vec3& gravity, float step, bool initialize,
+    const std::vector<ClothCapsule>& capsules)
 {
     const glm::mat4 worldToSkeleton = glm::inverse(skeletonToWorld);
     const float stiffness = bounded(settings.stiffness, 95.0f, 0.0f, 800.0f);
@@ -197,7 +198,6 @@ bool Pose::buildPose(const std::vector<glm::mat4>& localPose, const glm::mat4& s
     const float angle = glm::radians(bounded(settings.maxAngleDegrees, 38.0f, 1.0f, 80.0f));
     const float speed = bounded(settings.maxRelativeSpeed, 8.0f, 0.1f, 50.0f);
     const float radius = bounded(settings.collisionRadius, 0.006f, 0.0f, 0.05f);
-    const glm::vec3 gravity(0, -9.81f * bounded(settings.gravityScale, 0.25f, 0.0f, 2.0f), 0);
     m_maxLengthError = 0.0f;
     for (std::size_t bone : m_order)
     {
@@ -263,9 +263,21 @@ bool Pose::update(const std::vector<glm::mat4>& baseGlobalPose, const glm::mat4&
 {
     m_lastSubsteps = 0;
     if (m_parents.empty() || baseGlobalPose.size() != m_parents.size() || !finite(actorModelMatrix)) return false;
-    const glm::mat4 skeletonToWorld = actorModelMatrix * m_inverseBind;
-    const float determinant = glm::determinant(skeletonToWorld);
+    const glm::mat4 sourceToWorld = actorModelMatrix * m_inverseBind;
+    const float determinant = glm::determinant(sourceToWorld);
     if (!finite(determinant) || std::abs(determinant) < 1e-12f) return false;
+    // Strip only the actor's rigid transform, keeping source units converted
+    // to metres. Both solver state and targets now stay close to the origin,
+    // even when the actor traverses kilometres or turns sharply.
+    glm::mat4 actorFrame = sourceToWorld;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        const float length = glm::length(glm::vec3(sourceToWorld[axis]));
+        if (!finite(length) || length < 1e-8f) return false;
+        actorFrame[axis] /= length;
+    }
+    const glm::mat4 worldToActor = glm::inverse(actorFrame);
+    const glm::mat4 skeletonToWorld(glm::mat3(worldToActor) * glm::mat3(sourceToWorld));
     std::vector<glm::mat4> local(baseGlobalPose.size());
     for (std::size_t bone : m_order)
     {
@@ -277,13 +289,22 @@ bool Pose::update(const std::vector<glm::mat4>& baseGlobalPose, const glm::mat4&
     {
         m_pose = baseGlobalPose; reset(); return true;
     }
-    const std::vector<ClothCapsule> capsules = worldCapsules.empty()
+    std::vector<ClothCapsule> capsules = worldCapsules.empty()
         ? bodyCapsules(baseGlobalPose, skeletonToWorld) : worldCapsules;
-    const glm::vec3 wind = finite(windWorld) ? boundedLength(windWorld, 300.0f) : glm::vec3(0);
+    if (!worldCapsules.empty())
+        for (auto& capsule : capsules)
+        {
+            capsule.a = glm::vec3(worldToActor * glm::vec4(capsule.a, 1));
+            capsule.b = glm::vec3(worldToActor * glm::vec4(capsule.b, 1));
+        }
+    const glm::vec3 wind = finite(windWorld)
+        ? glm::mat3(worldToActor) * boundedLength(windWorld, 300.0f) : glm::vec3(0);
+    const glm::vec3 gravity = glm::mat3(worldToActor) *
+        glm::vec3(0, -9.81f * bounded(settings.gravityScale, 0.25f, 0.0f, 2.0f), 0);
     if (!m_initialized || forceReset)
     {
         m_pose.resize(local.size());
-        if (!buildPose(local, skeletonToWorld, wind, 0.0f, true, capsules)) return false;
+        if (!buildPose(local, skeletonToWorld, wind, gravity, 0.0f, true, capsules)) return false;
         m_previousLocal = local; m_previousSkeletonToWorld = skeletonToWorld;
         m_accumulator = 0.0f; m_initialized = true;
         return true;
@@ -299,12 +320,12 @@ bool Pose::update(const std::vector<glm::mat4>& baseGlobalPose, const glm::mat4&
         const float alpha = dt > 0.0f ? glm::clamp(1.0f - m_accumulator / dt, 0.0f, 1.0f) : 1.0f;
         for (std::size_t i = 0; i < local.size(); ++i) interpolated[i] = interpolate(m_previousLocal[i], local[i], alpha);
         const glm::mat4 frame = interpolate(m_previousSkeletonToWorld, skeletonToWorld, alpha);
-        if (!buildPose(interpolated, frame, wind, step, false, capsules)) { reset(); return false; }
+        if (!buildPose(interpolated, frame, wind, gravity, step, false, capsules)) { reset(); return false; }
         ++m_lastSubsteps;
     }
     // Publish at the current base pose even between simulation ticks. This
     // keeps attachments on the head without forcing another simulation step.
-    const bool valid = buildPose(local, skeletonToWorld, wind, 0.0f, false, capsules);
+    const bool valid = buildPose(local, skeletonToWorld, wind, gravity, 0.0f, false, capsules);
     m_previousLocal = std::move(local); m_previousSkeletonToWorld = skeletonToWorld;
     if (!valid) reset();
     return valid;
