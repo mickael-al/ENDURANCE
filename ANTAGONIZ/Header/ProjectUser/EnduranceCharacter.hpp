@@ -58,6 +58,9 @@ public:
     std::array<float, 4> sprintContactFrames{{13.0f, 24.0f, 33.0f, 5.0f}};
     float sprintReferenceFps = 0.0f, sprintReferenceFirstFrame = 0.0f;
     float sprintContactMultiplier = 2.8f, sprintContactStartSpeed = 25.0f;
+    float sprintFlightSlowdown = 1.5f, idleBlendMultiplier = 2.5f;
+    float aerialReferenceFps = 60.0f, aerialReferenceFirstFrame = 0.0f;
+    float landingLeadSeconds = .65f, landingRecoverySeconds = .32f;
     bool measuredSprintContacts = true;
     bool useEnvironmentWind = true;
     std::string modelFile = "../ENDURANCE/Ressources/Model/Character/Endurance.fbx";
@@ -67,6 +70,7 @@ public:
     float cameraTargetHeight = 1.05f, cameraFov = 55.0f;
     std::array<float, 3> wind{{3.0f, 0.0f, 1.0f}};
     float windStrength = 1.0f;
+    float hairMovementWindInfluence = .25f;
     float waistHeight = -1.0f;
     unsigned beltParticles = 240;
 private:

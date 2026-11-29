@@ -28,8 +28,9 @@ nuages, pour régler le personnage.
 
 ## Import et rendu
 
-Le FBX livré contient 15 meshes pondérés, 128 os et 13 animations. Son corps
-mesure environ 4,79 m hors cheveux dans le nouvel export ; la transformation du
+Le FBX livré contient 15 meshes pondérés, 128 os et 17 animations de locomotion
+et de chute. Son corps
+mesure environ 1,60 m hors cheveux dans le nouvel export ; la transformation du
 FBX et les bounds de peau servent à le normaliser à 1,70 m, pieds à Y=0. Aucun facteur d'échelle
 arbitraire n'est appliqué aux vertices ou aux poses de liaison.
 
@@ -84,10 +85,11 @@ de la surface exposée et d'une accélération bornée.
 ## Composition hybride
 
 `EnduranceCharacterAnimation` évalue les clips du FBX et réalise les fondus entre
-repos, marche, course, sprint et freinage. Le déplacement global est contrôlé par
-la capsule, pas par la racine du clip. Les actions `Arise` et `T-Pose` restent
-inactives. Aucun clip aérien artificiel n'est généré lorsqu'une animation de saut
-ou de chute manque.
+repos, marche, course, sprint, freinage, saut et chute. Le déplacement global est
+contrôlé par la capsule, pas par la racine du clip. Les actions `Arise` et `T-Pose`
+restent inactives. Les fragments de `Leap_of_Faith` et `Dive_Down_and_Land_0/1`
+s'adaptent à la durée réelle du vol et à l'approche du sol, sans obliger un saut
+court à terminer une acrobatie complète.
 
 `EnduranceLocomotionPose` ajoute des corrections de sol limitées aux pieds et un
 regard amorti. Il ne fabrique plus les foulées, les mouvements de bras ou les
@@ -97,7 +99,9 @@ document de locomotion.
 
 Les cheveux et la ceinture disposent d'une simulation suivant le repère du
 personnage. Le vent tient compte du déplacement sans convertir la translation
-mondiale en un violent déplacement des particules. Les paramètres mécaniques ne
+mondiale en un violent déplacement des particules. Sa composante liée au
+déplacement est atténuée pour les cheveux par un réglage distinct du vent ambiant.
+Les paramètres mécaniques ne
 s'affaiblissent pas avec la vitesse. `setRootPosition(position, teleport)` garde
 une réinitialisation explicite pour les véritables téléportations.
 

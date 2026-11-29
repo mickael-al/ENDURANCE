@@ -64,7 +64,7 @@ private:
         glm::vec3 localPoint{}, localNormal{0, 1, 0};
         glm::vec3 point{}, normal{0, 1, 0}, correction{};
         glm::quat slope{1, 0, 0, 0};
-        float impactAge = 100.0f;
+        float impactAge = 100.0f, replantDelay = 0.0f;
     };
     void translate(int root, const glm::vec3& displacement);
     void rotate(int root, const glm::quat& rotation);

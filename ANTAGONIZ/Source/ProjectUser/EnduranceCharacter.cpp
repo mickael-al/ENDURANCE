@@ -37,9 +37,10 @@
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
     movementEnabled, maximumRunSpeed, accelerationSeconds, speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
-    sprintContactMultiplier, sprintContactStartSpeed, measuredSprintContacts,
+    sprintContactMultiplier, sprintContactStartSpeed, sprintFlightSlowdown, idleBlendMultiplier, measuredSprintContacts,
+    aerialReferenceFps, aerialReferenceFirstFrame, landingLeadSeconds, landingRecoverySeconds,
     useEnvironmentWind, modelFile, height, spawnPosition, cameraDistance, cameraYaw,
-    cameraPitch, cameraTargetHeight, cameraFov, wind, windStrength, waistHeight,
+    cameraPitch, cameraTargetHeight, cameraFov, wind, windStrength, hairMovementWindInfluence, waistHeight,
     beltParticles);
 
 namespace
@@ -426,7 +427,7 @@ void EnduranceCharacterComponent::start()
                             input.collisionReady &= motion->coverageSeconds >= dt;
                             motion->coverageSeconds = (std::max)(0.0f, motion->coverageSeconds - dt);
                         }
-                        motion->input.jumpPressed = motion->input.releasePressed = false;
+                        motion->input.movePressed = motion->input.jumpPressed = motion->input.releasePressed = false;
                         settings = motion->settings;
                         enabled = motion->enabled; reset = motion->reset;
                         resetPosition = motion->resetPosition; findGround = motion->findGround;
@@ -568,7 +569,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
         m->motion->terrainGate = terrain;
         m->motion->coverageSeconds = 0.0f;
         m->motion->input.collisionReady = !terrain;
-        m->motion->input.jumpPressed = m->motion->input.releasePressed = false;
+        m->motion->input.movePressed = m->motion->input.jumpPressed = m->motion->input.releasePressed = false;
         m->motion->input.usePoseFootProbes = false;
         m->motion->published = {};
         m->motion->published.position = position;
@@ -662,19 +663,20 @@ void EnduranceCharacterComponent::update()
         std::remainder(cameraYaw - m->displayedCameraYaw, 360.0f) * orbitAlpha, 360.0f);
     m->displayedCameraPitch = glm::mix(m->displayedCameraPitch, cameraPitch, orbitAlpha);
     LocomotionInput input;
-    const auto* controls = m->pc->inputManager;
+    glm::vec3 keyboardWish(0.0f);
+    auto* controls = m->pc->inputManager;
     const glm::quat orbit(glm::radians(glm::vec3(m->displayedCameraPitch, m->displayedCameraYaw, 0.0f)));
-    const glm::quat flatOrbit(glm::radians(glm::vec3(0.0f, m->displayedCameraYaw, 0.0f)));
-    input.referenceForward = flatOrbit * glm::vec3(0.0f, 0.0f, -1.0f);
     if (!keyboardCapture)
     {
         const float forward = (controls->getKey(GLFW_KEY_W) || controls->getKey(GLFW_KEY_Z) ? 1.0f : 0.0f)
             - (controls->getKey(GLFW_KEY_S) ? 1.0f : 0.0f);
         const float right = (controls->getKey(GLFW_KEY_D) ? 1.0f : 0.0f)
             - (controls->getKey(GLFW_KEY_A) || controls->getKey(GLFW_KEY_Q) ? 1.0f : 0.0f);
-        input.wishMove = flatOrbit * glm::vec3(right, 0.0f, -forward);
-        input.backwardRequested = forward < 0.0f;
-        if (glm::length(input.wishMove) > 1.0f) input.wishMove = glm::normalize(input.wishMove);
+        keyboardWish = glm::vec3(right, 0.0f, -forward);
+        input.movePressed = controls->getKeyDown(GLFW_KEY_W) || controls->getKeyDown(GLFW_KEY_Z) ||
+            controls->getKeyDown(GLFW_KEY_S) || controls->getKeyDown(GLFW_KEY_D) ||
+            controls->getKeyDown(GLFW_KEY_A) || controls->getKeyDown(GLFW_KEY_Q);
+        if (glm::length(keyboardWish) > 1.0f) keyboardWish = glm::normalize(keyboardWish);
         input.jumpPressed = m->pc->inputManager->getKeyDown(GLFW_KEY_SPACE);
         input.grabHeld = controls->getKey(GLFW_KEY_E);
         input.releasePressed = m->pc->inputManager->getKeyDown(GLFW_KEY_LEFT_CONTROL);
@@ -684,7 +686,7 @@ void EnduranceCharacterComponent::update()
     if (m->hasInputOverride)
     {
         input = m->overrideInput;
-        m->overrideInput.jumpPressed = m->overrideInput.releasePressed = false;
+        m->overrideInput.movePressed = m->overrideInput.jumpPressed = m->overrideInput.releasePressed = false;
     }
     float clearance = cameraDistance;
     float checkedCameraHeight = safe(cameraTargetHeight, 1.05f, .2f, 3.0f);
@@ -701,6 +703,12 @@ void EnduranceCharacterComponent::update()
         m->displayedMotion.position = glm::mix(m->motion->previous.position, state.position, alpha);
         m->displayedMotion.velocity = glm::mix(m->motion->previous.velocity, state.velocity, alpha);
         m->displayedMotion.relativeVelocity = glm::mix(m->motion->previous.relativeVelocity, state.relativeVelocity, alpha);
+        if (!m->motion->previous.grounded && !state.grounded &&
+            m->motion->previous.jumpSequence == state.jumpSequence)
+        {
+            m->displayedMotion.airborneSeconds = glm::mix(m->motion->previous.airborneSeconds, state.airborneSeconds, alpha);
+            m->displayedMotion.fallDistance = glm::mix(m->motion->previous.fallDistance, state.fallDistance, alpha);
+        }
         const glm::vec3 facing = glm::mix(m->motion->previous.forward, state.forward, alpha);
         if (glm::dot(facing, facing) > 1e-6f) m->displayedMotion.forward = glm::normalize(facing);
         m->displayedMotion.seconds = m->motion->previous.seconds +
@@ -765,6 +773,13 @@ void EnduranceCharacterComponent::update()
     if (!m->hasInputOverride)
     {
         input.aimDirection = pivotRotation * glm::vec3(0.0f, 0.0f, -1.0f);
+        // Controls follow the camera that is actually displayed, including
+        // while an asynchronous obstruction query holds back a requested orbit.
+        glm::vec3 viewForward(input.aimDirection.x, 0.0f, input.aimDirection.z);
+        const float viewLength = glm::length(viewForward);
+        viewForward = viewLength > 1.e-6f ? viewForward / viewLength : glm::vec3(0, 0, -1);
+        const glm::vec3 viewRight = glm::cross(viewForward, glm::vec3(0, 1, 0));
+        input.wishMove = viewRight * keyboardWish.x - viewForward * keyboardWish.z;
     }
     if (movementEnabled && m->motion)
         if (auto* terrain = ProceduralTerrainComponent::active())
@@ -787,6 +802,7 @@ void EnduranceCharacterComponent::update()
     if (m->motion)
     {
         std::lock_guard<std::mutex> guard(m->motion->mutex);
+        input.movePressed |= m->motion->input.movePressed;
         input.jumpPressed |= m->motion->input.jumpPressed;
         input.releasePressed |= m->motion->input.releasePressed;
         m->motion->input = input;
@@ -830,7 +846,15 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     air *= safe(windStrength, 1.0f, 0.0f, 4.0f);
     // Secondary solvers follow the actor's reference frame. Travel generates
     // relative wind instead of translating world-space particles every frame.
-    if (movementEnabled) air -= m->displayedMotion.velocity;
+    // Hair keeps the direction of relative flow, with a gentler travel
+    // contribution so ambient gusts remain readable during fast running.
+    glm::vec3 hairAir = air;
+    if (movementEnabled)
+    {
+        hairAir -= m->displayedMotion.velocity * safe(hairMovementWindInfluence, .25f, 0.0f, 1.0f);
+        air -= m->displayedMotion.velocity;
+    }
+    hairAir /= std::sqrt(1.0f + glm::dot(hairAir, hairAir) / (45.0f * 45.0f));
     air /= std::sqrt(1.0f + glm::dot(air, air) / (45.0f * 45.0f));
     auto base = m->basePose;
     auto poseState = m->displayedMotion;
@@ -857,6 +881,12 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     m->animation.settings.sprintReferenceFirstFrame = sprintReferenceFirstFrame;
     m->animation.settings.fastContactMultiplier = sprintContactMultiplier;
     m->animation.settings.fastContactStartSpeed = sprintContactStartSpeed;
+    m->animation.settings.fastFlightSlowdown = sprintFlightSlowdown;
+    m->animation.settings.idleBlendMultiplier = idleBlendMultiplier;
+    m->animation.settings.aerialReferenceFps = aerialReferenceFps;
+    m->animation.settings.aerialReferenceFirstFrame = aerialReferenceFirstFrame;
+    m->animation.settings.landingLeadSeconds = landingLeadSeconds;
+    m->animation.settings.landingRecoverySeconds = landingRecoverySeconds;
     m->animation.settings.allowMeasuredSprintContacts = measuredSprintContacts;
     const bool automaticAnimation = !m->hasBasePoseOverride && !m->skeleton->isAnimationPlaying();
     if (automaticAnimation)
@@ -867,6 +897,10 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         base = m->skeleton->getGlobalPose();
     m->poseSeconds = poseState.seconds;
     const auto& animation = m->animation.diagnostics();
+    if (automaticAnimation && (animation.mode == CharacterAnimationMode::Flip ||
+        animation.mode == CharacterAnimationMode::DiveTransition || animation.mode == CharacterAnimationMode::Dive ||
+        animation.mode == CharacterAnimationMode::LandingPrepare))
+        poseState.aiming = false; // Ease the additive look away during authored inversions.
     m->locomotionPose.setFootContactWeights(animation.contactWeights,
         automaticAnimation && animation.hasContactWeights);
     if (movementEnabled && !poseState.spawnPending &&
@@ -902,12 +936,12 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         const float elapsed = m->elapsedHair;
         const int head = m->head;
         auto task = std::make_shared<std::packaged_task<Impl::HairResult()>>(
-            [solver, base, world, air, elapsed, reset, epoch, head]()
+            [solver, base, world, hairAir, elapsed, reset, epoch, head]()
             {
                 const auto begin = std::chrono::steady_clock::now();
                 Impl::HairResult result;
                 result.epoch = epoch;
-                result.valid = solver->update(base, world, air, elapsed, reset);
+                result.valid = solver->update(base, world, hairAir, elapsed, reset);
                 result.pose = solver->pose();
                 result.baseHead = head >= 0 ? base[head] : glm::mat4(1.0f);
                 result.lengthError = solver->maxLengthError();
@@ -953,6 +987,8 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::DragFloat("Acceleration time (s)", &accelerationSeconds, .1f, .1f, 60.0f);
     ImGui::DragFloat3("Fallback wind (m/s)", wind.data(), .1f, -50.0f, 50.0f);
     ImGui::SliderFloat("Wind strength", &windStrength, 0.0f, 4.0f);
+    ImGui::SliderFloat("Hair travel wind influence", &hairMovementWindInfluence, 0.0f, 1.0f);
+    ImGui::SliderFloat("Idle transition duration multiplier", &idleBlendMultiplier, 1.0f, 5.0f);
     if (ImGui::DragFloat3("Character position", spawnPosition.data(), .1f))
         setRootPosition({spawnPosition[0], spawnPosition[1], spawnPosition[2]}, true);
     ImGui::DragFloat("Height on restart (m)", &height, .01f, .3f, 5.0f);
@@ -971,6 +1007,7 @@ void EnduranceCharacterComponent::onGUI()
         ImGui::DragFloat("Reference FPS (0 = exported FPS)", &sprintReferenceFps, 1.0f, 0.0f, 240.0f);
         ImGui::DragFloat("First reference frame", &sprintReferenceFirstFrame, 1.0f, 0.0f, 10000.0f);
         ImGui::SliderFloat("Maximum contact speed multiplier", &sprintContactMultiplier, 1.0f, 4.0f);
+        ImGui::SliderFloat("Maximum flight slowdown factor", &sprintFlightSlowdown, 1.0f, 3.0f);
         ImGui::DragFloat("Contact acceleration starts (m/s)", &sprintContactStartSpeed, .5f, 0.0f, 100.0f);
         ImGui::Checkbox("Measure contacts if reference range differs", &measuredSprintContacts);
         if (m->registered)
@@ -981,8 +1018,16 @@ void EnduranceCharacterComponent::onGUI()
         }
         ImGui::TreePop();
     }
+    if (ImGui::TreeNode("Jump and fall timing"))
+    {
+        ImGui::DragFloat("Aerial reference FPS", &aerialReferenceFps, 1.0f, 1.0f, 240.0f);
+        ImGui::DragFloat("First aerial reference frame", &aerialReferenceFirstFrame, 1.0f, -10000.0f, 10000.0f);
+        ImGui::SliderFloat("Landing preparation lead (s)", &landingLeadSeconds, .1f, 1.0f);
+        ImGui::SliderFloat("Landing recovery duration (s)", &landingRecoverySeconds, .1f, .8f);
+        ImGui::TreePop();
+    }
     ImGui::TextUnformatted("ZQSD / WASD: move. Space: jump. E: hold ledge. Ctrl: release.");
-    ImGui::TextUnformatted("Right mouse: orbit / look. Wheel: zoom. Opposite movement: brake, then reverse.");
+    ImGui::TextUnformatted("Right mouse: orbit / look. Wheel: zoom. Opposite movement: brake; press again near idle to reverse.");
     if (m->registered)
     {
         ImGui::Text("Authored body %.3fm; target %.3fm; %u meshes", importedBodyHeight(), m->normalization.heightMetres, static_cast<unsigned>(meshCount()));
@@ -999,6 +1044,9 @@ void EnduranceCharacterComponent::onGUI()
         ImGui::Text("Belt height %.3fm; dress uses authored skinning", m->attachments.waistHeight);
         const auto& animation = m->animation.diagnostics();
         ImGui::Text("Animation: %s; frame %.2f; rate %.2f", animation.activeClip.c_str(), animation.frame, animation.playbackRate);
+        if (!state.grounded)
+            ImGui::Text("Air %.2fs; drop %.2fm; landing %s (%.2fs)", state.airborneSeconds,
+                state.fallDistance, state.landingPredicted ? "predicted" : "unknown", state.predictedLandingSeconds);
         if (animation.sprintContactRangeMismatch)
             ImGui::TextWrapped("Sprint reference range exceeds the exported cycle. %s",
                 animation.measuredSprintContacts ? "Using measured foot contacts." : "Adjust reference frames/FPS to enable contact timing.");
@@ -1017,6 +1065,7 @@ void EnduranceCharacterComponent::load(std::string data)
     for (float& p : spawnPosition) if (!finite(p)) p = 0.0f;
     for (float& w : wind) w = safe(w, 0.0f, -100.0f, 100.0f);
     windStrength = safe(windStrength, 1.0f, 0.0f, 4.0f);
+    hairMovementWindInfluence = safe(hairMovementWindInfluence, .25f, 0.0f, 1.0f);
     waistHeight = safe(waistHeight, -1.0f, -1.0f, height);
     beltParticles = std::clamp(beltParticles, 64u, 2400u);
     maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
@@ -1028,5 +1077,11 @@ void EnduranceCharacterComponent::load(std::string data)
     sprintReferenceFirstFrame = safe(sprintReferenceFirstFrame, 0.0f, -10000.0f, 10000.0f);
     sprintContactMultiplier = safe(sprintContactMultiplier, 2.8f, 1.0f, 4.0f);
     sprintContactStartSpeed = safe(sprintContactStartSpeed, 25.0f, 0.0f, 100.0f);
+    sprintFlightSlowdown = safe(sprintFlightSlowdown, 1.5f, 1.0f, 3.0f);
+    idleBlendMultiplier = safe(idleBlendMultiplier, 2.5f, 1.0f, 5.0f);
+    aerialReferenceFps = safe(aerialReferenceFps, 60.0f, 1.0f, 240.0f);
+    aerialReferenceFirstFrame = safe(aerialReferenceFirstFrame, 0.0f, -10000.0f, 10000.0f);
+    landingLeadSeconds = safe(landingLeadSeconds, .65f, .1f, 1.0f);
+    landingRecoverySeconds = safe(landingRecoverySeconds, .32f, .1f, .8f);
     for (float& frame : sprintContactFrames) frame = safe(frame, 1.0f, -10000.0f, 10000.0f);
 }

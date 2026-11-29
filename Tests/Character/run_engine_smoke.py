@@ -133,7 +133,7 @@ def main():
     parser.add_argument("--atmosphere", action="store_true", help="Run the existing game atmosphere at low quality, without terrain/clouds/moon")
     parser.add_argument("--movement", action="store_true", help="Run the movement, contacts and attachment scenario against real Bullet geometry")
     parser.add_argument("--terrain", action="store_true", help="Include bounded production terrain streaming in the movement scene")
-    parser.add_argument("--start-phase", choices=("all", "hands"), default="all",
+    parser.add_argument("--start-phase", choices=("all", "hands", "air", "backward"), default="all",
                         help="Debug a later movement section; final validation uses all")
     options = parser.parse_args()
     if options.terrain and not options.movement:

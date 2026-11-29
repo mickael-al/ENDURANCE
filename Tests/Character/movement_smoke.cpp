@@ -31,7 +31,7 @@ struct CourseBox
 
 struct MovementScene final : SmokeScene
 {
-    enum class Phase { Waiting, Accelerate, Brake, Backward, Jump, Wall, Camera, Slope,
+    enum class Phase { Waiting, Accelerate, OrbitContinue, Brake, ReverseRelease, Backward, Jump, LongFall, Wall, Camera, Slope,
         Platform, TwoHands, OneHand, TerrainWalk, Restart, Done };
     std::vector<CourseBox> boxes;
     Ge::ShapeBuffer* cube = nullptr;
@@ -43,7 +43,7 @@ struct MovementScene final : SmokeScene
     double lastVideoTime = -100;
     std::uint64_t previousSequence = 0, previousFootfall = 0;
     LocomotionPoseDiagnostics previousPose;
-    glm::vec3 phaseStart{};
+    glm::vec3 phaseStart{}, backwardFacing{1, 0, 0};
     unsigned videoFrame = 0, restartFrames = 0;
     unsigned cameraPausedFrames = 0;
     bool cameraResumed = false;
@@ -56,6 +56,8 @@ struct MovementScene final : SmokeScene
     double brakeStartedAt = -1;
     bool jumpSent = false;
     bool sawAir = false, sawLanding = false, sawBrake = false, sawBackward = false;
+    bool sawJumpClip = false, sawDiveTransition = false, sawDiveLoop = false;
+    bool sawFallForecast = false, sawLandingPrepare = false, sawLandingClip = false, sawFallLanding = false;
     bool sawTwoHands = false, sawOneHand = false, wasGrounded = false;
     bool sawWalk = false, sawRun = false, sawSprint = false;
     bool sawSlideEntry = false, sawSlideHold = false, sawSlideRecovery = false;
@@ -185,7 +187,9 @@ struct MovementScene final : SmokeScene
         switch (value)
         {
             case Phase::Waiting: return "idle"; case Phase::Accelerate: return "accelerate";
+            case Phase::OrbitContinue: return "camera_reverse_key"; case Phase::ReverseRelease: return "reverse_release";
             case Phase::Brake: return "brake"; case Phase::Backward: return "walk_backward"; case Phase::Jump: return "jump_land";
+            case Phase::LongFall: return "long_fall";
             case Phase::Wall: return "wall_glance"; case Phase::Slope: return "slope";
             case Phase::Camera: return "camera_obstruction";
             case Phase::Platform: return "moving_platform";
@@ -264,7 +268,11 @@ struct MovementScene final : SmokeScene
             {"planted", pose.planted}, {"footfall", pose.footfallSequence}, {"gait_phase", animation.normalizedPhase},
             {"limb_length_error", pose.maximumLimbLengthError},
             {"braking", state.braking}, {"backward", state.backward},
+            {"air", {{"seconds", state.airborneSeconds}, {"fall_distance", state.fallDistance},
+                {"ground_distance", state.groundDistance}, {"predicted_landing_seconds", state.predictedLandingSeconds},
+                {"landing_predicted", state.landingPredicted}, {"jump_sequence", state.jumpSequence}}},
             {"animation", {{"clip", animation.activeClip}, {"frame", animation.frame},
+                {"authoring_frame", animation.authoringFrame},
                 {"phase", animation.normalizedPhase}, {"rate", animation.playbackRate},
                 {"sprint_reference_frame", animation.sprintReferenceFrame},
                 {"contacts", animation.contactWeights}, {"mode", static_cast<unsigned>(animation.mode)}}},
@@ -314,7 +322,7 @@ struct MovementScene final : SmokeScene
                 "Production terrain initialization failed; see the engine log");
         require(character.error().empty(), "Movement character error: " + character.error());
         require(character.meshCount() == 15, "Movement scene lost character meshes");
-        require(std::chrono::steady_clock::now() - started < std::chrono::seconds(140),
+        require(std::chrono::steady_clock::now() - started < std::chrono::seconds(180),
                 "Bounded movement scenario timed out");
         ++frame;
         for (auto& item : boxes) if (item.moving)
@@ -339,7 +347,6 @@ struct MovementScene final : SmokeScene
         }
         LocomotionInput input;
         input.collisionReady = fixturesReady->load(std::memory_order_acquire);
-        input.referenceForward = {1, 0, 0};
         sample(state, pose);
         switch (phase)
         {
@@ -359,11 +366,13 @@ struct MovementScene final : SmokeScene
                     const std::string selected = std::getenv("ENDURANCE_SMOKE_START_PHASE") ?
                         std::getenv("ENDURANCE_SMOKE_START_PHASE") : "all";
                     if (!terrainMode && selected == "hands") next = Phase::TwoHands;
+                    if (!terrainMode && selected == "air") next = Phase::Jump;
+                    if (!terrainMode && selected == "backward") next = Phase::Backward;
                     enter(next);
                 }
                 break;
             case Phase::Accelerate:
-                phaseEntry = false; input.wishMove = {1, 0, 0};
+                input.movePressed = phaseEntry; phaseEntry = false; input.wishMove = {1, 0, 0};
                 if (phaseSeconds >= 15.5)
                 {
                     require(state.velocity.x > 38.0f && state.velocity.x <= 40.1f,
@@ -378,42 +387,75 @@ struct MovementScene final : SmokeScene
                     require(sprintFov > idleFov + 5, "Running speed did not widen the actual camera field of view");
                     report["idle_fov"] = idleFov; report["sprint_fov"] = sprintFov;
                     capture("sprint", false);
+                    enter(Phase::OrbitContinue);
+                }
+                break;
+            case Phase::OrbitContinue:
+                // A camera turned toward the runner makes S point in the
+                // current travel direction. The controller receives that
+                // world-space wish, never a hard-coded "S means brake" flag.
+                if (phaseEntry)
+                {
+                    character.cameraYaw += 180;
+                    input.movePressed = true;
+                    phaseEntry = false;
+                }
+                input.wishMove = {1, 0, 0};
+                require(!state.braking && !state.backward && state.velocity.x > 38,
+                        "Camera-relative aligned input incorrectly braked or reversed the runner");
+                if (phaseSeconds > .7)
+                {
+                    report["camera_relative_continue"] = true;
+                    character.cameraYaw = 0;
                     enter(Phase::Brake);
                 }
                 break;
             case Phase::Brake:
-                phaseEntry = false; input.wishMove = {-1, 0, 0};
-                input.backwardRequested = true;
+                input.movePressed = phaseEntry; phaseEntry = false; input.wishMove = {-1, 0, 0};
                 sawBrake |= state.braking;
                 if (brakeStartedAt < 0 && state.acceleration.x < -5) brakeStartedAt = state.seconds;
                 require(brakeStartedAt >= 0 || phaseSeconds < 2, "Brake input never reached the physics task");
                 if (brakeStartedAt >= 0 && state.seconds - brakeStartedAt >= 3.5)
                 {
-                    require(std::abs(state.velocity.x) < 4, "Opposite input failed to brake running momentum");
+                    require(std::abs(state.velocity.x) < .15f && !state.backward,
+                            "Holding the brake after stopping automatically began reverse movement");
                     require(sawBrake, "Opposite input never published the braking state");
                     require(sawSlideEntry && sawSlideHold && sawSlideRecovery,
                             "Fast braking did not enter, hold and recover the authored slide");
                     report["brake_speed"] = glm::length(state.velocity);
+                    report["held_brake_stays_idle"] = true;
+                    enter(Phase::ReverseRelease);
+                }
+                break;
+            case Phase::ReverseRelease:
+                phaseEntry = false;
+                if (phaseSeconds > .3)
+                {
+                    require(glm::length(state.relativeVelocity) < .15f,
+                            "Releasing the brake failed to retain the stopped state");
                     enter(Phase::Backward);
                 }
                 break;
             case Phase::Backward:
-                if (phaseEntry) { phaseStart = state.position; phaseEntry = false; }
-                input.referenceForward = {1, 0, 0};
-                input.wishMove = {-1, 0, 0};
-                input.backwardRequested = true;
+                if (phaseEntry)
+                {
+                    phaseStart = state.position; backwardFacing = state.forward;
+                    input.movePressed = true; phaseEntry = false;
+                }
+                input.wishMove = -backwardFacing;
                 sawBackward |= state.backward;
                 if (phaseSeconds > 1.5)
                 {
-                    require(sawBackward && state.position.x < phaseStart.x - .5f,
-                            "Held reverse input did not begin walking backward after braking");
-                    require(state.forward.x > .75f && glm::length(state.relativeVelocity) < 3.0f,
+                    require(sawBackward && glm::dot(state.position - phaseStart, backwardFacing) < -.5f,
+                            "A fresh rearward press at idle did not begin walking backward");
+                    require(glm::dot(state.forward, backwardFacing) > .75f && glm::length(state.relativeVelocity) < 3.0f,
                             "Backward walking turned the actor around or exceeded its walk speed");
                     require(character.animationDiagnostics().mode == CharacterAnimationMode::Backward,
                             "Backward movement did not select the backward clip");
                     report["backward_speed"] = glm::length(state.relativeVelocity);
                     capture("walk_backward", false);
-                    enter(Phase::Jump);
+                    enter(std::getenv("ENDURANCE_SMOKE_START_PHASE") &&
+                        std::string(std::getenv("ENDURANCE_SMOKE_START_PHASE")) == "backward" ? Phase::Restart : Phase::Jump);
                 }
                 break;
             case Phase::Jump:
@@ -426,18 +468,50 @@ struct MovementScene final : SmokeScene
                     sawAir |= !state.grounded && state.velocity.y > 1;
                     sawLanding |= sawAir && state.grounded;
                     landingImpact = std::max(landingImpact, state.lastLandingImpact);
+                    const auto animation = character.animationDiagnostics();
+                    sawJumpClip |= animation.activeClip.find("Leap_of_Faith") != std::string::npos;
                 }
                 if (phaseSeconds > 2.2)
                 {
                     require(sawAir && sawLanding && jumpApex > 1, "Jump/airborne/landing sequence was not completed");
                     require(state.landingSequence > 0 && landingImpact > 1,
                             "Persistent landing feedback was lost between rendered frames");
+                    require(sawJumpClip, "A short jump never selected the authored Leap_of_Faith action");
                     report["jump_apex"] = jumpApex; report["landing_impact"] = landingImpact;
                     report["landing_sequence"] = state.landingSequence;
                     capture("landing", false);
+                    enter(Phase::LongFall);
+                }
+                break;
+            case Phase::LongFall:
+            {
+                if (phaseEntry) { reset({0, 180, 70}); phaseEntry = false; }
+                const auto animation = character.animationDiagnostics();
+                sawDiveTransition |= animation.mode == CharacterAnimationMode::DiveTransition;
+                sawDiveLoop |= animation.mode == CharacterAnimationMode::Dive;
+                sawFallForecast |= !state.grounded && state.landingPredicted &&
+                    state.predictedLandingSeconds > 0 && state.predictedLandingSeconds < 1.05f;
+                sawLandingPrepare |= animation.mode == CharacterAnimationMode::LandingPrepare;
+                sawLandingClip |= animation.mode == CharacterAnimationMode::Landing;
+                sawFallLanding |= phaseSeconds > 1 && state.grounded;
+                if (state.grounded && animation.mode == CharacterAnimationMode::Landing)
+                    for (const auto& foot : pose.feetWorld)
+                        require(foot.y > state.position.y - .15f,
+                                "An authored landing drove the feet through the ground");
+                if (phaseSeconds > 5.8)
+                {
+                    require(sawDiveTransition && sawDiveLoop,
+                            "A long fall did not transition into the head-first authored loop");
+                    require(sawFallForecast && sawLandingPrepare && sawLandingClip && sawFallLanding,
+                            "Long-fall anticipation, authored recovery or real ground contact was missing");
+                    report["long_fall_dive_loop"] = true;
+                    report["landing_anticipated"] = true;
+                    report["authored_landing"] = true;
+                    capture("long_fall_landing", false);
                     enter(Phase::Wall);
                 }
                 break;
+            }
             case Phase::Wall:
                 if (phaseEntry) { reset({10, 0, 27}); phaseEntry = false; }
                 input.wishMove = glm::normalize(glm::vec3(1, 0, .3f));
@@ -548,7 +622,7 @@ struct MovementScene final : SmokeScene
                     require(state.grounded && coverage.ready && coverage.residentChunks > 0,
                             "Generated terrain did not publish real ready collision under the moving actor");
                     require(state.position.x - phaseStart.x > 5, "Actor failed to move on generated terrain");
-                    require(pose.footfallSequence > 0,
+                    require(pose.footfallSequence > 0 && sawWalk && sawRun,
                             "Terrain movement advanced the actor without its authored gait");
                     report["terrain_collision_ready"] = coverage.ready;
                     report["terrain_collision_chunks"] = coverage.residentChunks;

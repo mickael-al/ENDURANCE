@@ -62,6 +62,18 @@ void validate(const CharacterAnimation& player, const Skeleton& skeleton)
         for (unsigned col = 0; col < 4; ++col)
             for (unsigned row = 0; row < 4; ++row)
                 require(std::isfinite(matrix[col][row]), "Non-finite authored pose");
+    for (const auto* name : {"J_Bip_L_LowerLeg", "J_Bip_L_Foot", "J_Bip_R_LowerLeg", "J_Bip_R_Foot"})
+    {
+        const auto found = skeleton.nameToID.find(name);
+        if (found == skeleton.nameToID.end()) continue;
+        const int bone = found->second, parent = skeleton.bones[bone].parent;
+        if (parent < 0) continue;
+        const float reference = glm::distance(glm::vec3(skeleton.bones[bone].bindPose[3]),
+            glm::vec3(skeleton.bones[parent].bindPose[3]));
+        const float length = glm::distance(glm::vec3(player.pose()[bone][3]), glm::vec3(player.pose()[parent][3]));
+        require(std::abs(length - reference) < (std::max)(.02f, reference * .002f),
+            "Aerial sampling or transition stretched a leg");
+    }
 }
 }
 
@@ -102,6 +114,17 @@ int main()
             require(d.activeClip.find("Arise") == std::string::npos, "Unused Arise was selected");
         }
         require(idleClips.size() == 2 && sawLook && returnedFromLook, "Random idle / delayed look-around incomplete");
+        CharacterAnimation idleBlend;
+        idleBlend.settings.idleLookDelay = 1.0f;
+        require(idleBlend.bind(skeleton, clips), "Idle blend fixture bind failed");
+        step(idleBlend, ground(), 1.22f);
+        require(idleBlend.diagnostics().mode == CharacterAnimationMode::LookAround &&
+            idleBlend.diagnostics().blendWeight < .6f, "Idle transition did not last 2.5 times longer");
+        step(idleBlend, ground(), .36f);
+        require(idleBlend.diagnostics().blendWeight > .99f, "Idle transition did not finish");
+        step(idleBlend, ground(8), .23f);
+        require(idleBlend.diagnostics().mode == CharacterAnimationMode::Run &&
+            idleBlend.diagnostics().blendWeight > .99f, "Long idle blend slowed the response to movement");
 
         for (const auto& example : std::vector<std::pair<float, const char*>>{{2, "Quick_Walk"}, {8, "Running"}, {22, "Lean_Forward_Sprint"}})
         {
@@ -111,8 +134,40 @@ int main()
         }
         auto backwards = ground(2); backwards.backward = true;
         player.reset(); step(player, backwards, 1);
-        require(player.diagnostics().activeClip.find("Walk_Backward") != std::string::npos, "Backward state uses a forward clip");
+        require(player.diagnostics().mode == CharacterAnimationMode::Backward &&
+            player.diagnostics().activeClip.find("Idle_") != std::string::npos,
+            "Frozen backward clip was not replaced by a safe upright idle");
+        const glm::vec3 backwardUp = glm::normalize(glm::vec3(
+            player.pose()[skeleton.nameToID.at("J_Bip_C_Head")][3] -
+            player.pose()[skeleton.nameToID.at("J_Bip_C_Hips")][3]));
+        require(backwardUp.y > .6f, "Backward fallback still lies horizontally");
         require(!player.warnings().empty(), "Frozen exported backward pose was not reported");
+
+        // A genuinely animated replacement must be selected automatically;
+        // the fallback is an asset-quality guard, not a permanent disabled state.
+        auto animatedBackwardClips = clips;
+        const auto run = std::find_if(clips.begin(), clips.end(), [](const Animation& clip) {
+            return clip.name.find("Running") != std::string::npos;
+        });
+        require(run != clips.end(), "Backward replacement fixture has no animated source");
+        bool replacedBackward = false;
+        for (auto& clip : animatedBackwardClips)
+            if (clip.name.find("Walk_Backward") != std::string::npos)
+            {
+                const auto name = clip.name;
+                clip = *run; clip.name = name;
+                replacedBackward = true;
+            }
+        CharacterAnimation animatedBackward;
+        require(replacedBackward && animatedBackward.bind(skeleton, animatedBackwardClips),
+            "Animated backward fixture failed to bind");
+        step(animatedBackward, backwards, .4f);
+        const auto backwardFirst = animatedBackward.pose();
+        step(animatedBackward, backwards, .2f);
+        require(animatedBackward.diagnostics().activeClip.find("Walk_Backward") != std::string::npos &&
+            animatedBackward.diagnostics().mode == CharacterAnimationMode::Backward &&
+            difference(backwardFirst, animatedBackward.pose()) > .01f,
+            "A re-exported animated backward action was incorrectly disabled");
 
         // Rotating the character or camera does not restart the running clock.
         CharacterAnimation turned, straight;
@@ -139,7 +194,8 @@ int main()
             if (d.sprintReferenceFrame > 33.5f && d.contactWeights[1] > .3f) rightBefore = true;
             if (d.sprintReferenceFrame < 4.5f && d.contactWeights[1] > .3f) rightAfter = true;
             fastContact |= d.playbackRate > 2.4f;
-            slowFlight |= d.playbackRate < 1.02f && d.sprintReferenceFrame > 26 && d.sprintReferenceFrame < 30;
+            slowFlight |= std::abs(d.playbackRate - 1.0f / 1.5f) < .01f &&
+                d.sprintReferenceFrame > 26 && d.sprintReferenceFrame < 30;
             validate(player, skeleton);
         }
         require(rightBefore && rightAfter && fastContact && slowFlight,
@@ -216,14 +272,115 @@ int main()
         player.update(ground(4.6f), .01f);
         require(player.diagnostics().mode == CharacterAnimationMode::RunToWalk, "Coasting through walk tier skipped transition");
 
-        // Missing airborne clips preserve the last authored pose, rather than
-        // resurrecting the removed procedural jump/fall animation.
-        player.reset(); step(player, ground(12), .5f);
-        const auto takeoff = player.pose();
-        auto air = ground(12); air.grounded = false; air.mode = LocomotionMode::Airborne;
-        step(player, air, 1);
-        require(player.diagnostics().mode == CharacterAnimationMode::Airborne && difference(takeoff, player.pose()) < .0001f,
-            "Airborne state invented a procedural pose");
+        // A short physical jump is interruptible: takeoff comes from Leap,
+        // but the controller prepares feet-down instead of forcing its full
+        // 3-second acrobatic sequence into a sub-second flight.
+        player.reset(); step(player, ground(3), .5f);
+        auto air = ground(3); air.grounded = false; air.mode = LocomotionMode::Airborne;
+        air.jumpSequence = 1; air.takeoffSpeed = 3;
+        bool sawTakeoff = false, sawPrepare = false, sawFlip = false;
+        for (int i = 0; i < 100; ++i)
+        {
+            air.airborneSeconds = float(i) / 120;
+            air.velocity.y = 7.5f - 18 * air.airborneSeconds;
+            air.landingPredicted = true;
+            air.predictedLandingSeconds = (std::max)(0.0f, 5.0f / 6 - air.airborneSeconds);
+            player.update(air, 1.0f / 120);
+            sawTakeoff |= player.diagnostics().mode == CharacterAnimationMode::Takeoff;
+            sawPrepare |= player.diagnostics().mode == CharacterAnimationMode::LandingPrepare;
+            sawFlip |= player.diagnostics().mode == CharacterAnimationMode::Flip;
+            validate(player, skeleton);
+        }
+        require(sawTakeoff && sawPrepare && !sawFlip, "Short jump missed takeoff or attempted a full backflip");
+        auto landed = ground(3); landed.jumpSequence = 1; landed.landingSequence = 1;
+        player.update(landed, 1.0f / 120);
+        require(player.diagnostics().mode == CharacterAnimationMode::Landing,
+            "Physical landing did not select upright authored recovery");
+        step(player, landed, .6f);
+        require(player.diagnostics().mode == CharacterAnimationMode::Walk, "Landing did not return to locomotion");
+
+        // Open-air running leaps can complete the backflip and fall flat;
+        // falling from a ledge uses the crouch/dive sequence directly.
+        player.reset(); step(player, ground(20), .3f);
+        air = ground(20); air.grounded = false; air.mode = LocomotionMode::Airborne;
+        air.jumpSequence = 2; air.takeoffSpeed = 20; air.velocity.y = 7.5f;
+        sawFlip = false; bool sawFlat = false;
+        const int hipsIndex = skeleton.nameToID.at("J_Bip_C_Hips");
+        for (int i = 0; i < 300; ++i)
+        {
+            air.airborneSeconds = float(i) / 120;
+            air.velocity.y = 7.5f - 18 * air.airborneSeconds;
+            player.update(air, 1.0f / 120);
+            sawFlip |= player.diagnostics().mode == CharacterAnimationMode::Flip;
+            sawFlat |= player.diagnostics().mode == CharacterAnimationMode::Fall;
+            if (i > 30)
+                require(glm::distance(glm::vec3(player.pose()[hipsIndex][3]),
+                    glm::vec3(skeleton.bones[hipsIndex].bindPose[3])) < .01f,
+                    "Authored aerial root travel was added to physical flight");
+            validate(player, skeleton);
+        }
+        require(sawFlip && sawFlat, "Open running leap did not use its acrobatic/flat fall segments");
+
+        player.reset(); step(player, ground(), .2f);
+        air = ground(); air.grounded = false; air.mode = LocomotionMode::Airborne;
+        bool sawDiveTransition = false, sawDive = false, crossedDiveSeam = false;
+        float previousDiveFrame = 0;
+        previousPose = player.pose();
+        for (int i = 0; i < 600; ++i)
+        {
+            air.airborneSeconds = float(i) / 120;
+            air.velocity.y = -18 * air.airborneSeconds;
+            air.fallDistance = 9 * air.airborneSeconds * air.airborneSeconds;
+            player.update(air, 1.0f / 120);
+            const auto& d = player.diagnostics();
+            sawDiveTransition |= d.mode == CharacterAnimationMode::DiveTransition;
+            sawDive |= d.mode == CharacterAnimationMode::Dive;
+            if (d.mode == CharacterAnimationMode::DiveTransition)
+                require(d.authoringFrame <= 96.001f, "Dive transition sampled beyond the exported endpoint");
+            if (d.mode == CharacterAnimationMode::Dive && previousDiveFrame > 20 && d.authoringFrame < 1)
+            {
+                crossedDiveSeam = true;
+                for (int foot : {leftFoot, rightFoot})
+                    require(glm::distance(glm::vec3(player.pose()[foot][3]), glm::vec3(previousPose[foot][3])) < 3.0f,
+                        "Short dive loop jumps at its seam");
+            }
+            previousDiveFrame = d.authoringFrame;
+            previousPose = player.pose();
+            validate(player, skeleton);
+        }
+        require(sawDiveTransition && sawDive && crossedDiveSeam, "Long drop did not enter and smoothly loop the dive");
+        air.landingPredicted = true; air.predictedLandingSeconds = .55f; air.groundDistance = 15;
+        step(player, air, .25f);
+        require(player.diagnostics().mode == CharacterAnimationMode::LandingPrepare &&
+            player.diagnostics().authoringFrame <= 32.001f,
+            "Approaching ground did not interrupt the head-first dive with an upright crouch");
+        const int headIndex = skeleton.nameToID.at("J_Bip_C_Head");
+        require(player.pose()[headIndex][3].y > player.pose()[hipsIndex][3].y,
+            "Landing preparation is still head-first");
+        air.landingPredicted = false; air.predictedLandingSeconds = -1;
+        step(player, air, .5f);
+        require(player.diagnostics().mode != CharacterAnimationMode::LandingPrepare,
+            "A vanished landing surface left the fall permanently in preparation");
+        landed = ground(); landed.landingSequence = 1;
+        step(player, landed, .12f);
+        require(player.diagnostics().mode == CharacterAnimationMode::Landing &&
+            player.pose()[headIndex][3].y > player.pose()[hipsIndex][3].y,
+            "An unexpected physical impact remained head-first");
+        step(player, landed, .6f);
+        require(player.diagnostics().mode == CharacterAnimationMode::Idle, "Landing recovery never ended");
+
+        // The fallback is retained for characters which have no aerial clips.
+        auto groundOnly = clips;
+        groundOnly.erase(std::remove_if(groundOnly.begin(), groundOnly.end(), [](const Animation& clip) {
+            return clip.name.find("Leap_of_Faith") != std::string::npos || clip.name.find("Dive_Down_and_Land") != std::string::npos;
+        }), groundOnly.end());
+        CharacterAnimation fallback;
+        require(fallback.bind(skeleton, groundOnly), "Ground-only fixture failed");
+        step(fallback, ground(12), .5f); const auto takeoff = fallback.pose();
+        air = ground(12); air.grounded = false; air.mode = LocomotionMode::Airborne;
+        step(fallback, air, 1);
+        require(fallback.diagnostics().mode == CharacterAnimationMode::Airborne && difference(takeoff, fallback.pose()) < .0001f,
+            "Missing airborne actions fabricated an unsupported pose");
 
         // Root movement can be nonlinear; remove it without deleting the
         // vertical Hips motion or changing the child limb's length.
@@ -251,7 +408,7 @@ int main()
         require(std::abs(hips.x) < .0001f && std::abs(hips.y - 1.2f) < .0001f &&
             std::abs(glm::length(child - hips) - 1) < .0001f,
             "In-place conversion removed vertical bounce or altered limb lengths");
-        std::puts("Authored animation: real FBX, idle variation, gait tiers, phase continuity, wrapped sprint contacts, slide hold/recovery and airborne fallback passed.");
+        std::puts("Authored animation: real FBX, longer idle blends, sprint contact/flight timing, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
         return 0;
     }
     catch (const std::exception& error)

@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <vector>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/constants.hpp>
 
 using namespace EnduranceCharacter;
 namespace
@@ -111,7 +112,7 @@ public:
     }
 };
 void run(Locomotion& c, World& world, LocomotionInput input, unsigned frames, float dt = 1.0f / 120)
-{ for (unsigned i = 0; i < frames; ++i) { world.advance(dt); c.step(dt, input, world); } }
+{ for (unsigned i = 0; i < frames; ++i) { world.advance(dt); c.step(dt, input, world); input.movePressed = false; } }
 World floor()
 { World w; w.add({0, 0, 0}, {0, 1, 0}); return w; }
 
@@ -163,28 +164,76 @@ void brakingBackwardAndSmoothTurning()
     require(c.state().velocity.z > 3.3f && c.state().velocity.z < 3.6f,
         "The first half-second must respond promptly without skipping the walking range");
     c.reset({0, .006f, 0}, {0, 0, 40}, false);
-    input.wishMove = {0, 0, -1}; input.backwardRequested = true;
-    input.referenceForward = {0, 0, 1};
+    input.wishMove = {0, 0, -1}; input.movePressed = true;
     run(c, world, input, 60);
     require(c.state().braking && !c.state().backward && near(c.state().velocity.z, 27, .02f),
         "Opposite input must brake actual forward momentum before reversing");
     require(glm::dot(c.state().forward, glm::vec3(0, 0, 1)) > .999f,
         "Braking must hold the body's facing instead of turning to the reverse input");
     run(c, world, input, 240);
-    require(!c.state().braking && c.state().backward && near(c.state().velocity.z, -2.3f, .02f),
-        "Held backward input must become a capped backward walk after stopping");
-    require(glm::dot(c.state().forward, input.referenceForward) > .999f,
-        "Backward walking must face the camera reference instead of its velocity");
+    require(!c.state().braking && !c.state().backward && glm::length(c.state().velocity) < .001f &&
+        c.state().inputAmount == 0.0f, "Holding a brake must settle in idle without starting a backward walk");
+    const auto stopped = c.state().position;
+    input.movePressed = false;
+    run(c, world, input, 240);
+    require(glm::length(c.state().position - stopped) < .001f && !c.state().backward,
+        "Held brake crept or reversed after reaching idle");
+    run(c, world, {}, 1); // A fresh rearward press after idle starts backward walking.
+    input.movePressed = true; run(c, world, input, 120);
+    require(c.state().backward && near(c.state().velocity.z, -2.3f, .02f),
+        "A fresh rearward press at idle must start the capped backward walk");
+    require(c.state().forward.z > .999f,
+        "Backward walking must retain the character facing instead of turning to its velocity");
     run(c, world, {}, 60);
     require(glm::length(c.state().relativeVelocity) < .01f,
         "Releasing a walking input must settle promptly instead of drifting");
     require(c.state().forward.z > .999f, "Coasting backward must not rotate the body through 180 degrees");
 
     c.reset({0, .006f, 0}, {0, 0, 2.3f}, false);
-    input = {}; input.wishMove = {0, 0, -1}; input.backwardRequested = true;
+    input = {}; input.wishMove = {0, 0, -1}; input.movePressed = true;
     run(c, world, input, 1);
     require(c.state().braking && c.state().velocity.z > 0 && c.state().forward.z > .999f,
         "Low-speed reversal must still use a short brake instead of snapping velocity");
+
+    // The caller maps all four keys through the camera first. In particular S
+    // with the camera turned 180 degrees produces the same +Z intention as W
+    // behind the character; it must preserve a forward sprint, not cap/reverse it.
+    for (float angle : {0.0f, glm::half_pi<float>(), glm::pi<float>(), -glm::half_pi<float>()})
+    {
+        const glm::vec3 cameraForward(std::sin(angle), 0, std::cos(angle));
+        const glm::vec3 cameraRight(std::cos(angle), 0, -std::sin(angle));
+        const glm::vec3 ahead(0, 0, 1);
+        input = {}; input.wishMove = cameraForward * glm::dot(ahead, cameraForward) +
+            cameraRight * glm::dot(ahead, cameraRight); input.movePressed = true;
+        c.reset({0, .006f, 0}, {0, 0, 40}, false); run(c, world, input, 60);
+        require(!c.state().braking && !c.state().backward && c.state().velocity.z > 39.9f,
+            "Camera-relative forward travel was mistaken for a braking/backward key");
+        input.wishMove = -input.wishMove; input.movePressed = true;
+        run(c, world, input, 300);
+        require(!c.state().backward && glm::length(c.state().relativeVelocity) < .001f,
+            "An opposite camera-relative direction must stop and wait for another press");
+    }
+    // Edge consumption must not depend on how many fixed ticks a render/input
+    // update spans, and a press during braking is not a queued reverse command.
+    for (float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+    {
+        World frameWorld = floor(); Locomotion frameController;
+        frameController.reset({0, .006f, 0}, {0, 0, 20}, false);
+        input = {}; input.wishMove = {0, 0, -1}; input.movePressed = true;
+        run(frameController, frameWorld, input, static_cast<unsigned>(std::lround(2 / dt)), dt);
+        require(!frameController.state().backward && glm::length(frameController.state().velocity) < .001f,
+            "A substep replayed the braking press as a fresh reversal");
+        run(frameController, frameWorld, {}, 1, dt);
+        run(frameController, frameWorld, input, static_cast<unsigned>(std::lround(1 / dt)), dt);
+        require(frameController.state().backward && near(frameController.state().velocity.z, -2.3f),
+            "Fresh reverse input was lost at a different update frequency");
+    }
+
+    c.reset({0, .006f, 0}, {20, 0, 0}, false);
+    input = {}; input.wishMove = {-1, 0, 0}; input.movePressed = true;
+    run(c, world, input, 300);
+    require(glm::length(c.state().velocity) < .001f && !c.state().backward,
+        "A lateral brake resumed movement when physical velocity and visual facing differed");
 
     Locomotion lowRate, highRate; World lowWorld = floor(), highWorld = floor();
     lowRate.reset({0, .006f, 0}, {0, 0, 40}, false);
@@ -257,6 +306,82 @@ void slopesAirAndPlatforms()
     c.reset({0, .006f, .9f}, {0, 0, 30}, false); run(c, crest, {}, 4);
     require(!c.state().grounded && c.state().position.y > -.05f,
         "Highspeed crest must allow launch instead ofinfinite downwardgroundadhesion");
+}
+
+void airborneTelemetryAndPrediction()
+{
+    World flat = floor(); Locomotion c;
+    c.reset({0, .006f, 0}, {8, 0, 0}, false);
+    LocomotionInput jump; jump.jumpPressed = true;
+    c.step(1.0f / 120, jump, flat);
+    require(c.state().jumpSequence == 1 && !c.state().grounded &&
+        c.state().airborneSeconds > 0 && near(c.state().takeoffSpeed, 8),
+        "Intentional takeoff did not publish its persistent event and horizontal speed");
+    require(c.state().velocity.y > 0 && c.state().landingPredicted &&
+        c.state().predictedLandingSeconds > .7f && c.state().predictedLandingSeconds < .9f,
+        "A short ascending jump did not announce its future ground early enough for animation planning");
+    run(c, flat, {}, 42);
+    require(c.state().jumpSequence == 1 && c.state().airborneSeconds > .35f &&
+        c.state().fallDistance < .01f, "Rising flight was mistaken for a fall or repeated a jump event");
+    run(c, flat, {}, 25);
+    require(c.state().velocity.y < 0 && c.state().fallDistance > .1f &&
+        c.state().landingPredicted && c.state().predictedLandingSeconds > 0 &&
+        c.state().predictedLandingSeconds < .4f && c.state().groundDistance > 0,
+        "Descending jump did not predict its nearby physical landing");
+    run(c, flat, {}, 80);
+    require(c.state().grounded && c.state().airborneSeconds == 0 && !c.state().landingPredicted &&
+        c.state().predictedLandingSeconds < 0 && c.state().groundDistance < 0 && c.state().landingSequence == 1,
+        "Landing retained stale airborne prediction data or lost its event");
+
+    // A future floor on the ballistic path can be absent directly beneath the
+    // current feet. Prediction must follow the flight rather than one down ray.
+    World ahead;
+    auto& shelf = ahead.add({0, 0, 0}, {0, 1, 0}); shelf.lo.x = 3.5f; shelf.hi.x = 8;
+    c.reset({0, 3, 0}, {12, -4, 0}, false); c.step(1.0f / 120, {}, ahead);
+    require(c.state().landingPredicted && c.state().predictedLandingSeconds > .3f &&
+        c.state().predictedLandingSeconds < .5f && c.state().jumpSequence == 0,
+        "Ballistic landing prediction missed an approaching shelf or invented an intentional jump");
+
+    World blocked = floor(); blocked.add({1, 0, 0}, {-1, 0, 0});
+    c.reset({0, 6, 0}, {20, -10, 0}, false); c.step(1.0f / 120, {}, blocked);
+    require(!c.state().landingPredicted,
+        "Landing prediction looked through a wall to an unreachable future floor");
+    World ceiling = floor(); ceiling.add({0, 2.5f, 0}, {0, -1, 0});
+    c.reset({0, .3f, 0}, {0, 7.5f, 0}, false); c.step(1.0f / 120, {}, ceiling);
+    require(!c.state().landingPredicted, "A ceiling was accepted as a landing surface");
+
+    c.reset({0, 3, 0}, {0, -8, 0}, false); c.step(1.0f / 120, {}, flat);
+    require(c.state().landingPredicted, "Expected a near-floor landing forecast before streaming test");
+    const auto beforePause = c.state();
+    LocomotionInput waiting; waiting.collisionReady = false; c.step(.1f, waiting, flat);
+    require(!c.state().landingPredicted && c.state().predictedLandingSeconds < 0 &&
+        c.state().airborneSeconds == beforePause.airborneSeconds && c.state().position == beforePause.position,
+        "Streaming pause left a stale landing forecast or advanced the flight clock");
+    c.step(1.0f / 120, {}, flat);
+    require(c.state().landingPredicted, "Fresh collision data did not restore the landing forecast");
+    flat.planes[0].alive = false;
+    run(c, flat, {}, 4);
+    require(!c.state().landingPredicted && c.state().predictedLandingSeconds < 0,
+        "A removed terrain surface survived beyond the bounded prediction refresh interval");
+    c.reset({0, 100, 0}, {0, 0, 0}, false);
+    require(!c.state().landingPredicted && c.state().airborneSeconds == 0 && c.state().fallDistance == 0,
+        "Teleport/reset retained an earlier fall or upcoming landing");
+
+    World empty; run(c, empty, {}, 120);
+    require(empty.sweeps <= 500 && !c.state().landingPredicted &&
+        near(c.state().airborneSeconds, 1, .0001f) && c.state().fallDistance > 8.9f,
+        "Empty-space prediction exceeded its fixed query budget or lost fall telemetry");
+    for (float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+    {
+        World frameWorld = floor(); Locomotion frameController;
+        frameController.reset({0, 12, 0}, {0, -10, 0}, false);
+        run(frameController, frameWorld, {}, static_cast<unsigned>(std::lround(.5f / dt)), dt);
+        require(near(frameController.state().airborneSeconds, .5f, .0001f) &&
+            frameController.state().landingPredicted &&
+            frameController.state().predictedLandingSeconds > .2f &&
+            frameController.state().predictedLandingSeconds < .3f,
+            "Air clock or approaching landing depends on the input frame rate");
+    }
 }
 
 void streamingAndInvalidInputs()
@@ -349,8 +474,8 @@ int main()
     try
     {
         accelerationAndMomentum(); collisionAndNoCharge(); brakingBackwardAndSmoothTurning();
-        slopesAirAndPlatforms(); streamingAndInvalidInputs(); hands();
-        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking/backward, smooth steering, CCD/sliding, slopes, air, platforms, streaming, hands, finite guards\n";
+        slopesAirAndPlatforms(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
+        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking/backward, smooth steering, CCD/sliding, slopes, bounded landing prediction, platforms, streaming, hands, finite guards\n";
     }
     catch (const std::exception& e) { std::cerr << "Character locomotion failed: " << e.what() << '\n'; return 1; }
 }

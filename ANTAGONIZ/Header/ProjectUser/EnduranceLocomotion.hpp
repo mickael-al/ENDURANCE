@@ -23,22 +23,22 @@ struct LocomotionSettings
     float idleSpeed = .12f, spawnSearchAbove = 4096.0f, spawnSearchBelow = 4096.0f;
     float handReach = .44f, handSpacing = .34f, ledgeSearchDistance = .72f;
     float maximumGrabSpeed = 55.0f;
+    float landingPredictionHorizon = 1.0f, landingPredictionInterval = 1.0f / 30.0f;
 };
 
 struct LocomotionInput
 {
     // World-space desired movement, horizontal; magnitude is analog input.
     glm::vec3 wishMove{0.0f};
-    // Backward input is explicit: rotating the camera must not turn an ordinary
-    // forward run into a backwards clip. Reference is the smoothed camera yaw.
-    glm::vec3 referenceForward{0.0f, 0.0f, 1.0f};
     glm::vec3 aimDirection{0.0f, 0.0f, 1.0f};
     std::array<glm::vec3, 2> poseFootProbePositions{{glm::vec3(0), glm::vec3(0)}};
     std::array<bool, 2> poseFootProbeLocked{{false, false}};
     std::array<Ge::SurfaceAnchor, 2> poseFootProbeAnchors;
     glm::vec3 poseProbeReferencePosition{0.0f};
     bool usePoseFootProbes = false;
-    bool aiming = false, backwardRequested = false, jumpPressed = false;
+    // A new directional press may start a backward walk only near idle. A held
+    // braking input never becomes a reverse command just because speed reaches 0.
+    bool aiming = false, movePressed = false, jumpPressed = false;
     bool grabHeld = false, releasePressed = false;
     // Terrain streaming owns this gate. False preserves momentum while waiting,
     // and never advances or charges the character through missing geometry.
@@ -71,11 +71,16 @@ struct LocomotionState
     float inputAmount = 0.0f;
     float landingImpact = 0.0f, wallImpact = 0.0f;
     float lastLandingImpact = 0.0f;
+    float airborneSeconds = 0.0f, fallDistance = 0.0f, takeoffSpeed = 0.0f;
+    // Negative distance/time means no usable upcoming landing. Prediction is
+    // advisory animation data; the swept capsule remains the physical authority.
+    float groundDistance = -1.0f, predictedLandingSeconds = -1.0f;
+    bool landingPredicted = false;
     Ge::SurfaceHit support;
     std::array<HandContact, 2> hands;
     std::array<FootProbe, 2> footProbes;
     LocomotionMode mode = LocomotionMode::WaitingForCollision;
-    std::uint64_t sequence = 0, landingSequence = 0;
+    std::uint64_t sequence = 0, landingSequence = 0, jumpSequence = 0;
     double seconds = 0.0;
 };
 
@@ -100,10 +105,15 @@ private:
     void acquireHands(Ge::CharacterSurfaceQuery& query);
     void updateHands(float dt, Ge::CharacterSurfaceQuery& query);
     void probes(const LocomotionInput& input, Ge::CharacterSurfaceQuery& query);
+    void updateAirborne(float dt, bool previouslyGrounded, Ge::CharacterSurfaceQuery& query);
+    void clearLandingPrediction();
     bool hanging() const { return m_state.hands[0].valid || m_state.hands[1].valid; }
     LocomotionState m_state;
     float m_accumulator = 0.0f, m_groundGrace = 0.0f, m_grabCooldown = 0.0f;
+    float m_airPeak = 0.0f, m_predictionAge = 0.0f;
+    glm::vec3 m_predictionPoint{0.0f}, m_predictionVelocity{0.0f};
     bool m_spawnPending = true;
-    bool m_pendingJump = false, m_pendingRelease = false;
+    bool m_pendingJump = false, m_pendingRelease = false, m_pendingMovePress = false;
+    bool m_inputWasActive = false, m_reverseNeedsPress = false;
 };
 }

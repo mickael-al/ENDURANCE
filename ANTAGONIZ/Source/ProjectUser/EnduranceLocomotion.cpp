@@ -70,7 +70,10 @@ void Locomotion::reset(const glm::vec3& feet, const glm::vec3& velocity, bool fi
     m_state.mode = findGround ? LocomotionMode::WaitingForCollision : LocomotionMode::Airborne;
     m_spawnPending = findGround;
     m_accumulator = m_groundGrace = m_grabCooldown = 0.0f;
-    m_pendingJump = m_pendingRelease = false;
+    m_pendingJump = m_pendingRelease = m_pendingMovePress = false;
+    m_inputWasActive = m_reverseNeedsPress = false;
+    m_airPeak = m_state.position.y;
+    clearLandingPrediction();
 }
 
 bool Locomotion::spawn(Ge::CharacterSurfaceQuery& query)
@@ -128,8 +131,11 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
     settings.handSpacing = bounded(settings.handSpacing, .34f, .1f, settings.height * .4f);
     settings.ledgeSearchDistance = bounded(settings.ledgeSearchDistance, .72f, .1f, 2);
     settings.maximumGrabSpeed = bounded(settings.maximumGrabSpeed, 55, 1, 150);
+    settings.landingPredictionHorizon = bounded(settings.landingPredictionHorizon, 1, .2f, 2);
+    settings.landingPredictionInterval = bounded(settings.landingPredictionInterval, 1.0f / 30, 1.0f / 60, .1f);
     m_pendingJump |= input.jumpPressed;
     m_pendingRelease |= input.releasePressed;
+    m_pendingMovePress |= input.movePressed;
     m_state.landingImpact = m_state.wallImpact = 0;
     m_state.wallNormal = glm::vec3(0);
     m_state.aiming = input.aiming;
@@ -146,7 +152,9 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
         m_state.braking = false;
         m_state.inputAmount = 0.0f;
         m_accumulator = 0;
-        m_pendingJump = m_pendingRelease = false;
+        m_pendingJump = m_pendingRelease = m_pendingMovePress = false;
+        m_inputWasActive = finite(input.wishMove) && glm::length(horizontal(input.wishMove)) > .001f;
+        clearLandingPrediction();
         ++m_state.sequence;
         return;
     }
@@ -157,7 +165,8 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
         LocomotionInput next = input;
         next.jumpPressed = m_pendingJump;
         next.releasePressed = m_pendingRelease;
-        m_pendingJump = m_pendingRelease = false;
+        next.movePressed = m_pendingMovePress;
+        m_pendingJump = m_pendingRelease = m_pendingMovePress = false;
         tick(settings.fixedSeconds, next, query);
         m_accumulator = (std::max)(0.0f, m_accumulator - settings.fixedSeconds);
     }
@@ -361,13 +370,21 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
         m_state.velocity = tangent(m_state.velocity - supportVelocity, Up) + supportVelocity + Up * settings.jumpSpeed;
         m_state.grounded = false;
         m_state.hands = {};
+        ++m_state.jumpSequence;
+        m_state.takeoffSpeed = glm::length(horizontal(m_state.velocity));
+        m_state.airborneSeconds = m_state.fallDistance = 0.0f;
+        m_airPeak = m_state.position.y;
+        clearLandingPrediction();
         m_groundGrace = 0;
         m_grabCooldown = .25f;
     }
     glm::vec3 wish = finite(input.wishMove) ? horizontal(input.wishMove) : glm::vec3(0);
     const float wishLength = glm::length(wish);
-    const float amount = (std::min)(wishLength, 1.0f);
+    float amount = (std::min)(wishLength, 1.0f);
     if (wishLength > 1e-6f) wish /= wishLength;
+    const bool inputActive = amount > .001f;
+    const bool freshMove = input.movePressed || (inputActive && !m_inputWasActive);
+    m_inputWasActive = inputActive;
     m_state.inputAmount = amount;
     m_state.braking = false;
     const bool wasBackward = m_state.backward;
@@ -383,28 +400,50 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
         {
             glm::vec3 direction = speed > .01f ? relative / speed : desired;
             const bool opposing = glm::dot(direction, desired) < -.25f && speed > settings.idleSpeed;
-            const bool tooFastForBackward = input.backwardRequested &&
-                speed > settings.backwardSpeed + .15f;
-            if (opposing || tooFastForBackward)
+            const bool behindFacing = glm::dot(wish, m_state.forward) < -.25f;
+            const bool nearIdle = speed <= (std::max)(settings.idleSpeed, .3f);
+            // Camera-relative wish already expresses the intended world
+            // direction. No particular keyboard key means brake or backward.
+            const bool startBackward = freshMove && nearIdle && behindFacing;
+            if (startBackward) m_reverseNeedsPress = false;
+            const bool backward = startBackward ||
+                (wasBackward && behindFacing && !m_reverseNeedsPress);
+            if (opposing && !startBackward)
             {
                 // Keep facing and momentum direction during the stopping clip.
                 // Reversing the held input never snaps the body through 180 degrees.
                 m_state.braking = true;
+                m_reverseNeedsPress = true;
                 speed = (std::max)(0.0f, speed - settings.brakeAcceleration * dt * amount);
                 if (speed < settings.idleSpeed) speed = 0.0f;
+                if (speed == 0.0f)
+                {
+                    m_state.braking = false;
+                    amount = m_state.inputAmount = 0.0f;
+                }
+            }
+            else if (nearIdle && ((m_reverseNeedsPress && !freshMove) || (behindFacing && !backward)))
+            {
+                // Completing a stop must settle into idle. In particular a
+                // press made earlier during braking cannot queue a reversal.
+                m_reverseNeedsPress = true;
+                speed = 0.0f;
+                amount = m_state.inputAmount = 0.0f;
             }
             else
             {
+                if (!behindFacing) m_reverseNeedsPress = false;
+                if (startBackward) speed = 0.0f;
                 if (speed < settings.idleSpeed) direction = desired;
                 else direction = smoothDirection(direction, desired, normal, settings.turnResponse,
                     settings.turnAcceleration / (std::max)(speed, .5f), dt);
-                const float desiredSpeed = (input.backwardRequested ? settings.backwardSpeed : settings.maximumRunSpeed) * amount;
+                const float desiredSpeed = (backward ? settings.backwardSpeed : settings.maximumRunSpeed) * amount;
                 if (speed < desiredSpeed)
                     speed = acceleratedSpeed(speed, desiredSpeed, settings.maximumRunSpeed,
                         settings.accelerationSeconds, amount, dt);
-                else if (input.backwardRequested)
+                else if (backward)
                     speed = (std::max)(desiredSpeed, speed - settings.brakeAcceleration * dt);
-                m_state.backward = input.backwardRequested;
+                m_state.backward = backward;
             }
             relative = direction * speed;
         }
@@ -479,8 +518,7 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     if (!hanging() && !m_state.braking && (planarSpeed > .3f || amount > .001f))
     {
         glm::vec3 desired = planarSpeed > .3f ? planar / planarSpeed : wish;
-        if (m_state.backward)
-            desired = amount > .001f ? unit(horizontal(input.referenceForward), -desired) : -desired;
+        if (m_state.backward) desired = -desired;
         m_state.forward = unit(smoothDirection(m_state.forward, desired, Up,
             settings.facingResponse, planarSpeed > 5 ? 3.0f : 6.0f, dt), m_state.forward);
     }
@@ -499,6 +537,73 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     }
     m_state.mode = hanging() ? LocomotionMode::Hanging :
         m_state.grounded ? LocomotionMode::Grounded : LocomotionMode::Airborne;
+    updateAirborne(dt, previouslyGrounded, query);
+}
+
+void Locomotion::clearLandingPrediction()
+{
+    m_state.landingPredicted = false;
+    m_state.groundDistance = m_state.predictedLandingSeconds = -1.0f;
+    m_predictionAge = settings.landingPredictionInterval;
+    m_predictionPoint = m_predictionVelocity = glm::vec3(0);
+}
+
+void Locomotion::updateAirborne(float dt, bool previouslyGrounded, Ge::CharacterSurfaceQuery& query)
+{
+    if (m_state.grounded || hanging())
+    {
+        m_state.airborneSeconds = 0.0f;
+        clearLandingPrediction();
+        return;
+    }
+    if (previouslyGrounded || m_state.airborneSeconds == 0.0f)
+    {
+        m_airPeak = m_state.position.y;
+        m_state.fallDistance = 0.0f;
+        m_state.takeoffSpeed = glm::length(horizontal(m_state.velocity));
+        clearLandingPrediction();
+    }
+    m_state.airborneSeconds += dt;
+    m_airPeak = (std::max)(m_airPeak, m_state.position.y);
+    m_state.fallDistance = (std::max)(0.0f, m_airPeak - m_state.position.y);
+    m_predictionAge += dt;
+    if (m_state.landingPredicted)
+    {
+        m_state.predictedLandingSeconds -= dt;
+        m_predictionPoint += m_predictionVelocity * dt;
+        m_state.groundDistance = (std::max)(0.0f, m_state.position.y - m_predictionPoint.y);
+        if (m_state.predictedLandingSeconds <= 0.0f) clearLandingPrediction();
+    }
+    if (m_predictionAge + 1e-6f < settings.landingPredictionInterval) return;
+    clearLandingPrediction();
+    m_predictionAge = 0.0f;
+    // Four capsule sweeps, at most 30 Hz by default, approximate only the next
+    // second of flight. A wall/ceiling terminates this candidate trajectory;
+    // looking through it could trigger a landing pose for an unreachable floor.
+    const float interval = settings.landingPredictionHorizon * .25f;
+    glm::vec3 previous = m_state.position;
+    for (unsigned segment = 0; segment < 4; ++segment)
+    {
+        const float time = (segment + 1) * interval;
+        const glm::vec3 next = m_state.position + m_state.velocity * time - Up * (.5f * settings.gravity * time * time);
+        if (!finite(next)) return;
+        Ge::SurfaceHit hit;
+        if (query.sweepCapsule(previous, next, settings.radius, settings.height, hit))
+        {
+            if (!validHit(hit) || unit(hit.normal).y < std::cos(glm::radians(settings.walkableDegrees))) return;
+            const float impactTime = (segment + std::clamp(hit.fraction, 0.0f, 1.0f)) * interval;
+            const glm::vec3 surfaceVelocity = finite(hit.surfaceVelocity) ? hit.surfaceVelocity : glm::vec3(0);
+            const glm::vec3 impactVelocity = m_state.velocity - Up * (settings.gravity * impactTime) - surfaceVelocity;
+            if (glm::dot(impactVelocity, unit(hit.normal)) >= -.05f) return;
+            m_state.landingPredicted = true;
+            m_state.predictedLandingSeconds = impactTime;
+            m_predictionPoint = hit.point;
+            m_predictionVelocity = surfaceVelocity;
+            m_state.groundDistance = (std::max)(0.0f, m_state.position.y - hit.point.y);
+            return;
+        }
+        previous = next;
+    }
 }
 
 void Locomotion::probes(const LocomotionInput& input, Ge::CharacterSurfaceQuery& query)

@@ -218,6 +218,7 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
         clearances[i] = std::clamp(glm::vec3(sourceToWorld * m_bindPose[leg.end][3]).y - state.position.y, .02f, .14f);
         m_probePositions[i] = authored - up * clearances[i];
         foot.impactAge += dt;
+        foot.replantDelay = (std::max)(0.0f, foot.replantDelay - dt);
         bool usable = grounded && probe.valid && finite(surface.point) && finite(surface.normal) &&
             direction(surface.normal, up).y > .15f;
         glm::vec3 surfacePoint = usable ? planePoint(authored, surface) : m_probePositions[i];
@@ -242,17 +243,28 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
                 // A new idle clip may deliberately reposition a foot. Release
                 // it rather than pulling the knee sideways out of that pose.
                 const auto offset = foot.point - surfacePoint;
-                if (glm::length(glm::vec2(offset.x, offset.z)) > .16f) foot.valid = false;
+                if (glm::length(glm::vec2(offset.x, offset.z)) > .16f)
+                {
+                    foot.valid = false;
+                    foot.replantDelay = .18f;
+                }
             }
             else foot.valid = false;
         }
-        if (idle && usable && contact >= .5f && !foot.valid && surface.anchor.id &&
+        // An authored change of stance must release the old anchor first.
+        // Let its horizontal correction decay before acquiring another one;
+        // replacing it in this same update would snap the foot to the new pose.
+        const bool canReplant = foot.replantDelay <= 0 &&
+            glm::length(glm::vec2(foot.correction.x, foot.correction.z)) < .01f;
+        if (idle && usable && contact >= .5f && !foot.valid && canReplant && surface.anchor.id &&
             finite(surface.localToWorld) && std::abs(glm::determinant(surface.localToWorld)) > 1.e-10f)
         {
-            foot.point = surfacePoint; foot.normal = normal; foot.surface = surface.anchor.id;
+            foot.point = planePoint(surfacePoint + glm::vec3(foot.correction.x, 0, foot.correction.z), surface);
+            foot.normal = normal; foot.surface = surface.anchor.id;
             foot.localPoint = glm::vec3(glm::inverse(surface.localToWorld) * glm::vec4(foot.point, 1));
             foot.localNormal = glm::transpose(glm::mat3(surface.localToWorld)) * foot.normal;
             foot.valid = true;
+            ++m_diagnostics.footfallSequence;
         }
         foot.planted = idle && foot.valid;
         if (foot.planted) { surfacePoint = foot.point; normal = foot.normal; m_probePositions[i] = foot.point; }

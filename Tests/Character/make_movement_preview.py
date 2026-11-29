@@ -29,9 +29,10 @@ def create_preview(output: Path, report: dict) -> None:
     # unavailable. Each tile is an actual capture, with its own sample time.
     try:
         from PIL import Image, ImageDraw
-        targets = [("accelerate", t) for t in (1.05, 1.25, 14.1, 14.35)] + [
-            ("jump_land", .8), ("walk_backward", 1.2),
-            ("two_hands", .8), ("one_hand_mover", .8)]
+        targets = [("accelerate", t) for t in (1.05, 14.1)] + [
+            ("jump_land", .6), ("walk_backward", 1.2),
+            ("long_fall", 1.4), ("long_fall", 2.8),
+            ("long_fall", 3.9), ("long_fall", 4.6)]
         selected = []
         for phase, target in targets:
             candidates = [item for item in frames if item["phase"] == phase]

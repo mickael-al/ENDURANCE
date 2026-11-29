@@ -142,6 +142,90 @@ void idleAnchors(const Asset& asset)
                 "Idle locks follow platform translation and rotation");
     }
 }
+void idleStanceReplant(const Asset& asset, bool sloped = false)
+{
+    // A Landing->Idle blend can move the authored footprint by tens of
+    // centimetres without lifting it first. The old lock must visibly release,
+    // not silently acquire a new anchor while still reported as planted.
+    LocomotionPose pose; require(pose.bind(asset.rig), "Bind idle stance transition");
+    auto state = grounded();
+    if (sloped)
+    {
+        state.groundNormal = state.support.normal = glm::normalize(glm::vec3(-.15f, 1, 0));
+        for (auto& foot : state.footProbes) foot.surface = state.support;
+    }
+    require(pose.update(asset.base, state, asset.model, 0), "Acquire initial stance anchors");
+    require(pose.diagnostics().planted[0] && pose.diagnostics().planted[1],
+        "Stance regression requires initial planted feet");
+    const auto originalSequence = pose.diagnostics().footfallSequence;
+    const auto originalFeet = pose.diagnostics().feetWorld;
+    auto previous = pose.diagnostics();
+    auto previousAnchors = pose.footProbeAnchors();
+    std::array<bool, 2> released{{false, false}}, replanted{{false, false}};
+    const int hips = asset.bone("J_Bip_C_Hips");
+    for (int frame = 1; frame <= 150; ++frame)
+    {
+        const float shift = .30f * (std::min)(1.0f, frame / 30.0f);
+        const auto base = asset.shiftSubtree(hips, {shift, 0, 0});
+        require(pose.update(base, state, asset.model, 1.0f / 60), "Blend to a different idle footprint");
+        const auto& current = pose.diagnostics();
+        const auto anchors = pose.footProbeAnchors();
+        for (int side = 0; side < 2; ++side)
+        {
+            const glm::vec3 delta = current.feetWorld[side] - previous.feetWorld[side];
+            require(glm::length(glm::vec2(delta.x, delta.z)) < .08f,
+                "Idle anchor release snapped a foot instead of easing its correction");
+            if (previous.planted[side] && current.planted[side])
+                require(anchors[side].id == previousAnchors[side].id &&
+                    glm::length(anchors[side].localPoint - previousAnchors[side].localPoint) < .0001f,
+                    "An idle anchor was replaced while the foot remained continuously planted");
+            if (!current.planted[side]) released[side] = true;
+            if (released[side] && !previous.planted[side] && current.planted[side])
+            {
+                replanted[side] = true;
+                require(current.footfallSequence > previous.footfallSequence,
+                    "Reacquiring an idle anchor did not publish a new contact event");
+            }
+            if (current.planted[side])
+                require(std::abs(glm::dot(anchors[side].localPoint - state.support.point,
+                    state.support.normal)) < .0001f,
+                    "An idle replant retained an off-plane height after its horizontal release correction");
+            require(current.footImpact[side] == 0.0f,
+                "Idle replant generated a running foot-impact pulse");
+        }
+        asset.check(pose);
+        previous = current; previousAnchors = anchors;
+    }
+    require(released[0] && released[1] && replanted[0] && replanted[1] &&
+        pose.diagnostics().planted[0] && pose.diagnostics().planted[1] &&
+        pose.diagnostics().footfallSequence > originalSequence,
+        "Changed idle stance did not release and eventually reacquire both stable anchors");
+    const auto settledFeet = pose.diagnostics().feetWorld;
+    const auto settledSequence = pose.diagnostics().footfallSequence;
+    const auto finalBase = asset.shiftSubtree(hips, {.30f, 0, 0});
+    for (int side = 0; side < 2; ++side)
+    {
+        const auto authored = asset.world(finalBase, asset.bone(side ? "J_Bip_R_Foot" : "J_Bip_L_Foot"));
+        const auto offset = settledFeet[side] - authored;
+        const auto moved = settledFeet[side] - originalFeet[side];
+        require(glm::length(glm::vec2(offset.x, offset.z)) < .16f &&
+            glm::length(glm::vec2(moved.x, moved.z)) > .14f,
+            "Replanted idle foot remained attached to its obsolete footprint");
+    }
+    for (int frame = 0; frame < 120; ++frame)
+    {
+        const auto base = asset.shiftSubtree(hips, {.30f + .006f * std::sin(frame * .07f), 0, 0});
+        require(pose.update(base, state, asset.model, 1.0f / 60), "Hold new stance during breathing");
+        for (int side = 0; side < 2; ++side)
+            require(pose.diagnostics().planted[side] &&
+                glm::length(pose.diagnostics().feetWorld[side] - settledFeet[side]) < .003f,
+                "New idle anchor slipped after the transition settled");
+        require(pose.diagnostics().footfallSequence == settledSequence,
+            "Small idle breathing repeatedly reacquired the same anchor");
+        asset.check(pose);
+    }
+}
+
 void movingContact(const Asset& asset)
 {
     LocomotionPose pose; require(pose.bind(asset.rig), "Bind stride layer");
@@ -204,7 +288,7 @@ int main(int argc, char** argv)
     try
     {
         const Asset asset(argc > 1 ? argv[1] : "ENDURANCE/Ressources/Model/Character/Endurance.fbx");
-        authoredPreservation(asset); idleAnchors(asset); movingContact(asset); headSmoothing(asset);
+        authoredPreservation(asset); idleAnchors(asset); idleStanceReplant(asset); idleStanceReplant(asset, true); movingContact(asset); headSmoothing(asset);
         LocomotionPose pose; require(pose.bind(asset.rig), "Bind validation rig");
         auto state = grounded();
         auto invalid = asset.base; invalid[0][0][0] = std::numeric_limits<float>::quiet_NaN();
@@ -214,7 +298,7 @@ int main(int argc, char** argv)
         require(!pose.update(asset.base, state, asset.model, .01f), "Reject invalid movement velocity");
         auto cyclic = asset.rig; cyclic.bones[0].parent = 0;
         require(!pose.bind(cyclic), "Reject cyclic skeleton");
-        std::cout << "Hybrid IK: real FBX, authored-pose preservation, idle anchors, moving supports, bounded stance correction, swing preservation and 30/60/120Hz head smoothing passed.\n";
+        std::cout << "Hybrid IK: real FBX, authored-pose preservation, idle anchors/replant transitions, moving supports, bounded stance correction, swing preservation and 30/60/120Hz head smoothing passed.\n";
     }
     catch (const std::exception& error) { std::cerr << "FAIL: " << error.what() << '\n'; return 1; }
 }
