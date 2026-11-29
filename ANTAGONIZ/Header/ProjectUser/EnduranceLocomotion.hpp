@@ -14,13 +14,14 @@ struct LocomotionSettings
     float height = 1.70f, radius = .22f, skin = .006f;
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
     float brakeAcceleration = 26.0f, coastDeceleration = 6.0f;
-    float backwardSpeed = 2.3f;
     float turnAcceleration = 45.0f, turnResponse = 8.0f, facingResponse = 10.0f;
     float airAcceleration = 4.0f;
     // Apex above takeoff on a stationary support; launch speed follows gravity.
     float gravity = 18.0f, jumpHeight = 20.0f;
     float hillTractionFullSpeed = 4.0f, hillTractionEndSpeed = 10.0f;
-    float walkableDegrees = 58.0f, groundSnap = .18f;
+    float walkableDegrees = 58.0f, groundSnap = .28f, groundReacquire = .06f;
+    // Extra footprint only when the normal capsule misses valid support.
+    float groundSupportMargin = .08f, groundSeparationSpeed = 2.5f;
     float idleSpeed = .12f, spawnSearchAbove = 4096.0f, spawnSearchBelow = 4096.0f;
     float handReach = .44f, handSpacing = .34f, ledgeSearchDistance = .72f;
     float maximumGrabSpeed = 55.0f;
@@ -37,8 +38,8 @@ struct LocomotionInput
     std::array<Ge::SurfaceAnchor, 2> poseFootProbeAnchors;
     glm::vec3 poseProbeReferencePosition{0.0f};
     bool usePoseFootProbes = false;
-    // A new directional press may start a backward walk only near idle. A held
-    // braking input never becomes a reverse command just because speed reaches 0.
+    // A new directional press near idle turns and starts ordinary locomotion.
+    // Holding a braking input stays stopped until a fresh directional press.
     bool aiming = false, movePressed = false, jumpPressed = false;
     bool grabHeld = false, releasePressed = false;
     // Terrain streaming owns this gate. False preserves momentum while waiting,
@@ -68,7 +69,7 @@ struct LocomotionState
     glm::vec3 forward{0.0f, 0.0f, 1.0f}, groundNormal{0.0f, 1.0f, 0.0f};
     glm::vec3 wallNormal{0.0f}, aimDirection{0.0f, 0.0f, 1.0f};
     bool grounded = false, waitingForCollision = true, spawnPending = true, aiming = false;
-    bool braking = false, backward = false;
+    bool braking = false;
     float inputAmount = 0.0f;
     float landingImpact = 0.0f, wallImpact = 0.0f;
     float lastLandingImpact = 0.0f;
@@ -101,7 +102,7 @@ public:
 private:
     void tick(float dt, const LocomotionInput& input, Ge::CharacterSurfaceQuery& query);
     bool spawn(Ge::CharacterSurfaceQuery& query);
-    bool ground(Ge::CharacterSurfaceQuery& query, float distance, bool snap);
+    bool ground(Ge::CharacterSurfaceQuery& query, float distance, bool snap, bool continuousSupport);
     void move(const glm::vec3& displacement, Ge::CharacterSurfaceQuery& query, float dt);
     void acquireHands(Ge::CharacterSurfaceQuery& query);
     void updateHands(float dt, Ge::CharacterSurfaceQuery& query);
@@ -115,6 +116,6 @@ private:
     glm::vec3 m_predictionPoint{0.0f}, m_predictionVelocity{0.0f};
     bool m_spawnPending = true;
     bool m_pendingJump = false, m_pendingRelease = false, m_pendingMovePress = false;
-    bool m_inputWasActive = false, m_reverseNeedsPress = false;
+    bool m_inputWasActive = false, m_brakeNeedsPress = false;
 };
 }

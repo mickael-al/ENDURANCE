@@ -53,6 +53,7 @@ public:
     bool movementEnabled = false;
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
     float jumpHeight = 20.0f;
+    float groundSupportMargin = .08f, groundSnap = .28f;
     float speedFovIncrease = 8.0f;
     float cameraOrbitResponse = 10.0f, facingResponse = 12.0f;
     // The right contact crosses the loop boundary: [33, 35) then [0, 5].

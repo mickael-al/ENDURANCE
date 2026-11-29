@@ -71,7 +71,7 @@ void Locomotion::reset(const glm::vec3& feet, const glm::vec3& velocity, bool fi
     m_spawnPending = findGround;
     m_accumulator = m_groundGrace = m_grabCooldown = 0.0f;
     m_pendingJump = m_pendingRelease = m_pendingMovePress = false;
-    m_inputWasActive = m_reverseNeedsPress = false;
+    m_inputWasActive = m_brakeNeedsPress = false;
     m_airPeak = m_state.position.y;
     clearLandingPrediction();
 }
@@ -112,7 +112,6 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
     settings.brakeAcceleration = bounded(settings.brakeAcceleration, 26, 0, 100);
     settings.coastDeceleration = bounded(settings.coastDeceleration, 6, 0, 100);
     settings.turnAcceleration = bounded(settings.turnAcceleration, 45, 0, 200);
-    settings.backwardSpeed = bounded(settings.backwardSpeed, 2.3f, .1f, settings.maximumRunSpeed);
     settings.turnResponse = bounded(settings.turnResponse, 8, .1f, 40);
     settings.facingResponse = bounded(settings.facingResponse, 10, .1f, 40);
     settings.airAcceleration = bounded(settings.airAcceleration, 4, 0, 50);
@@ -123,7 +122,10 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
         (std::max)(10.0f, settings.hillTractionFullSpeed + .1f),
         settings.hillTractionFullSpeed + .1f, 50);
     settings.walkableDegrees = bounded(settings.walkableDegrees, 58, 1, 80);
-    settings.groundSnap = bounded(settings.groundSnap, .18f, .02f, .5f);
+    settings.groundSnap = bounded(settings.groundSnap, .28f, .02f, .5f);
+    settings.groundReacquire = bounded(settings.groundReacquire, .06f, .01f, .15f);
+    settings.groundSupportMargin = bounded(settings.groundSupportMargin, .08f, 0, .12f);
+    settings.groundSeparationSpeed = bounded(settings.groundSeparationSpeed, 2.5f, .35f, 3.0f);
     settings.idleSpeed = bounded(settings.idleSpeed, .12f, .01f, 1);
     settings.spawnSearchAbove = bounded(settings.spawnSearchAbove, 4096, 1, 16384);
     settings.spawnSearchBelow = bounded(settings.spawnSearchBelow, 4096, 1, 16384);
@@ -174,20 +176,42 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
     ++m_state.sequence;
 }
 
-bool Locomotion::ground(Ge::CharacterSurfaceQuery& query, float distance, bool snap)
+bool Locomotion::ground(Ge::CharacterSurfaceQuery& query, float distance, bool snap, bool continuousSupport)
 {
     Ge::SurfaceHit hit;
     const glm::vec3 from = m_state.position + Up * (settings.skin * 2);
     const glm::vec3 to = m_state.position - Up * distance;
-    if (!query.sweepCapsule(from, to, settings.radius, settings.height, hit) || !validHit(hit) ||
-        unit(hit.normal).y < std::cos(glm::radians(settings.walkableDegrees))) return false;
+    const float minimumNormal = std::cos(glm::radians(settings.walkableDegrees));
+    bool widened = false;
+    // The body query must retain blocking walls. Filtering them here could
+    // choose a floor behind a steep wall and snap the capsule through it.
+    if (!query.sweepCapsule(from, to, settings.radius, settings.height, hit) ||
+        !validHit(hit) || unit(hit.normal).y < minimumNormal)
+    {
+        // A small foot-sized sphere can still find the edge of a valid support
+        // when the body capsule misses. Prefer the body query on ordinary slopes
+        // so the wider footprint never permanently lifts the character.
+        const float radius = settings.radius + settings.groundSupportMargin;
+        if (!query.sweepGroundSupport(from, to, radius, radius * 2, minimumNormal, hit) ||
+            !validHit(hit) || unit(hit.normal).y < minimumNormal) return false;
+        widened = true;
+    }
     const glm::vec3 normal = unit(hit.normal);
     const glm::vec3 surfaceVelocity = finite(hit.surfaceVelocity) ? hit.surfaceVelocity : glm::vec3(0);
-    if (glm::dot(m_state.velocity - surfaceVelocity, normal) > .35f) return false;
+    const float separation = continuousSupport ? settings.groundSeparationSpeed : .35f;
+    if (glm::dot(m_state.velocity - surfaceVelocity, normal) > separation) return false;
     // Keep XZ fixed when snapping. Adding normal*skin each frame otherwise
     // makes an idle capsule creep sideways down a slope despite static friction.
-    if (snap) m_state.position = glm::mix(from, to, std::clamp(hit.fraction, 0.0f, 1.0f)) +
-        Up * (settings.skin / (std::max)(normal.y, .1f));
+    if (snap)
+    {
+        const glm::vec3 candidate = glm::mix(from, to, std::clamp(hit.fraction, 0.0f, 1.0f)) +
+            Up * (settings.skin / (std::max)(normal.y, .1f));
+        Ge::SurfaceHit obstruction;
+        if (widened && glm::length(candidate - m_state.position) > 1.e-6f &&
+            query.sweepCapsule(m_state.position, candidate, settings.radius, settings.height, obstruction) &&
+            (!validHit(obstruction) || obstruction.fraction < 1.0f - 1.e-4f)) return false;
+        m_state.position = candidate;
+    }
     m_state.support = hit;
     m_state.support.surfaceVelocity = surfaceVelocity;
     m_state.groundNormal = normal;
@@ -352,7 +376,8 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
         m_state.hands = {};
     }
     const bool suspended = hanging();
-    m_state.grounded = !suspended && ground(query, previouslyGrounded ? settings.groundSnap : .025f, true);
+    m_state.grounded = !suspended && ground(query,
+        previouslyGrounded ? settings.groundSnap : settings.groundReacquire, true, previouslyGrounded);
     if (!previouslyGrounded && m_state.grounded)
         m_state.landingImpact = (std::max)(m_state.landingImpact,
             (std::max)(0.0f, -glm::dot(m_state.velocity - m_state.support.surfaceVelocity, m_state.groundNormal)));
@@ -363,6 +388,7 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     }
     if (m_state.grounded) m_groundGrace = .08f;
     else m_groundGrace = (std::max)(0.0f, m_groundGrace - dt);
+    bool jumped = false;
     if (input.jumpPressed && settings.jumpHeight > 0 && settings.gravity > 0 &&
         (m_state.grounded || m_groundGrace > 0 || hanging()))
     {
@@ -375,6 +401,7 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
             .5f * settings.gravity * dt;
         m_state.velocity = tangent(m_state.velocity - supportVelocity, Up) + supportVelocity + Up * launchSpeed;
         m_state.grounded = false;
+        jumped = true;
         m_state.hands = {};
         ++m_state.jumpSequence;
         m_state.takeoffSpeed = glm::length(horizontal(m_state.velocity));
@@ -393,8 +420,6 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     m_inputWasActive = inputActive;
     m_state.inputAmount = amount;
     m_state.braking = false;
-    const bool wasBackward = m_state.backward;
-    m_state.backward = false;
     if (m_state.grounded)
     {
         const glm::vec3 normal = m_state.groundNormal;
@@ -406,20 +431,17 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
         {
             glm::vec3 direction = speed > .01f ? relative / speed : desired;
             const bool opposing = glm::dot(direction, desired) < -.25f && speed > settings.idleSpeed;
-            const bool behindFacing = glm::dot(wish, m_state.forward) < -.25f;
             const bool nearIdle = speed <= (std::max)(settings.idleSpeed, .3f);
             // Camera-relative wish already expresses the intended world
-            // direction. No particular keyboard key means brake or backward.
-            const bool startBackward = freshMove && nearIdle && behindFacing;
-            if (startBackward) m_reverseNeedsPress = false;
-            const bool backward = startBackward ||
-                (wasBackward && behindFacing && !m_reverseNeedsPress);
-            if (opposing && !startBackward)
+            // direction. Every direction starts the same forward locomotion;
+            // the body rotates toward it after braking has completed.
+            const bool restart = freshMove && nearIdle;
+            if (opposing && !restart)
             {
                 // Keep facing and momentum direction during the stopping clip.
                 // Reversing the held input never snaps the body through 180 degrees.
                 m_state.braking = true;
-                m_reverseNeedsPress = true;
+                m_brakeNeedsPress = true;
                 speed = (std::max)(0.0f, speed - settings.brakeAcceleration * dt * amount);
                 if (speed < settings.idleSpeed) speed = 0.0f;
                 if (speed == 0.0f)
@@ -428,28 +450,24 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
                     amount = m_state.inputAmount = 0.0f;
                 }
             }
-            else if (nearIdle && ((m_reverseNeedsPress && !freshMove) || (behindFacing && !backward)))
+            else if (nearIdle && m_brakeNeedsPress && !freshMove)
             {
                 // Completing a stop must settle into idle. In particular a
                 // press made earlier during braking cannot queue a reversal.
-                m_reverseNeedsPress = true;
                 speed = 0.0f;
                 amount = m_state.inputAmount = 0.0f;
             }
             else
             {
-                if (!behindFacing) m_reverseNeedsPress = false;
-                if (startBackward) speed = 0.0f;
+                m_brakeNeedsPress = false;
+                if (restart) speed = 0.0f;
                 if (speed < settings.idleSpeed) direction = desired;
                 else direction = smoothDirection(direction, desired, normal, settings.turnResponse,
                     settings.turnAcceleration / (std::max)(speed, .5f), dt);
-                const float desiredSpeed = (backward ? settings.backwardSpeed : settings.maximumRunSpeed) * amount;
+                const float desiredSpeed = settings.maximumRunSpeed * amount;
                 if (speed < desiredSpeed)
                     speed = acceleratedSpeed(speed, desiredSpeed, settings.maximumRunSpeed,
                         settings.accelerationSeconds, amount, dt);
-                else if (backward)
-                    speed = (std::max)(desiredSpeed, speed - settings.brakeAcceleration * dt);
-                m_state.backward = backward;
             }
             relative = direction * speed;
         }
@@ -457,7 +475,6 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
         {
             speed = (std::max)(0.0f, speed - settings.coastDeceleration * dt);
             relative = speed > settings.idleSpeed ? unit(relative) * speed : glm::vec3(0);
-            m_state.backward = wasBackward && speed > settings.idleSpeed;
         }
         if (amount > .001f || glm::dot(relative, relative) > settings.idleSpeed * settings.idleSpeed)
         {
@@ -498,8 +515,8 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     {
         // Do not snap a fast body down a convex crest when its velocity points
         // away from the new ground. ground() checks the contact-normal velocity.
-        const float snapDistance = previouslyGrounded ? settings.groundSnap : .025f;
-        m_state.grounded = ground(query, snapDistance, true);
+        const float snapDistance = previouslyGrounded ? settings.groundSnap : settings.groundReacquire;
+        m_state.grounded = !jumped && ground(query, snapDistance, true, previouslyGrounded);
         if (m_state.grounded)
         {
             const float inward = glm::dot(m_state.velocity - m_state.support.surfaceVelocity, m_state.groundNormal);
@@ -524,7 +541,6 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     if (!hanging() && !m_state.braking && (planarSpeed > .3f || amount > .001f))
     {
         glm::vec3 desired = planarSpeed > .3f ? planar / planarSpeed : wish;
-        if (m_state.backward) desired = -desired;
         m_state.forward = unit(smoothDirection(m_state.forward, desired, Up,
             settings.facingResponse, planarSpeed > 5 ? 3.0f : 6.0f, dt), m_state.forward);
     }

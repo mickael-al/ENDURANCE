@@ -68,6 +68,12 @@ public:
         return found;
     }
     bool sweepCapsule(const glm::vec3& from, const glm::vec3& to, float radius, float height, Ge::SurfaceHit& hit) override
+    { return sweep(from, to, radius, height, -1.0f, hit); }
+    bool sweepGroundSupport(const glm::vec3& from, const glm::vec3& to, float radius, float height,
+        float minimumNormalY, Ge::SurfaceHit& hit) override
+    { return sweep(from, to, radius, height, minimumNormalY, hit); }
+    bool sweep(const glm::vec3& from, const glm::vec3& to, float radius, float height,
+        float minimumNormalY, Ge::SurfaceHit& hit)
     {
         ++sweeps;
         bool found = false; float closest = 1.00001f;
@@ -75,6 +81,7 @@ public:
         {
             if (!p.alive || !p.collision) continue;
             const glm::vec3 n = normal(p);
+            if (n.y < minimumNormalY) continue;
             const glm::vec3 offset(0, n.y >= 0 ? radius : height - radius, 0);
             const float start = glm::dot(from + offset - point(p), n) - radius;
             const float direction = glm::dot(to - from, n);
@@ -156,7 +163,7 @@ void collisionAndNoCharge()
     require(c.state().position.x < .781f && c.state().position.z < .781f, "Corner contact crossed a second plane");
 }
 
-void brakingBackwardAndSmoothTurning()
+void brakingAndSmoothTurning()
 {
     World world = floor(); Locomotion c; c.reset({0, 0, 0});
     LocomotionInput input; input.wishMove = {0, 0, 1};
@@ -166,28 +173,26 @@ void brakingBackwardAndSmoothTurning()
     c.reset({0, .006f, 0}, {0, 0, 40}, false);
     input.wishMove = {0, 0, -1}; input.movePressed = true;
     run(c, world, input, 60);
-    require(c.state().braking && !c.state().backward && near(c.state().velocity.z, 27, .02f),
+    require(c.state().braking && near(c.state().velocity.z, 27, .02f),
         "Opposite input must brake actual forward momentum before reversing");
     require(glm::dot(c.state().forward, glm::vec3(0, 0, 1)) > .999f,
         "Braking must hold the body's facing instead of turning to the reverse input");
     run(c, world, input, 240);
-    require(!c.state().braking && !c.state().backward && glm::length(c.state().velocity) < .001f &&
-        c.state().inputAmount == 0.0f, "Holding a brake must settle in idle without starting a backward walk");
+    require(!c.state().braking && glm::length(c.state().velocity) < .001f &&
+        c.state().inputAmount == 0.0f, "Holding a brake must settle in idle without restarting in the opposite direction");
     const auto stopped = c.state().position;
     input.movePressed = false;
     run(c, world, input, 240);
-    require(glm::length(c.state().position - stopped) < .001f && !c.state().backward,
+    require(glm::length(c.state().position - stopped) < .001f,
         "Held brake crept or reversed after reaching idle");
-    run(c, world, {}, 1); // A fresh rearward press after idle starts backward walking.
+    run(c, world, {}, 1); // A new press starts ordinary locomotion toward that world direction.
     input.movePressed = true; run(c, world, input, 120);
-    require(c.state().backward && near(c.state().velocity.z, -2.3f, .02f),
-        "A fresh rearward press at idle must start the capped backward walk");
-    require(c.state().forward.z > .999f,
-        "Backward walking must retain the character facing instead of turning to its velocity");
-    run(c, world, {}, 60);
+    require(c.state().velocity.z < -6 && c.state().forward.z < -.999f,
+        "A fresh opposite press at idle must turn and use normal acceleration, never capped backward walking");
+    run(c, world, {}, 180);
     require(glm::length(c.state().relativeVelocity) < .01f,
         "Releasing a walking input must settle promptly instead of drifting");
-    require(c.state().forward.z > .999f, "Coasting backward must not rotate the body through 180 degrees");
+    require(c.state().forward.z < -.999f, "Coasting must retain the new forward travel orientation");
 
     c.reset({0, .006f, 0}, {0, 0, 2.3f}, false);
     input = {}; input.wishMove = {0, 0, -1}; input.movePressed = true;
@@ -206,12 +211,16 @@ void brakingBackwardAndSmoothTurning()
         input = {}; input.wishMove = cameraForward * glm::dot(ahead, cameraForward) +
             cameraRight * glm::dot(ahead, cameraRight); input.movePressed = true;
         c.reset({0, .006f, 0}, {0, 0, 40}, false); run(c, world, input, 60);
-        require(!c.state().braking && !c.state().backward && c.state().velocity.z > 39.9f,
-            "Camera-relative forward travel was mistaken for a braking/backward key");
+        require(!c.state().braking && c.state().velocity.z > 39.9f,
+            "Camera-relative forward travel was mistaken for a braking key");
         input.wishMove = -input.wishMove; input.movePressed = true;
         run(c, world, input, 300);
-        require(!c.state().backward && glm::length(c.state().relativeVelocity) < .001f,
+        require(glm::length(c.state().relativeVelocity) < .001f,
             "An opposite camera-relative direction must stop and wait for another press");
+        run(c, world, {}, 1);
+        run(c, world, input, 120);
+        require(c.state().forward.z < -.999f && c.state().velocity.z < -6,
+            "Changing camera angle created a special reverse gait instead of turning into normal locomotion");
     }
     // Edge consumption must not depend on how many fixed ticks a render/input
     // update spans, and a press during braking is not a queued reverse command.
@@ -221,18 +230,18 @@ void brakingBackwardAndSmoothTurning()
         frameController.reset({0, .006f, 0}, {0, 0, 20}, false);
         input = {}; input.wishMove = {0, 0, -1}; input.movePressed = true;
         run(frameController, frameWorld, input, static_cast<unsigned>(std::lround(2 / dt)), dt);
-        require(!frameController.state().backward && glm::length(frameController.state().velocity) < .001f,
+        require(glm::length(frameController.state().velocity) < .001f,
             "A substep replayed the braking press as a fresh reversal");
         run(frameController, frameWorld, {}, 1, dt);
         run(frameController, frameWorld, input, static_cast<unsigned>(std::lround(1 / dt)), dt);
-        require(frameController.state().backward && near(frameController.state().velocity.z, -2.3f),
-            "Fresh reverse input was lost at a different update frequency");
+        require(frameController.state().forward.z < -.999f && frameController.state().velocity.z < -6,
+            "Fresh opposite input did not turn and accelerate normally at a different update frequency");
     }
 
     c.reset({0, .006f, 0}, {20, 0, 0}, false);
     input = {}; input.wishMove = {-1, 0, 0}; input.movePressed = true;
     run(c, world, input, 300);
-    require(glm::length(c.state().velocity) < .001f && !c.state().backward,
+    require(glm::length(c.state().velocity) < .001f,
         "A lateral brake resumed movement when physical velocity and visual facing differed");
 
     Locomotion lowRate, highRate; World lowWorld = floor(), highWorld = floor();
@@ -306,6 +315,88 @@ void slopesAirAndPlatforms()
     c.reset({0, .006f, .9f}, {0, 0, 30}, false); run(c, crest, {}, 4);
     require(!c.state().grounded && c.state().position.y > -.05f,
         "Highspeed crest must allow launch instead ofinfinite downwardgroundadhesion");
+}
+
+void permissiveGroundSupport()
+{
+    for (const float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+    {
+        Locomotion c;
+        World smallDrop;
+        smallDrop.add({0, 0, 0}, {0, 1, 0}).hi.z = 0;
+        smallDrop.add({0, -.22f, 0}, {0, 1, 0}).lo.z = 0;
+        c.reset({0, .006f, -.4f}, {0, 0, 6}, false);
+        for (int frame = 0; frame < int(std::round(.25f / dt)); ++frame)
+        {
+            run(c, smallDrop, {}, 1, dt);
+            require(c.state().grounded, "A small downward terrain step unnecessarily entered airborne animation");
+        }
+        require(c.state().position.z > .4f && near(c.state().position.y, -.214f, .002f),
+            "The capsule failed to follow a nearby support within the permissive snap distance");
+
+        World deepDrop;
+        deepDrop.add({0, 0, 0}, {0, 1, 0}).hi.z = 0;
+        deepDrop.add({0, -1, 0}, {0, 1, 0}).lo.z = 0;
+        c.reset({0, .006f, -.4f}, {0, 0, 6}, false);
+        run(c, deepDrop, {}, static_cast<unsigned>(std::round(.25f / dt)), dt);
+        require(!c.state().grounded && c.state().position.y > -.75f,
+            "Permissive ground support snapped down a real ledge beyond its bounded reach");
+
+        World edge = floor(); edge.planes[0].hi.x = 0;
+        c.reset({.27f, .006f, 0}, {}, false);
+        run(c, edge, {}, static_cast<unsigned>(std::round(.25f / dt)), dt);
+        require(c.state().grounded && near(c.state().position.x, .27f, .0001f) &&
+            near(c.state().position.y, .006f, .001f),
+            "Footprint fallback failed to retain a nearby edge without shifting the body sideways");
+        c.settings.groundSupportMargin = 0;
+        c.reset({.27f, .006f, 0}, {}, false);
+        run(c, edge, {}, static_cast<unsigned>(std::round(.25f / dt)), dt);
+        require(!c.state().grounded && c.state().position.y < -.4f,
+            "Ground support radius is not independently configurable from the collision capsule");
+        c.settings.groundSupportMargin = .08f;
+        c.reset({.33f, .006f, 0}, {}, false);
+        run(c, edge, {}, static_cast<unsigned>(std::round(.25f / dt)), dt);
+        require(!c.state().grounded && c.state().position.y < -.4f,
+            "Footprint expansion invented support beyond its lateral margin");
+
+        World flat = floor(); c.reset({0, .05f, 0}, {0, -.1f, 0}, false);
+        run(c, flat, {}, 1, dt);
+        require(c.state().grounded && near(c.state().position.y, .006f, .001f),
+            "A descending foot close to the ground failed to reacquire support");
+        // A slight normal change at speed is terrain roughness, while a strong
+        // convex turn must still launch the character with its existing momentum.
+        LocomotionInput ahead; ahead.wishMove = {0, 0, 1};
+        c.reset({0, .006f, 0}, {0, 0, 40}, false); run(c, flat, ahead, 1, dt);
+        flat.planes[0].point.z = c.state().position.z;
+        flat.planes[0].normal = glm::normalize(glm::vec3(0, 1, .025f));
+        run(c, flat, ahead, 1, dt);
+        require(c.state().grounded,
+            "A small ground-normal change at full speed incorrectly launched a running character");
+        flat.planes[0].point = {0, c.state().position.y - .006f, c.state().position.z};
+        flat.planes[0].normal = glm::normalize(glm::vec3(0, 1, .45f));
+        run(c, flat, ahead, 1, dt);
+        require(!c.state().grounded,
+            "Ground-normal tolerance suppressed a real high-speed convex crest launch");
+
+        // Reproduces the generated terrain's one-metre triangle transition at
+        // x=15: macro heights .25119 -> .29859 -> .15137 at z=-1. Capsule contact
+        // rounds the top before it meets the descending normal. The real Bullet
+        // trace gives this incoming velocity, about 2.17 m/s normal separation.
+        World smallCrest;
+        smallCrest.add({0, 0, 0}, {-.545218f / 11.13366f, 1, 0});
+        c.reset({0, .006f, 0}, {11.13366f, .545218f, -.208903f}, false);
+        run(c, smallCrest, {}, 1, dt);
+        require(c.state().grounded, "Small crest regression requires an initial running contact");
+        const auto descendingNormal = glm::normalize(glm::vec3(.145570f, .987174f, -.065555f));
+        const float separation = glm::dot(c.state().velocity, descendingNormal);
+        require(separation > 2.1f && separation < 2.3f,
+            "Small crest fixture no longer represents the generated terrain's measured separation");
+        smallCrest.planes[0].point = c.state().position - glm::vec3(0, .006f, 0);
+        smallCrest.planes[0].normal = descendingNormal;
+        run(c, smallCrest, {}, 1, dt);
+        require(c.state().grounded && c.state().airborneSeconds == 0,
+            "A modest one-metre terrain facet change interrupted a running ground contact");
+    }
 }
 
 void jumpHeightAndCeilings()
@@ -429,7 +520,7 @@ void airborneTelemetryAndPrediction()
         "Teleport/reset retained an earlier fall or upcoming landing");
 
     World empty; run(c, empty, {}, 120);
-    require(empty.sweeps <= 500 && !c.state().landingPredicted &&
+    require(empty.sweeps <= 740 && !c.state().landingPredicted &&
         near(c.state().airborneSeconds, 1, .0001f) && c.state().fallDistance > 8.9f,
         "Empty-space prediction exceeded its fixed query budget or lost fall telemetry");
     for (float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
@@ -536,9 +627,9 @@ int main()
 {
     try
     {
-        accelerationAndMomentum(); collisionAndNoCharge(); brakingBackwardAndSmoothTurning();
-        slopesAirAndPlatforms(); jumpHeightAndCeilings(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
-        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking/backward, smooth steering, CCD/sliding, slopes, 20m jump apex/ceilings, bounded landing prediction, platforms, streaming, hands, finite guards\n";
+        accelerationAndMomentum(); collisionAndNoCharge(); brakingAndSmoothTurning();
+        slopesAirAndPlatforms(); permissiveGroundSupport(); jumpHeightAndCeilings(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
+        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking and turn-to-run, smooth steering, CCD/sliding, permissive ground support, slopes, 20m jump apex/ceilings, bounded landing prediction, platforms, streaming, hands, finite guards\n";
     }
     catch (const std::exception& e) { std::cerr << "Character locomotion failed: " << e.what() << '\n'; return 1; }
 }

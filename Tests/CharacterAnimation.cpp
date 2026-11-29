@@ -135,42 +135,27 @@ int main()
             require(player.diagnostics().activeClip.find(example.second) != std::string::npos, "Wrong authored speed tier");
             validate(player, skeleton);
         }
-        auto backwards = ground(2); backwards.backward = true;
-        player.reset(); step(player, backwards, 1);
-        require(player.diagnostics().mode == CharacterAnimationMode::Backward &&
-            player.diagnostics().activeClip.find("Idle_") != std::string::npos,
-            "Frozen backward clip was not replaced by a safe upright idle");
-        const glm::vec3 backwardUp = glm::normalize(glm::vec3(
-            player.pose()[skeleton.nameToID.at("J_Bip_C_Head")][3] -
-            player.pose()[skeleton.nameToID.at("J_Bip_C_Hips")][3]));
-        require(backwardUp.y > .6f, "Backward fallback still lies horizontally");
-        require(!player.warnings().empty(), "Frozen exported backward pose was not reported");
-
-        // A genuinely animated replacement must be selected automatically;
-        // the fallback is an asset-quality guard, not a permanent disabled state.
-        auto animatedBackwardClips = clips;
-        const auto run = std::find_if(clips.begin(), clips.end(), [](const Animation& clip) {
-            return clip.name.find("Running") != std::string::npos;
-        });
-        require(run != clips.end(), "Backward replacement fixture has no animated source");
-        bool replacedBackward = false;
-        for (auto& clip : animatedBackwardClips)
-            if (clip.name.find("Walk_Backward") != std::string::npos)
+        // Walk_Backward may remain in the exported asset, but it is no longer
+        // part of locomotion. Removing it must change neither required clips
+        // nor selected actions, playback timing, or the resulting poses.
+        auto forwardClips = clips;
+        forwardClips.erase(std::remove_if(forwardClips.begin(), forwardClips.end(), [](const Animation& clip) {
+            return clip.name.find("Walk_Backward") != std::string::npos;
+        }), forwardClips.end());
+        require(forwardClips.size() < clips.size(), "Unused-action fixture did not remove the backward asset");
+        CharacterAnimation fullAsset, forwardOnly;
+        require(fullAsset.bind(skeleton, clips) && forwardOnly.bind(skeleton, forwardClips) &&
+            forwardOnly.missingClips().empty(), "Unused backward action is still required");
+        for (float speed : {0.0f, 2.0f, 8.0f, 22.0f, 40.0f, 8.0f, 0.0f})
+            for (unsigned frame = 0; frame < 30; ++frame)
             {
-                const auto name = clip.name;
-                clip = *run; clip.name = name;
-                replacedBackward = true;
+                fullAsset.update(ground(speed), 1.0f / 60);
+                forwardOnly.update(ground(speed), 1.0f / 60);
+                require(fullAsset.diagnostics().activeClip.find("Walk_Backward") == std::string::npos &&
+                    fullAsset.diagnostics().activeClip == forwardOnly.diagnostics().activeClip &&
+                    difference(fullAsset.pose(), forwardOnly.pose()) < .001f,
+                    "Unused backward asset affected forward locomotion");
             }
-        CharacterAnimation animatedBackward;
-        require(replacedBackward && animatedBackward.bind(skeleton, animatedBackwardClips),
-            "Animated backward fixture failed to bind");
-        step(animatedBackward, backwards, .4f);
-        const auto backwardFirst = animatedBackward.pose();
-        step(animatedBackward, backwards, .2f);
-        require(animatedBackward.diagnostics().activeClip.find("Walk_Backward") != std::string::npos &&
-            animatedBackward.diagnostics().mode == CharacterAnimationMode::Backward &&
-            difference(backwardFirst, animatedBackward.pose()) > .01f,
-            "A re-exported animated backward action was incorrectly disabled");
 
         // Rotating the character or camera does not restart the running clock.
         CharacterAnimation turned, straight;
@@ -455,14 +440,13 @@ int main()
         for (float fps : {30.0f, 60.0f, 120.0f})
         {
             const float dt = 1.0f / fps;
-            struct ImpactCase { float speed; bool backward, braking; CharacterAnimationMode mode; };
+            struct ImpactCase { float speed; bool braking; CharacterAnimationMode mode; };
             for (const auto& impact : std::vector<ImpactCase>{
-                {3, false, false, CharacterAnimationMode::Walk},
-                {8, false, false, CharacterAnimationMode::Run},
-                {20, false, false, CharacterAnimationMode::Sprint},
-                {2, true, false, CharacterAnimationMode::Backward},
-                {8, false, true, CharacterAnimationMode::RunToWalk},
-                {20, false, true, CharacterAnimationMode::SlideEntry}})
+                {3, false, CharacterAnimationMode::Walk},
+                {8, false, CharacterAnimationMode::Run},
+                {20, false, CharacterAnimationMode::Sprint},
+                {8, true, CharacterAnimationMode::RunToWalk},
+                {20, true, CharacterAnimationMode::SlideEntry}})
             {
                 CharacterAnimation landingPlayer;
                 require(landingPlayer.bind(skeleton, clips), "Moving impact fixture failed to bind");
@@ -472,7 +456,7 @@ int main()
                 falling.braking = impact.braking;
                 step(landingPlayer, falling, 1.0f, fps);
                 auto contact = ground(impact.speed); contact.landingSequence = 1;
-                contact.backward = impact.backward; contact.braking = impact.braking;
+                contact.braking = impact.braking;
                 landingPlayer.update(contact, dt);
                 require(landingPlayer.diagnostics().mode == impact.mode,
                     "Moving impact did not select its gait/brake in the same update");

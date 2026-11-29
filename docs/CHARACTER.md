@@ -13,6 +13,10 @@ commandes, les clips et la caméra en mouvement.
 - Molette : avancer/reculer la caméra dans l'espace local du pivot.
 - Inspecteur du Character Manager : position, caméra, force du vent, activation
   des cheveux et de la ceinture, réinitialisation des simulations.
+- `Extra foot support radius (m)` ajoute une marge d'appui sous les pieds
+  (0,08 m par défaut). `Ground snap distance (m)` règle le suivi des petits
+  creux (0,28 m). Ces réglages s'appliquent pendant Play et se sauvegardent dans
+  la scène ; ils ne changent pas la capsule de collision du corps.
 - La taille et le nombre de particules sont des paramètres de construction :
   arrêter puis relancer Play après leur modification.
 
@@ -86,7 +90,7 @@ de la surface exposée et d'une accélération bornée.
 
 `EnduranceCharacterAnimation` évalue les clips du FBX et réalise les fondus entre
 repos, marche, course, sprint, freinage, saut et chute. Le déplacement global est
-contrôlé par la capsule, pas par la racine du clip. Les actions `Arise` et `T-Pose`
+contrôlé par la capsule, pas par la racine du clip. Les actions `Arise`, `T-Pose` et `Walk_Backward_inplace`
 restent inactives. Les fragments de `Leap_of_Faith` et `Dive_Down_and_Land_0/1`
 s'adaptent à la durée réelle du vol et à l'approche du sol, sans obliger un saut
 court à terminer une acrobatie complète.

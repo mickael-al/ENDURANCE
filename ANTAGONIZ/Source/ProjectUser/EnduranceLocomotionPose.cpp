@@ -353,7 +353,7 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
     // not the camera; sharing the angle avoids a single sharp spine hinge.
     float wantedLean = 0;
     if (m_sprintLeanEnabled && !m_spine.empty() && grounded &&
-        state.mode == LocomotionMode::Grounded && !state.braking && !state.backward)
+        state.mode == LocomotionMode::Grounded && !state.braking)
     {
         const float maximumSpeed = bound(settings.maximumRunSpeed, 40, 1, 200);
         const float startSpeed = bound(settings.sprintLeanStartSpeed,

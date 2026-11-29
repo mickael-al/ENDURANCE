@@ -10,7 +10,7 @@ sans déplacement. Le corps est normalisé à 1,70 m à partir du FBX livré.
 | --- | --- |
 | Avancer / direction | ZQSD ou WASD, relativement à la caméra |
 | Freiner | Direction opposée à la vitesse acquise |
-| Reculer à faible vitesse | Depuis le repos, nouvelle pression dans la direction arrière du personnage |
+| Faire demi-tour après un freinage | Relâcher, puis presser la direction opposée : le personnage se tourne et repart |
 | Regarder autour du personnage | Maintenir le bouton droit et déplacer la souris |
 | Distance de caméra | Molette |
 | Sauter / quitter une prise vers le haut | Espace |
@@ -31,7 +31,7 @@ des suffixes de préparation comme `_inplace`.
 | --- | --- |
 | `Idle_6`, `Idle_7` | Sélection aléatoire aux changements de cycle au repos |
 | `Long_Breathe_and_Look_Around` | Variation après un repos prolongé |
-| `Walk_Backward_inplace` | Recul lent |
+| `Walk_Backward_inplace` | Ignorée par la locomotion |
 | `Quick_Walk` | Début de déplacement |
 | `Running` | Course intermédiaire |
 | `Lean_Forward_Sprint_inplace` | Sprint, puis appuis accélérés à grande vitesse |
@@ -44,13 +44,10 @@ des suffixes de préparation comme `_inplace`.
 | `Dive_Down_and_Land_1` | Boucle de chute tête en bas avec raccord de pose |
 | `Arise`, `T-Pose`, `Run_and_Leap_inplace` | Non utilisées par la locomotion actuelle |
 
-Dans le réexport livré, `Walk_Backward_inplace` reste une pose figée : ses 2 073
-courbes brutes ont des valeurs constantes, comme les 53 échantillons importés.
-Cette pose étant inclinée comme une pose aérienne, le contrôleur utilise
-temporairement un idle debout pendant le recul, tout en conservant le déplacement
-arrière. Un export dont les courbes sont réellement animées réactive automatiquement
-la marche arrière. Le test d'import et l'inspecteur signalent cette limite de
-l'asset; les jambes attendent sa correction pour marcher en recul.
+`Walk_Backward_inplace` reste présente dans le FBX mais n'est pas utilisée.
+Le contrôleur n'a plus de mode de marche arrière : depuis le repos, il tourne
+le personnage vers la direction demandée et utilise les animations de marche
+et de course normales.
 
 Le contrôleur choisit des segments des actions aériennes selon la vitesse
 verticale, le déroulement du vol et la proximité prévue du sol.
@@ -113,11 +110,11 @@ la perte de vitesse. Il dépend de la direction demandée dans le monde, après
 conversion depuis la caméra, et non du nom de la touche. Avec la caméra retournée,
 S peut donc prolonger la course s'il indique la direction de l'élan.
 
-Maintenir la commande de frein après l'arrêt laisse le personnage au repos. Pour
-reculer à environ 2,3 m/s, il faut revenir près de l'immobilité puis effectuer une
-nouvelle pression vers l'arrière du personnage. Cela sépare le freinage du recul,
-quelle que soit la touche utilisée. Relâcher les commandes ralentit aussi le
-personnage, sans le laisser dériver longuement.
+Maintenir la commande de frein après l'arrêt laisse le personnage au repos.
+Relâcher puis presser la direction opposée fait tourner le personnage et relance
+sa locomotion normale. Cela sépare le freinage du demi-tour, quelle que soit la
+touche utilisée. Relâcher les commandes ralentit aussi le personnage, sans le
+laisser dériver longuement.
 
 Les seuils de base sont 4,5 m/s pour la course, 13 m/s pour le sprint et 14 m/s
 pour le freinage glissé. Les changements entre clips sont fondus en poses locales
@@ -141,6 +138,16 @@ les mouvements locaux du bassin sont conservés autant que possible. Les collisi
 par balayage enlèvent la vitesse entrante et gardent la composante tangentielle.
 Les descentes peuvent dépasser le plafond de propulsion, les montées ralentissent
 l'élan. L'immobilité reste possible sur une pente praticable.
+
+Le contact au sol conserve la capsule de collision du personnage, de rayon
+0,22 m. La recherche d'appui bénéficie d'une marge de 0,08 m
+(`groundSupportMargin`) : si l'appui central manque, une sonde de rayon 0,30 m
+peut retrouver une surface voisine, sous réserve que le balayage du corps autorise
+le placement. Le raccord au sol descend jusqu'à 0,28 m (`groundSnap`) et la reprise
+d'un contact proche utilise 0,06 m. Une vitesse de séparation allant jusqu'à
+2,5 m/s suivant la normale du sol est tolérée pour conserver un appui existant
+sur un terrain irrégulier; un saut volontaire reste exclu de ce raccord.
+Les vrais rebords et les surfaces trop éloignées déclenchent toujours la chute.
 
 ## Pose, caméra et mouvements secondaires
 
@@ -197,7 +204,7 @@ sa frame, sa phase, ses poids de contact et l'utilisation éventuelle de contact
 mesurés. `frame` commence à 1; `sprintReferenceFrame` utilise les repères de sprint
 configurés, donc commence à 0 dans la configuration livrée. `authoringFrame`
 expose les repères aériens commençant à 0. `locomotionState()` expose le freinage,
-le recul, le temps de vol et la prédiction d'atterrissage pour les tests/replays.
+le temps de vol et la prédiction d'atterrissage pour les tests/replays.
 `offGroundBlendSeconds` règle le fondu lors d'une perte de contact sans saut.
 Les diagnostics `offGroundTransition`, `offGroundBlendWeight` et `locomotionPhase`
 permettent de vérifier le fondu et la continuité du cycle pendant un bref creux.
@@ -225,7 +232,7 @@ python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --
 
 Le parcours intégré utilise le vrai composant, le FBX, Bullet et les shaders du
 moteur. Il vérifie notamment l'accélération, le maintien du frein à l'arrêt,
-la nouvelle pression pour reculer, les directions avec caméra retournée,
+le demi-tour après une nouvelle pression, les directions avec caméra retournée,
 un saut mesuré à 20 ± 0,3 m et environ 3 secondes de vol, les clips de chute longue
 avec anticipation du sol, la glissade, la reprise immédiate de la marche ou course
 après un impact en mouvement, l'inclinaison du torse à 40 m/s,
@@ -234,5 +241,13 @@ simulation de robe et Stop/Start. Il produit un
 rapport JSON, une trace de mouvement et des captures. Le rendu logiciel sert à
 contrôler l'intégration; il ne mesure pas les performances de la carte du joueur.
 
-Les résultats de `character-locomotion-validation.json` concernent l'ancien
-contrôleur procédural et ne valident pas cette version hybride.
+Le parcours du monde généré traverse 16 m de relief borné, avec une amplitude
+de 0,6 m et une fréquence de 0,08. Il vérifie une variation de hauteur réelle,
+la continuité des appuis hors attente de chunks et la présence des animations
+de marche puis de course.
+
+`character-locomotion-validation.json` rassemble les résultats de cette version
+hybride : le parcours de terrain conserve ses 37 appuis observés sur 16,7 m,
+avec 28,2 cm de variation de hauteur, et le parcours standard vérifie le demi-tour
+avec les animations normales. Les anciennes mesures du contrôleur entièrement
+procédural restent disponibles dans l'historique Git.

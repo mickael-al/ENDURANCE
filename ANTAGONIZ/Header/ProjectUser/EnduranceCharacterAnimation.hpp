@@ -15,7 +15,7 @@ namespace EnduranceCharacter
 {
 enum class CharacterAnimationMode
 {
-    Idle, LookAround, Walk, Run, Sprint, Backward, RunToWalk,
+    Idle, LookAround, Walk, Run, Sprint, RunToWalk,
     SlideEntry, SlideHold, SlideRecovery, Hanging, Airborne,
     Takeoff, Flip, Fall, FallTuck, DiveTransition, Dive, LandingPrepare, Landing
 };
@@ -77,11 +77,10 @@ public:
     const std::vector<glm::mat4>& pose() const { return m_global; }
     const CharacterAnimationDiagnostics& diagnostics() const { return m_diagnostics; }
     const std::vector<std::string>& missingClips() const { return m_missing; }
-    const std::vector<std::string>& warnings() const { return m_warnings; }
     CharacterAnimationSettings settings;
 
 private:
-    enum class ClipId : unsigned { IdleA, IdleB, Look, Backward, Walk, Run, Sprint, Slow, Slide, Hang, Rope,
+    enum class ClipId : unsigned { IdleA, IdleB, Look, Walk, Run, Sprint, Slow, Slide, Hang, Rope,
         Leap, DiveStart, DiveLoop, Count };
     struct LocalPose
     {
@@ -129,7 +128,7 @@ private:
     std::vector<std::size_t> m_order, m_roots;
     std::vector<LocalPose> m_bind, m_local, m_from, m_target, m_transitionPose, m_a, m_b, m_offGroundPose, m_offGroundFrom;
     std::vector<glm::mat4> m_global;
-    std::vector<std::string> m_missing, m_warnings;
+    std::vector<std::string> m_missing;
     CharacterAnimationDiagnostics m_diagnostics;
     ClipId m_active = ClipId::IdleA;
     CharacterAnimationMode m_mode = CharacterAnimationMode::Idle;

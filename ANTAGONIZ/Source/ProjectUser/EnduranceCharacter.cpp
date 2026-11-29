@@ -35,7 +35,8 @@
 #include <glm/gtx/quaternion.hpp>
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
-    movementEnabled, maximumRunSpeed, accelerationSeconds, jumpHeight, speedFovIncrease, cameraOrbitResponse, facingResponse,
+    movementEnabled, maximumRunSpeed, accelerationSeconds, jumpHeight, groundSupportMargin, groundSnap,
+    speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
     sprintContactMultiplier, sprintContactStartSpeed, sprintForwardLeanDegrees, idleBlendMultiplier, offGroundBlendSeconds, measuredSprintContacts,
     aerialReferenceFps, aerialReferenceFirstFrame, landingLeadSeconds, landingRecoverySeconds, landingMoveBlendSeconds,
@@ -273,11 +274,6 @@ void EnduranceCharacterComponent::start()
         if (!m->buffer->loadAnimation(path.c_str()) ||
             !m->animation.bind(m->buffer->getSkeleton(), m->buffer->getAnimations()))
         { fail("Character FBX has no usable authored animation clips."); return; }
-        for (const auto& warning : m->animation.warnings())
-        {
-            m->warning += warning + "\n";
-            Ge::Debug::Warn("ENDURANCE animation: %s", warning.c_str());
-        }
         for (const auto& clip : m->animation.missingClips())
             m->warning += "Missing animation: " + clip + "\n";
         LocomotionState idle;
@@ -402,6 +398,8 @@ void EnduranceCharacterComponent::start()
             motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
             motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
             motion->settings.jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
+            motion->settings.groundSupportMargin = safe(groundSupportMargin, .08f, 0.0f, .12f);
+            motion->settings.groundSnap = safe(groundSnap, .28f, .02f, .50f);
             motion->controller.settings = motion->settings;
             motion->controller.reset({spawnPosition[0], spawnPosition[1], spawnPosition[2]});
             motion->previous = motion->published = motion->controller.state();
@@ -813,6 +811,8 @@ void EnduranceCharacterComponent::update()
         m->motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
         m->motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
         m->motion->settings.jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
+        m->motion->settings.groundSupportMargin = safe(groundSupportMargin, .08f, 0.0f, .12f);
+        m->motion->settings.groundSnap = safe(groundSnap, .28f, .02f, .50f);
         m->motion->cameraOffset = requestedRotation * glm::vec3(0.0f, 0.0f, cameraDistance);
         m->motion->cameraRotation = requestedRotation;
         m->motion->cameraHeight = targetHeight;
@@ -993,6 +993,8 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::DragFloat("Flat running speed (m/s)", &maximumRunSpeed, .5f, 1.0f, 100.0f);
     ImGui::DragFloat("Acceleration time (s)", &accelerationSeconds, .1f, .1f, 60.0f);
     ImGui::DragFloat("Jump height (m)", &jumpHeight, .25f, 0.0f, 100.0f);
+    ImGui::SliderFloat("Extra foot support radius (m)", &groundSupportMargin, 0.0f, .12f);
+    ImGui::SliderFloat("Ground snap distance (m)", &groundSnap, .02f, .50f);
     ImGui::DragFloat3("Fallback wind (m/s)", wind.data(), .1f, -50.0f, 50.0f);
     ImGui::SliderFloat("Wind strength", &windStrength, 0.0f, 4.0f);
     ImGui::SliderFloat("Hair travel wind influence", &hairMovementWindInfluence, 0.0f, 1.0f);
@@ -1037,7 +1039,7 @@ void EnduranceCharacterComponent::onGUI()
         ImGui::TreePop();
     }
     ImGui::TextUnformatted("ZQSD / WASD: move. Space: jump. E: hold ledge. Ctrl: release.");
-    ImGui::TextUnformatted("Right mouse: orbit / look. Wheel: zoom. Opposite movement: brake; press again near idle to reverse.");
+    ImGui::TextUnformatted("Right mouse: orbit / look. Wheel: zoom. Opposite movement: brake; press again near idle to turn and run.");
     if (m->registered)
     {
         ImGui::Text("Authored body %.3fm; target %.3fm; %u meshes", importedBodyHeight(), m->normalization.heightMetres, static_cast<unsigned>(meshCount()));
@@ -1081,6 +1083,8 @@ void EnduranceCharacterComponent::load(std::string data)
     maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
     accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
     jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
+    groundSupportMargin = safe(groundSupportMargin, .08f, 0.0f, .12f);
+    groundSnap = safe(groundSnap, .28f, .02f, .50f);
     speedFovIncrease = safe(speedFovIncrease, 8.0f, 0.0f, 30.0f);
     cameraOrbitResponse = safe(cameraOrbitResponse, 10.0f, 1.0f, 40.0f);
     facingResponse = safe(facingResponse, 12.0f, 1.0f, 40.0f);

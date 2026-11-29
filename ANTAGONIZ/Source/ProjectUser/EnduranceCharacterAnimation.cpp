@@ -47,7 +47,7 @@ std::string key(const std::string& name)
 bool gait(CharacterAnimationMode mode)
 {
     return mode == CharacterAnimationMode::Walk || mode == CharacterAnimationMode::Run ||
-        mode == CharacterAnimationMode::Sprint || mode == CharacterAnimationMode::Backward;
+        mode == CharacterAnimationMode::Sprint;
 }
 bool sliding(CharacterAnimationMode mode)
 {
@@ -108,14 +108,14 @@ bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animat
             skeleton.bones[m_feet[1]].bindPose[3].y);
     const std::array<std::vector<std::string>, ClipCount> names{{
         {"idle6"}, {"idle7"}, {"longbreatheandlookaround"},
-        {"walkbackwardinplace", "walkbackward"}, {"quickwalk"}, {"running"},
+        {"quickwalk"}, {"running"},
         {"leanforwardsprintinplace", "leanforwardsprint"},
         {"runtowalktransitioninplace", "runtowalktransition"},
         {"slidestop", "slidelight"}, {"barhangidle"}, {"ropehangidle", "ropehangigle"},
         {"leapoffaith"}, {"divedownandland0"}, {"divedownandland1"}
     }};
     const char* labels[] = {"Idle_6", "Idle_7", "Long_Breathe_and_Look_Around",
-        "Walk_Backward", "Quick_Walk", "Running", "Lean_Forward_Sprint",
+        "Quick_Walk", "Running", "Lean_Forward_Sprint",
         "Run_to_Walk_Transition", "slide_stop", "Bar_Hang_Idle", "Rope_Hang_Idle",
         "Leap_of_Faith", "Dive_Down_and_Land_0", "Dive_Down_and_Land_1"};
     for (std::size_t slot = 0; slot < ClipCount; ++slot)
@@ -176,30 +176,6 @@ bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animat
                 entry.hipTravel = glm::vec3(0);
             }
         }
-        if (slot == static_cast<unsigned>(ClipId::Backward))
-        {
-            const auto& animation = animations[entry.index];
-            bool changed = false;
-            for (unsigned frame = 1; frame < animation.sampleCount && !changed; ++frame)
-                for (std::size_t bone = 0; bone < count; ++bone)
-                {
-                    const auto& a = animation.samples[bone];
-                    const auto& b = animation.samples[frame * count + bone];
-                    // Import/resampling can introduce a few ULPs even when
-                    // both FBX curve keys contain exactly the same value.
-                    if (glm::length(a.translation - b.translation) > .00001f * (1 + glm::length(a.translation)) ||
-                        glm::length(a.scale - b.scale) > .00001f * (1 + glm::length(a.scale)) ||
-                        1.0f - std::abs(glm::dot(a.rotation, b.rotation)) > .00001f)
-                    { changed = true; break; }
-                }
-            if (!changed)
-            {
-                m_warnings.emplace_back("Walk_Backward_inplace contains a single frozen pose and is disabled; backward movement uses an upright idle until the animated Action/slot is re-exported.");
-                entry.index = -1;
-                continue;
-            }
-        }
-
         if (slot == static_cast<unsigned>(ClipId::DiveLoop))
         {
             // The supplied short dive loop has different endpoint poses. Add
@@ -460,7 +436,6 @@ float CharacterAnimation::contactWeight(float frame, const glm::vec2& interval, 
 void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, double& dominantTime,
     CharacterAnimationMode mode, bool publishDiagnostics)
 {
-    const bool backward = mode == CharacterAnimationMode::Backward;
     ClipId first = ClipId::Walk, second = ClipId::Run;
     float blend = smooth(settings.walkToRunSpeed - settings.gaitBlendWidth,
         settings.walkToRunSpeed + settings.gaitBlendWidth, speed);
@@ -470,7 +445,6 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
         blend = smooth(settings.runToSprintSpeed - settings.gaitBlendWidth,
             settings.runToSprintSpeed + settings.gaitBlendWidth, speed);
     }
-    if (backward) { first = second = available(ClipId::Backward) ? ClipId::Backward : fallbackIdle(); blend = 0; }
     if (!available(first)) first = available(second) ? second : fallbackIdle();
     if (!available(second)) second = first;
     dominant = blend < .5f ? first : second;
@@ -478,7 +452,6 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
     {
         if (id == ClipId::Walk) return .85f + .30f * smooth(0, settings.walkToRunSpeed, speed);
         if (id == ClipId::Run) return .90f + .20f * smooth(settings.walkToRunSpeed, settings.runToSprintSpeed, speed);
-        if (id == ClipId::Backward) return .65f + .45f * smooth(0, 2.3f, speed);
         return 1.0f;
     };
     bool measured, mismatch;
@@ -738,7 +711,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
         speed <= settings.walkToRunSpeed + .25f && speed < m_previousSpeed;
     const bool wantsSlide = !airborne && !isHanging && brakeEdge &&
         speed >= settings.slideMinimumSpeed && available(ClipId::Slide);
-    const bool wantsSlow = !airborne && !isHanging && available(ClipId::Slow) && !state.backward &&
+    const bool wantsSlow = !airborne && !isHanging && available(ClipId::Slow) &&
         ((brakeEdge && speed > settings.walkToRunSpeed) || (crossingToWalk && !justLanded));
 
     if (airborne)
@@ -834,19 +807,18 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                 m_time = (std::min)(m_time + dt, clip(m_active).duration);
                 const bool accelerateAgain = !state.braking && state.inputAmount > .05f && speed > m_previousSpeed + .01f;
                 const bool stopped = !moving && m_slowAge >= .20f;
-                if (m_time >= clip(m_active).duration || accelerateAgain || stopped || state.backward)
+                if (m_time >= clip(m_active).duration || accelerateAgain || stopped)
                     switchTo(CharacterAnimationMode::Idle, chooseIdle());
                 sample(m_active, m_time, m_target, m_mode);
             }
             else if (moving)
             {
-                const auto mode = state.backward ? CharacterAnimationMode::Backward :
-                    speed < settings.walkToRunSpeed ? CharacterAnimationMode::Walk :
+                const auto mode = speed < settings.walkToRunSpeed ? CharacterAnimationMode::Walk :
                     speed < settings.runToSprintSpeed ? CharacterAnimationMode::Run : CharacterAnimationMode::Sprint;
                 if (m_mode != mode)
                 {
-                    const ClipId id = mode == CharacterAnimationMode::Backward ? ClipId::Backward :
-                        mode == CharacterAnimationMode::Walk ? ClipId::Walk : mode == CharacterAnimationMode::Run ? ClipId::Run : ClipId::Sprint;
+                    const ClipId id = mode == CharacterAnimationMode::Walk ? ClipId::Walk :
+                        mode == CharacterAnimationMode::Run ? ClipId::Run : ClipId::Sprint;
                     switchTo(mode, id, false);
                 }
                 ClipId dominant = m_active; double sampleTime = 0;

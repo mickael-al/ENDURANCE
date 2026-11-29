@@ -1,7 +1,9 @@
 #include "BulletCharacterSurfaceQuery.hpp"
+#include "EnduranceLocomotion.hpp"
 #include <btBulletDynamicsCommon.h>
 #include <BulletCollision/CollisionDispatch/btGhostObject.h>
 #include <glm/gtc/matrix_transform.hpp>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -161,6 +163,170 @@ namespace
             "Dynamic body's point velocity did not include angular velocity");
         f.query.onObjectRemoved(&body); f.world.removeRigidBody(&body);
     }
+
+    void filteredGroundSupport()
+    {
+        // A steep candidate is encountered before the horizontal floor. It
+        // must be filtered before updating Bullet's closest-hit fraction.
+        const float minimumNormalY = std::cos(glm::radians(58.f));
+        btStaticPlaneShape steepShape({.9396926f, .3420201f, 0}, 0);
+        btBoxShape floorShape({10, .5f, 10});
+        btCollisionObject steep, floor;
+        Fixture f;
+        f.add(steep, steepShape, {0, 0, 0});
+        f.add(floor, floorShape, {0, -.5f, 0});
+        f.query.beginStep(1.f / 120.f);
+        Ge::SurfaceHit first, supported;
+        const glm::vec3 from(0, .7f, 0), to(0, -.2f, 0);
+        require(f.query.sweepCapsule(from, to, .22f, 1.7f, first) &&
+            first.normal.y < minimumNormalY && first.normal.y > .2f,
+            "Ground-filter fixture did not encounter its steep surface first");
+        require(f.query.sweepGroundSupport(from, to, .22f, 1.7f, minimumNormalY, supported) &&
+            supported.normal.y > .99f && supported.fraction > first.fraction &&
+            std::abs(glm::mix(from.y, to.y, supported.fraction)) < .005f,
+            "A steep nearest hit masked the walkable floor in the support query");
+        EnduranceCharacter::Locomotion adjacent;
+        adjacent.reset({.05f, .1f, 0});
+        adjacent.step(1.f / 120.f, {}, f.query);
+        glm::vec3 correction;
+        require(!f.query.recoverCapsule(adjacent.state().position, adjacent.settings.radius,
+            adjacent.settings.height, correction) || glm::length(correction) < .002f,
+            "A filtered core support snapped the body through the steep wall before its floor");
+        f.remove(floor);
+        require(!f.query.sweepGroundSupport(from, to, .22f, 1.7f, minimumNormalY, supported),
+            "A steep wall alone became a walkable support");
+        require(!f.query.sweepGroundSupport(from, to, .22f, 1.7f,
+            std::numeric_limits<float>::quiet_NaN(), supported) && supported.anchor.id == 0,
+            "A non-finite support normal threshold reached Bullet or retained a stale hit");
+        f.remove(steep);
+    }
+
+    void widerFeetAndPhysicalSlopeHeight()
+    {
+        using namespace EnduranceCharacter;
+        btBoxShape platformShape({1, .5f, 4});
+        btCollisionObject platform;
+        Fixture f;
+        f.add(platform, platformShape, {0, -.5f, 0});
+        f.query.beginStep(1.f / 120.f);
+        LocomotionInput input;
+        Locomotion rim;
+        rim.reset({1.20f, -.05f, 0}, {0, -.1f, 0}, false);
+        rim.step(1.f / 120.f, input, f.query);
+        require(rim.state().grounded && rim.state().support.anchor.id != 0,
+            "The wider foot support did not retain a modest platform-edge overlap");
+        glm::vec3 correction;
+        require(!f.query.recoverCapsule(rim.state().position, rim.settings.radius,
+            rim.settings.height, correction) || glm::length(correction) < .002f,
+            "Wider foot support moved the actual body into the platform");
+        Locomotion narrowRim;
+        narrowRim.settings.groundSupportMargin = 0;
+        narrowRim.reset({1.20f, -.05f, 0}, {0, -.1f, 0}, false);
+        narrowRim.step(1.f / 120.f, input, f.query);
+        require(!narrowRim.state().grounded,
+            "Platform-edge fixture did not distinguish the added foot margin from the body capsule");
+        Locomotion voidEdge;
+        voidEdge.reset({1.35f, -.03f, 0}, {0, -.1f, 0}, false);
+        for (int i = 0; i < 30; ++i) voidEdge.step(1.f / 120.f, input, f.query);
+        require(!voidEdge.state().grounded && voidEdge.state().position.y < -.3f,
+            "The wider foot probe invented support beyond its real overlap");
+        f.remove(platform);
+
+        const float cosine = std::cos(glm::radians(30.f));
+        const float sine = std::sin(glm::radians(30.f));
+        btStaticPlaneShape slopeShape({0, cosine, -sine}, 0);
+        btCollisionObject slope;
+        f.add(slope, slopeShape, {0, 0, 0});
+        f.query.beginStep(1.f / 120.f);
+        Locomotion resting;
+        resting.reset({0, .2f, 0});
+        for (int i = 0; i < 60; ++i) resting.step(1.f / 120.f, input, f.query);
+        const auto& state = resting.state();
+        const float expected = state.position.z * sine / cosine +
+            resting.settings.radius * (1.f / cosine - 1.f) + resting.settings.skin / cosine;
+        require(state.grounded && std::abs(state.position.y - expected) < .003f,
+            "A successful core support was replaced by the larger probe and lifted the body on a slope");
+        f.remove(slope);
+    }
+
+    void generousSupportDoesNotGlueJumps()
+    {
+        using namespace EnduranceCharacter;
+        btBoxShape floorShape({100, .5f, 100}), ceilingShape({3, .1f, 3});
+        btCollisionObject floor, ceiling;
+        Fixture f;
+        f.add(floor, floorShape, {0, -.5f, 0});
+        f.query.beginStep(1.f / 120.f);
+        Locomotion actor;
+        LocomotionInput input;
+        actor.reset({0, 0, 0});
+        actor.step(1.f / 120.f, input, f.query);
+        const float takeoff = actor.state().position.y;
+        input.jumpPressed = true;
+        actor.step(1.f / 120.f, input, f.query);
+        input.jumpPressed = false;
+        require(!actor.state().grounded && actor.state().velocity.y > 26.f,
+            "The generous support query immediately glued an explicit jump to the floor");
+        float apex = actor.state().position.y;
+        for (int i = 0; i < 420; ++i)
+        {
+            actor.step(1.f / 120.f, input, f.query);
+            apex = (std::max)(apex, actor.state().position.y);
+            if (i < 30) require(!actor.state().grounded,
+                "The ascending jump reacquired the floor before leaving its probe range");
+        }
+        require(std::abs(apex - takeoff - 20.f) < .04f && actor.state().grounded,
+            "Expanded support changed the twenty-metre jump apex or prevented its landing");
+
+        f.add(ceiling, ceilingShape, {0, 3.1f, 0});
+        f.query.beginStep(1.f / 120.f);
+        // FindGround would intentionally select the ceiling's top from above;
+        // this scenario starts beneath it on the already known floor instead.
+        actor.reset({0, .006f, 0}, {}, false); actor.step(1.f / 120.f, input, f.query);
+        input.jumpPressed = true; actor.step(1.f / 120.f, input, f.query); input.jumpPressed = false;
+        apex = actor.state().position.y;
+        for (int i = 0; i < 180; ++i)
+        {
+            actor.step(1.f / 120.f, input, f.query);
+            apex = (std::max)(apex, actor.state().position.y);
+        }
+        require(apex < 1.305f && apex > 1.20f && actor.state().grounded,
+            "The support filter removed the full-body ceiling collision or stuck the landing");
+        f.remove(ceiling); f.remove(floor);
+    }
+
+    void fastRunOnTriangulatedRipples()
+    {
+        using namespace EnduranceCharacter;
+        btTriangleMesh mesh;
+        const auto vertex = [](float x, float z)
+        { return btVector3(x, .03f * std::sin(z * 1.57079632679f), z); };
+        for (int i = -8; i < 400; ++i)
+        {
+            const float z = i * .25f;
+            const btVector3 a = vertex(-3, z), b = vertex(3, z);
+            const btVector3 c = vertex(-3, z + .25f), d = vertex(3, z + .25f);
+            mesh.addTriangle(a, c, b); mesh.addTriangle(b, c, d);
+        }
+        btBvhTriangleMeshShape shape(&mesh, true);
+        btCollisionObject terrain;
+        Fixture f;
+        f.add(terrain, shape, {0, 0, 0}); f.query.beginStep(1.f / 120.f);
+        Locomotion actor;
+        actor.reset({0, .006f, 0}, {0, 0, 40}, false);
+        LocomotionInput input; input.wishMove = {0, 0, 1};
+        int airborne = 0, airborneRun = 0, longestAirborne = 0;
+        for (int i = 0; i < 240; ++i)
+        {
+            actor.step(1.f / 120.f, input, f.query);
+            if (!actor.state().grounded) { ++airborne; ++airborneRun; }
+            else airborneRun = 0;
+            longestAirborne = (std::max)(longestAirborne, airborneRun);
+        }
+        require(actor.state().position.z > 75.f && airborne <= 2 && longestAirborne <= 1,
+            "Fast running repeatedly lost support on shallow triangulated terrain ripples");
+        f.remove(terrain);
+    }
 }
 
 int main()
@@ -169,7 +335,9 @@ int main()
     {
         thinWallsAndContactDirections(); recoveryAndFilters();
         movingAnchorsAndAddressReuse(); dynamicSurfaceVelocity();
-        std::cout << "Character motion queries: thin walls, feet-space sweeps, recovery, filters, moving anchors and lifetime passed.\n";
+        filteredGroundSupport(); widerFeetAndPhysicalSlopeHeight();
+        generousSupportDoesNotGlueJumps(); fastRunOnTriangulatedRipples();
+        std::cout << "Character motion queries: thin walls, feet-space sweeps, recovery, filters, moving anchors, support edges/slopes, jumps, ceilings and fast triangulated terrain passed.\n";
         return 0;
     }
     catch (const std::exception& error)

@@ -356,21 +356,20 @@ void sprintLean(const Asset& asset)
             "Torso lean must progress only across the final 25-to-40 m/s sprint stage");
         if (speed <= 25) unchanged(asset, pose, asset.base);
     }
-    for (int exit = 0; exit < 6; ++exit)
+    for (int exit = 0; exit < 5; ++exit)
     {
         auto pose = make(2, 120);
         auto movement = state;
         if (exit == 0) movement.braking = true;
-        if (exit == 1) movement.backward = true;
-        if (exit == 2) { movement.grounded = false; movement.mode = LocomotionMode::Airborne; }
-        if (exit == 3) movement.relativeVelocity = movement.velocity = glm::vec3(0);
-        if (exit == 4) pose.setSprintLeanEnabled(false);
-        if (exit == 5) movement.waitingForCollision = true;
+        if (exit == 1) { movement.grounded = false; movement.mode = LocomotionMode::Airborne; }
+        if (exit == 2) movement.relativeVelocity = movement.velocity = glm::vec3(0);
+        if (exit == 3) pose.setSprintLeanEnabled(false);
+        if (exit == 4) movement.waitingForCollision = true;
         advance(pose, movement, .05f, 120);
         require(pose.diagnostics().sprintLeanDegrees > 0 && pose.diagnostics().sprintLeanDegrees < 4,
             "Leaving sprint must smoothly release the lean rather than snapping or retaining it");
         advance(pose, movement, 2, 120);
-        require(pose.diagnostics().sprintLeanDegrees < .001f, "Idle, braking, backward and airborne poses must release sprint lean");
+        require(pose.diagnostics().sprintLeanDegrees < .001f, "Idle, braking and airborne poses must release sprint lean");
         unchanged(asset, pose, asset.base);
     }
     auto reset = make(2, 120);
