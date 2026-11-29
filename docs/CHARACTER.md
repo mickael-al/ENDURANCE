@@ -11,6 +11,8 @@ commandes, les clips et la caméra en mouvement.
 
 - Bouton droit maintenu : tourner le pivot de caméra.
 - Molette : avancer/reculer la caméra dans l'espace local du pivot.
+- `Camera target height` place le pivot à hauteur de poitrine : 1,30 m par
+  défaut pour le personnage de 1,70 m, afin de mieux cadrer les zooms rapprochés.
 - Inspecteur du Character Manager : position, caméra, force du vent, activation
   des cheveux et de la ceinture, réinitialisation des simulations.
 - `Footstep particles` active la poussière des appuis, règle sa densité globale

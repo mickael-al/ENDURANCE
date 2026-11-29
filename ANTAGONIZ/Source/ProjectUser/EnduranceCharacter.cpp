@@ -148,8 +148,8 @@ struct EnduranceCharacterComponent::Impl
         glm::quat cameraRotation{1.0f, 0.0f, 0.0f, 0.0f}, checkedCameraRotation{1.0f, 0.0f, 0.0f, 0.0f};
         glm::quat previousCameraRotation{1.0f, 0.0f, 0.0f, 0.0f};
         glm::vec3 previousCameraOrigin{0.0f};
-        float cameraHeight = 1.05f, cameraClearance = 3.0f, stepSeconds = 1.0f / 60.0f;
-        float checkedCameraHeight = 1.05f, previousCameraHeight = 1.05f;
+        float cameraHeight = 1.30f, cameraClearance = 3.0f, stepSeconds = 1.0f / 60.0f;
+        float checkedCameraHeight = 1.30f, previousCameraHeight = 1.30f;
         float coverageSeconds = 0.0f;
         bool terrainGate = false;
         bool cameraChecked = false;
@@ -712,7 +712,7 @@ void EnduranceCharacterComponent::update()
         m->overrideInput.movePressed = m->overrideInput.jumpPressed = m->overrideInput.releasePressed = false;
     }
     float clearance = cameraDistance;
-    float checkedCameraHeight = safe(cameraTargetHeight, 1.05f, .2f, 3.0f);
+    float checkedCameraHeight = safe(cameraTargetHeight, 1.30f, .2f, 3.0f);
     glm::quat checkedCameraRotation = orbit;
     bool cameraChecked = false;
     LocomotionState state;
@@ -823,7 +823,7 @@ void EnduranceCharacterComponent::update()
     }
     const float speed = movementEnabled ? glm::length(state.velocity) : 0.0f;
     const float speedBlend = glm::smoothstep(2.0f, 40.0f, speed);
-    const float targetHeight = safe(cameraTargetHeight, 1.05f, .2f, 3.0f);
+    const float targetHeight = safe(cameraTargetHeight, 1.30f, .2f, 3.0f);
     const glm::vec3 pivotPosition(0.0f, movementEnabled && cameraChecked ? checkedCameraHeight : targetHeight, 0.0f);
     const glm::quat requestedRotation = orbit;
     // A clearance belongs to its tested orbit. Display that orbit until the

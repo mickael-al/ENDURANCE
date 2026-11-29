@@ -79,7 +79,7 @@ public:
     float height = 1.70f;
     std::array<float, 3> spawnPosition{{0.0f, 0.0f, 0.0f}};
     float cameraDistance = 3.0f, cameraYaw = 180.0f, cameraPitch = -8.0f;
-    float cameraTargetHeight = 1.05f, cameraFov = 55.0f;
+    float cameraTargetHeight = 1.30f, cameraFov = 55.0f;
     std::array<float, 3> wind{{3.0f, 0.0f, 1.0f}};
     float windStrength = 1.0f;
     float hairMovementWindInfluence = .25f;

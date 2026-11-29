@@ -109,7 +109,7 @@
       "scripts": [
         {
           "pathName": "EnduranceCharacterComponent",
-          "data": "{\"enabled\":true,\"height\":1.7,\"spawnPosition\":[0.0,0.0,0.0],\"hairPhysics\":true,\"clothPhysics\":true,\"useEnvironmentWind\":false,\"cameraDistance\":2.8,\"cameraYaw\":20.0,\"cameraPitch\":-8.0,\"cameraTargetHeight\":1.0,\"cameraFov\":55.0,\"beltParticles\":240}"
+          "data": "{\"enabled\":true,\"height\":1.7,\"spawnPosition\":[0.0,0.0,0.0],\"hairPhysics\":true,\"clothPhysics\":true,\"useEnvironmentWind\":false,\"cameraDistance\":2.8,\"cameraYaw\":20.0,\"cameraPitch\":-8.0,\"cameraTargetHeight\":1.30,\"cameraFov\":55.0,\"beltParticles\":240}"
         }
       ],
       "collisions": [],
