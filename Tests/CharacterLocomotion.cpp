@@ -262,6 +262,144 @@ void brakingAndSmoothTurning()
         "Smooth steering should retain speed and respond meaningfully within one second");
 }
 
+void facingTracksTravel()
+{
+    auto error = [](const LocomotionState& state)
+    {
+        return glm::degrees(std::acos(std::clamp(glm::dot(state.forward,
+            glm::normalize(horizontal(state.relativeVelocity))), -1.0f, 1.0f)));
+    };
+    for (const float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+    {
+        World world = floor(); Locomotion c;
+        c.reset({0, .006f, 0}, {0, 0, 40}, false);
+        LocomotionInput turn; turn.wishMove = {1, 0, 0};
+        for (unsigned frame = 0; frame < unsigned(std::lround(1 / dt)); ++frame)
+        {
+            run(c, world, turn, 1, dt);
+            require(near(glm::length(c.state().relativeVelocity), 40, .005f),
+                "Following the body's heading must not alter ground turning momentum");
+            if ((frame + 1) * dt >= .3f)
+                require(error(c.state()) < 2.0f,
+                    "The body visibly lags its actual travel direction during a sustained40m/s turn");
+        }
+        // A new direction from rest still turns progressively, rather than
+        // snapping the visual model to the requested camera-relative heading.
+        c.reset({0, .006f, 0}, {}, false);
+        turn.wishMove = {0, 0, -1}; turn.movePressed = true;
+        run(c, world, turn, 1, dt);
+        require(c.state().forward.z > .97f && c.state().velocity.z < 0,
+            "A low-speed half-turn snapped the body to its new heading");
+
+        World slope; const glm::vec3 normal = glm::normalize(glm::vec3(0, 1, .15f));
+        slope.add({0, 0, 0}, normal);
+        c.reset({0, .01f, 0}, glm::normalize(glm::vec3(0, -.15f, 1)) * 40.0f, false);
+        turn = {}; turn.wishMove = {1, 0, 0};
+        run(c, slope, turn, unsigned(std::lround(1 / dt)), dt);
+        require(c.state().grounded && error(c.state()) < 2.0f &&
+            std::abs(glm::dot(c.state().relativeVelocity, normal)) < .001f,
+            "Ground-facing correction lost slope tangency or followed the inclined3D velocity instead of yaw");
+
+        World wall = floor(); wall.add({.5f, 0, 0}, {-1, 0, 0});
+        c.reset({0, .006f, 0}, {20, 0, 30}, false);
+        turn.wishMove = glm::normalize(glm::vec3(-20, 0, -30)); turn.movePressed = true;
+        run(c, wall, turn, unsigned(std::lround(.35f / dt)), dt);
+        require(c.state().braking && std::abs(c.state().velocity.x) < .01f &&
+            c.state().velocity.z > 10 && error(c.state()) < 2.0f,
+            "Braking against an oblique wall must face the surviving tangent velocity, not the reverse input");
+        run(c, wall, turn, unsigned(std::lround(2 / dt)), dt);
+        const auto stoppedForward = c.state().forward;
+        turn.movePressed = false; run(c, wall, turn, unsigned(std::lround(.5f / dt)), dt);
+        require(glm::length(c.state().velocity) < .001f &&
+            glm::length(c.state().forward - stoppedForward) < .0001f,
+            "A held brake rotated the idle body after its velocity reached zero");
+    }
+}
+
+void airSteeringAndMomentum()
+{
+    glm::vec3 referencePosition(0), referenceVelocity(0);
+    for (const float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+    {
+        World world; Locomotion c, ballistic;
+        c.reset({0, 1000, 0}, {0, 12, 40}, false);
+        ballistic.reset({0, 1000, 0}, {0, 12, 40}, false);
+        LocomotionInput turn; turn.wishMove = {1, 0, 0};
+        const unsigned seconds = unsigned(std::lround(1 / dt));
+        for (unsigned frame = 0; frame < seconds; ++frame)
+        {
+            const auto before = horizontal(c.state().velocity);
+            run(c, world, turn, 1, dt); run(ballistic, world, {}, 1, dt);
+            require(glm::length(horizontal(c.state().velocity) - before) <= 18 * dt + .001f,
+                "Air steering exceeded its lateral acceleration bound");
+            require(near(glm::length(horizontal(c.state().velocity)), 40, .005f) &&
+                near(c.state().position.y, ballistic.state().position.y, .001f) &&
+                near(c.state().velocity.y, ballistic.state().velocity.y, .001f),
+                "Air steering boosted horizontal energy or changed the ballistic vertical arc");
+        }
+        const float bearing = std::atan2(c.state().velocity.x, c.state().velocity.z);
+        require(bearing > .43f && bearing <= .451f && !c.state().braking,
+            "High-speed air control failed to offer the expected bounded lateral correction");
+        if (dt == 1.0f / 30) { referencePosition = c.state().position; referenceVelocity = c.state().velocity; }
+        else require(glm::length(c.state().position - referencePosition) < .002f &&
+            glm::length(c.state().velocity - referenceVelocity) < .002f,
+            "Air steering depends on render/input frame rate rather than fixed physics time");
+        const auto steered = horizontal(c.state().velocity);
+        run(c, world, {}, seconds, dt);
+        require(glm::length(horizontal(c.state().velocity) - steered) < .001f,
+            "Releasing air control did not preserve the chosen flight momentum");
+
+        for (const float initialSpeed : {40.0f, 70.0f})
+        {
+            c.reset({0, 1000, 0}, {0, 0, initialSpeed}, false);
+            turn.wishMove = {0, 0, -1}; run(c, world, turn, seconds, dt);
+            require(near(glm::length(horizontal(c.state().velocity)), initialSpeed, .005f) &&
+                c.state().velocity.z > .89f * initialSpeed && !c.state().braking,
+                "Opposite air input braked, snapped a half-turn or clamped existing overspeed");
+        }
+        c.reset({0, 1000, 0}, {0, 0, 40}, false);
+        turn.wishMove = {.25f, 0, 0}; run(c, world, turn, seconds, dt);
+        require(near(std::atan2(c.state().velocity.x, c.state().velocity.z), .1125f, .001f),
+            "Partial analog input did not scale air turning authority");
+        c.reset({0, 1000, 0}, {}, false);
+        turn.wishMove = {1, 0, 1}; run(c, world, turn, seconds, dt);
+        require(near(glm::length(horizontal(c.state().velocity)), 4, .002f),
+            "Jumping from rest did not retain gentle air acceleration or diagonal input boosted it");
+        run(c, world, turn, seconds * 2, dt);
+        require(near(glm::length(horizontal(c.state().velocity)), 6, .002f),
+            "Low-speed air control escaped its gentle horizontal speed cap");
+        c.reset({0, 1000, 0}, {}, false);
+        turn.wishMove = {0, 0, .5f}; run(c, world, turn, seconds * 3, dt);
+        require(near(c.state().velocity.z, 3, .002f),
+            "Partial analog air acceleration did not respect its scaled speed cap");
+
+        // A real takeoff must retain exactly the same20m vertical trajectory
+        // while the player bends its high-speed horizontal path.
+        World flat = floor(); Locomotion jump, straight;
+        jump.reset({0, .006f, 0}, {0, 0, 40}, false);
+        straight.reset({0, .006f, 0}, {0, 0, 40}, false);
+        turn = {}; turn.wishMove = {1, 0, 0}; turn.jumpPressed = true;
+        LocomotionInput untouched; untouched.jumpPressed = true;
+        float apex = .006f;
+        for (unsigned frame = 0; frame < seconds * 2; ++frame)
+        {
+            jump.step(dt, turn, flat); straight.step(dt, untouched, flat);
+            turn.jumpPressed = untouched.jumpPressed = false;
+            apex = (std::max)(apex, jump.state().position.y);
+            require(near(jump.state().position.y, straight.state().position.y, .001f) &&
+                near(jump.state().velocity.y, straight.state().velocity.y, .001f),
+                "Directional correction changed the intentional jump's ascent or descent");
+        }
+        require(near(apex - .006f, 20, .012f), "Air control altered the20m jump height");
+    }
+    World world; Locomotion disabled;
+    disabled.settings.airTurnAcceleration = 0;
+    disabled.reset({0, 1000, 0}, {0, 0, 40}, false);
+    LocomotionInput input; input.wishMove = {1, 0, 0}; run(disabled, world, input, 120);
+    require(near(disabled.state().velocity.x, 0, .001f) && near(disabled.state().velocity.z, 40, .001f),
+        "Disabling air turning still redirected high-speed momentum");
+}
+
 void slopesAirAndPlatforms()
 {
     World slope; slope.add({0, 0, 0}, {0, 1, .45f}); Locomotion c; c.reset({0, 0, 0});
@@ -609,6 +747,13 @@ void hands()
     require(c.state().position.y > .2f, "Hanging character fell throughits handconstraints");
     require(c.state().hands[0].point.x > 0 && c.state().hands[1].point.x < 0,
         "Hand indices must match actualrig anatomicalLeft+X/Right-X");
+    Locomotion steered = c, untouched = c;
+    World steeredWorld = world, untouchedWorld = world;
+    LocomotionInput handInput = input; handInput.wishMove = {1, 0, 0};
+    run(steered, steeredWorld, handInput, 30); run(untouched, untouchedWorld, input, 30);
+    require(glm::length(steered.state().position - untouched.state().position) < .0001f &&
+        glm::length(steered.state().velocity - untouched.state().velocity) < .0001f,
+        "Free-flight steering changed the motion of a hand-constrained hanging character");
     for (auto& p : world.planes) p.velocity = {3, 0, 0};
     run(c, world, input, 1);
     require(c.state().velocity.x > 2.9f, "Moving grip acceleration was not inherited");
@@ -627,9 +772,9 @@ int main()
 {
     try
     {
-        accelerationAndMomentum(); collisionAndNoCharge(); brakingAndSmoothTurning();
+        accelerationAndMomentum(); collisionAndNoCharge(); brakingAndSmoothTurning(); facingTracksTravel(); airSteeringAndMomentum();
         slopesAirAndPlatforms(); permissiveGroundSupport(); jumpHeightAndCeilings(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
-        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking and turn-to-run, smooth steering, CCD/sliding, permissive ground support, slopes, 20m jump apex/ceilings, bounded landing prediction, platforms, streaming, hands, finite guards\n";
+        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking and turn-to-run, velocity-facing, bounded air steering, CCD/sliding, permissive ground support, slopes, 20m jump apex/ceilings, bounded landing prediction, platforms, streaming, hands, finite guards\n";
     }
     catch (const std::exception& e) { std::cerr << "Character locomotion failed: " << e.what() << '\n'; return 1; }
 }

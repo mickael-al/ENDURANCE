@@ -33,6 +33,10 @@ def create_preview(output: Path, report: dict) -> None:
             ("jump_land", 1.85), ("turnaround", 1.2),
             ("long_fall", 1.4), ("long_fall", 2.8),
             ("long_fall", 3.9), ("long_fall", 4.6)]
+        if report.get("scenario_start") == "steering":
+            targets = [("accelerate", 14.1), ("turn_left_40", .5), ("turn_left_40", 1.1),
+                ("turn_right_40", .5), ("turn_right_40", 1.1), ("air_steer_40", 1.),
+                ("air_steer_40", 1.6), ("air_steer_40", 3.2)]
         selected = []
         for phase, target in targets:
             candidates = [item for item in frames if item["phase"] == phase]
@@ -74,6 +78,8 @@ def create_preview(output: Path, report: dict) -> None:
         clip = animation.get("clip", "").split('|')[-1]
         label = (f"{frame['phase']} | {frame['phase_time']:.2f}s | {speed:.1f} m/s | "
                  f"{clip} | clip contacts {contacts}")
+        if "facing_travel_angle_degrees" in frame:
+            label += f" | visible drift {frame['facing_travel_angle_degrees']:.1f} deg"
         subtitles.extend([str(index + 1), f"{timestamp(elapsed)} --> {timestamp(elapsed + duration)}", label, ""])
         elapsed += duration
     concat.append(concat[-2])  # Last frame is required to retain its duration.

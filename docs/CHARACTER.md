@@ -17,6 +17,11 @@ commandes, les clips et la caméra en mouvement.
   (0,08 m par défaut). `Ground snap distance (m)` règle le suivi des petits
   creux (0,28 m). Ces réglages s'appliquent pendant Play et se sauvegardent dans
   la scène ; ils ne changent pas la capsule de collision du corps.
+- `Air turn limit (degrees/s)` et `Air steering acceleration (m/s2)` règlent
+  les corrections de trajectoire en vol (45°/s et 18 m/s² par défaut), sans
+  modifier le saut vertical. Ces valeurs sont sauvegardées dans la scène.
+- `Low-speed facing response` règle la rotation au départ et à faible vitesse ;
+  le corps suit plus étroitement sa vitesse réelle pendant la course rapide.
 - La taille et le nombre de particules sont des paramètres de construction :
   arrêter puis relancer Play après leur modification.
 

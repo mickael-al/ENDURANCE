@@ -15,7 +15,10 @@ struct LocomotionSettings
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
     float brakeAcceleration = 26.0f, coastDeceleration = 6.0f;
     float turnAcceleration = 45.0f, turnResponse = 8.0f, facingResponse = 10.0f;
-    float airAcceleration = 4.0f;
+    float airAcceleration = 4.0f, airControlSpeed = 6.0f;
+    // Turn existing flight momentum without adding lateral energy. Both the
+    // angular rate and lateral acceleration bound steering authority.
+    float airTurnAcceleration = 18.0f, airTurnRateDegrees = 45.0f, airTurnResponse = 4.0f;
     // Apex above takeoff on a stationary support; launch speed follows gravity.
     float gravity = 18.0f, jumpHeight = 20.0f;
     float hillTractionFullSpeed = 4.0f, hillTractionEndSpeed = 10.0f;

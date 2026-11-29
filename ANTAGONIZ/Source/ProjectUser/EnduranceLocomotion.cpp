@@ -115,6 +115,11 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
     settings.turnResponse = bounded(settings.turnResponse, 8, .1f, 40);
     settings.facingResponse = bounded(settings.facingResponse, 10, .1f, 40);
     settings.airAcceleration = bounded(settings.airAcceleration, 4, 0, 50);
+    settings.airControlSpeed = bounded(settings.airControlSpeed,
+        (std::min)(6.0f, settings.maximumRunSpeed), 0, settings.maximumRunSpeed);
+    settings.airTurnAcceleration = bounded(settings.airTurnAcceleration, 18, 0, 100);
+    settings.airTurnRateDegrees = bounded(settings.airTurnRateDegrees, 45, 0, 180);
+    settings.airTurnResponse = bounded(settings.airTurnResponse, 4, .1f, 30);
     settings.gravity = bounded(settings.gravity, 18, 0, 100);
     settings.jumpHeight = bounded(settings.jumpHeight, 20, 0, 200);
     settings.hillTractionFullSpeed = bounded(settings.hillTractionFullSpeed, 4, 0, 30);
@@ -497,13 +502,30 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     else
     {
         m_state.velocity -= Up * (settings.gravity * dt);
-        if (amount > .001f)
+        if (amount > .001f && !hanging())
         {
-            // Steering is bounded acceleration; it never replaces flight momentum.
-            const float along = glm::dot(m_state.velocity, wish);
-            if (along < settings.maximumRunSpeed)
-                m_state.velocity += wish * ((std::min)(settings.airAcceleration * amount * dt,
-                    settings.maximumRunSpeed - along));
+            // Rotate horizontal momentum instead of adding an ever-growing
+            // sideways velocity. Gravity and the jump's vertical arc remain
+            // independent, and downhill/launch overspeed is retained in full.
+            const glm::vec3 planar = horizontal(m_state.velocity);
+            float speed = glm::length(planar);
+            glm::vec3 direction = unit(planar, wish);
+            if (speed > 1.e-5f)
+            {
+                const float rate = (std::min)(glm::radians(settings.airTurnRateDegrees),
+                    settings.airTurnAcceleration / (std::max)(speed, .1f));
+                direction = unit(smoothDirection(direction, wish, Up,
+                    settings.airTurnResponse * amount, rate * amount, dt), direction);
+            }
+            // A jump from rest still admits a small correction. Once moving
+            // faster than this cap, input only turns existing speed; diagonal
+            // presses can neither boost the flight nor brake an opposite turn.
+            const float target = settings.airControlSpeed * amount;
+            if (speed < target)
+                speed = (std::min)(target, speed + settings.airAcceleration * amount * dt *
+                    (std::max)(0.0f, glm::dot(direction, wish)));
+            m_state.velocity.x = direction.x * speed;
+            m_state.velocity.z = direction.z * speed;
         }
     }
     const bool movedWithSupport = m_state.grounded && carriedSupport &&
@@ -538,11 +560,18 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     m_state.relativeVelocity = m_state.velocity - supportVelocity;
     const glm::vec3 planar = horizontal(m_state.relativeVelocity);
     const float planarSpeed = glm::length(planar);
-    if (!hanging() && !m_state.braking && (planarSpeed > .3f || amount > .001f))
+    if (!hanging() && (planarSpeed > .3f || (!m_state.braking && amount > .001f)))
     {
         glm::vec3 desired = planarSpeed > .3f ? planar / planarSpeed : wish;
+        // Velocity already turns smoothly under the steering acceleration cap.
+        // A slow second heading response made the body visibly drift sideways
+        // in sustained fast turns. Keep soft starts, but closely track actual
+        // support-relative travel at speed, including deflection while braking.
+        const float tracking = glm::smoothstep(2.0f, 12.0f, planarSpeed);
+        const float response = glm::mix(settings.facingResponse,
+            (std::max)(settings.facingResponse, 48.0f), tracking);
         m_state.forward = unit(smoothDirection(m_state.forward, desired, Up,
-            settings.facingResponse, planarSpeed > 5 ? 3.0f : 6.0f, dt), m_state.forward);
+            response, 6.0f, dt), m_state.forward);
     }
     m_state.acceleration = (m_state.velocity - previousVelocity) / dt;
     if (!previouslyGrounded && m_state.grounded && m_state.landingImpact > .1f)

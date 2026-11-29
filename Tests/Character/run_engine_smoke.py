@@ -160,8 +160,8 @@ def main():
     parser.add_argument("--closeup-back", action="store_true", help="With --closeup, inspect hair from above and behind")
     parser.add_argument("--movement", action="store_true", help="Run the movement, contacts and attachment scenario against real Bullet geometry")
     parser.add_argument("--terrain", action="store_true", help="Include bounded production terrain streaming in the movement scene")
-    parser.add_argument("--start-phase", choices=("all", "hands", "air", "turnaround"), default="all",
-                        help="Debug a later movement section; final validation uses all")
+    parser.add_argument("--start-phase", choices=("all", "hands", "air", "turnaround", "steering"), default="all",
+                        help="Select a bounded scenario; steering validates fast turns and airborne corrections")
     options = parser.parse_args()
     if options.terrain and not options.movement:
         parser.error("--terrain requires --movement")

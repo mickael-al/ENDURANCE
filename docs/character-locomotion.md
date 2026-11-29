@@ -105,8 +105,9 @@ sans poursuivre une éventuelle portion de course ajoutée après le redressemen
 
 La propulsion sur sol plat atteint 40 m/s après environ 15 secondes. Le départ
 réagit davantage qu'auparavant; l'accélération diminue progressivement à mesure
-que la vitesse monte. Le freinage opposé conserve la direction du corps pendant
-la perte de vitesse. Il dépend de la direction demandée dans le monde, après
+que la vitesse monte. Pendant le freinage opposé, le corps suit encore la
+vitesse restante, y compris après une déviation contre un mur, puis conserve
+son angle à l’arrêt. Le frein dépend de la direction demandée dans le monde, après
 conversion depuis la caméra, et non du nom de la touche. Avec la caméra retournée,
 S peut donc prolonger la course s'il indique la direction de l'élan.
 
@@ -115,6 +116,16 @@ Relâcher puis presser la direction opposée fait tourner le personnage et relan
 sa locomotion normale. Cela sépare le freinage du demi-tour, quelle que soit la
 touche utilisée. Relâcher les commandes ralentit aussi le personnage, sans le
 laisser dériver longuement.
+
+La rotation du corps suit la vitesse horizontale relative au support, avec un
+seul amortissement en physique. Sa réponse augmente progressivement entre 2 et
+12 m/s : les départs et demi-tours restent progressifs, tandis que le corps suit
+la courbe à haute vitesse avec environ 2° de retard dans les tests à 40 m/s.
+La présentation interpole cette orientation avec la position ; elle n'ajoute
+plus un second retard. `Low-speed facing response` règle le raccord à faible
+vitesse. Les prises conservent leur raccord visuel vers la paroi ; si une prise
+est lâchée pendant ce raccord, seul son décalage restant s’amortit, sans
+réintroduire de retard dans la direction de course.
 
 Les seuils de base sont 4,5 m/s pour la course, 13 m/s pour le sprint et 14 m/s
 pour le freinage glissé. Les changements entre clips sont fondus en poses locales
@@ -131,6 +142,22 @@ verticale initiale est calculée depuis cette hauteur et la gravité (18 m/s² p
 défaut), soit environ 27 m/s et 3 secondes de vol pour un retour à la même
 hauteur. Les collisions peuvent interrompre ce trajet. Ce réglage physique
 (`jumpHeight`) reste indépendant du rythme de lecture de l'animation.
+
+En vol, ZQSD/WASD permet de courber progressivement la trajectoire horizontale.
+Le contrôle tourne l'élan existant, avec une limite de 45°/s et de 18 m/s²
+latéraux : à 40 m/s, une commande latérale peut corriger environ 26° en une
+seconde. La norme de la vitesse horizontale est conservée au-dessus de 6 m/s,
+y compris après une descente rapide ; relâcher la commande garde la trajectoire
+acquise. Une commande opposée amorce une courbe, sans frein aérien ni demi-tour
+instantané. Depuis un saut presque immobile, une accélération douce de 4 m/s²
+permet de se placer, jusqu'à 6 m/s. L'intensité analogique module cette autorité.
+La gravité et la vitesse verticale restent indépendantes de ces corrections ;
+le saut conserve son apogée de 20 m. Ce contrôle libre est désactivé pendant
+l'accrochage à une prise.
+
+Les réglages `Air turn limit (degrees/s)` et `Air steering acceleration (m/s2)`
+sont disponibles dans le Character Manager, modifiables pendant Play et
+sauvegardés dans la scène (`airTurnRateDegrees`, `airTurnAcceleration`).
 
 La capsule physique reste l'autorité pour la position monde. Le mouvement de
 racine des clips est neutralisé pour éviter un second déplacement du personnage;
@@ -228,6 +255,7 @@ EGL_PLATFORM=surfaceless python3 Tests/Character/check_shaders.py
 EGL_PLATFORM=surfaceless python3 Tests/Character/check_cloth_presentation.py
 python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-hybrid --movement
 python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-hybrid-terrain --movement --terrain
+python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --output /tmp/endurance-steering --movement --start-phase steering
 ```
 
 Le parcours intégré utilise le vrai composant, le FBX, Bullet et les shaders du
@@ -240,6 +268,13 @@ les collisions de caméra, les pentes, les supports mobiles, l'absence de
 simulation de robe et Stop/Start. Il produit un
 rapport JSON, une trace de mouvement et des captures. Le rendu logiciel sert à
 contrôler l'intégration; il ne mesure pas les performances de la carte du joueur.
+
+Le parcours `steering` isole deux virages opposés à 40 m/s avec orbite de caméra,
+puis un saut avec correction latérale et relâchement des commandes. Il observe
+la rotation du modèle après publication, en plus des vitesses physiques. Les
+tests CPU contrôlent aussi le suivi de direction à 30/60/120 Hz, sur pente et
+après un mur oblique, la conservation de l'élan aérien, les commandes analogiques
+et la trajectoire verticale du saut.
 
 Le parcours du monde généré traverse 16 m de relief borné, avec une amplitude
 de 0,6 m et une fréquence de 0,08. Il vérifie une variation de hauteur réelle,

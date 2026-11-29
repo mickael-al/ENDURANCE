@@ -18,6 +18,12 @@ namespace {
 using namespace EnduranceCharacter;
 
 Json vectorJson(const glm::vec3& value) { return {value.x, value.y, value.z}; }
+float horizontalAngle(const glm::vec3& a, const glm::vec3& b)
+{
+    const glm::vec2 first(a.x, a.z), second(b.x, b.z);
+    if (glm::length(first) < .001f || glm::length(second) < .001f) return 0.0f;
+    return glm::degrees(std::acos(std::clamp(glm::dot(glm::normalize(first), glm::normalize(second)), -1.0f, 1.0f)));
+}
 bool finiteVector(const glm::vec3& value)
 { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); }
 
@@ -31,8 +37,8 @@ struct CourseBox
 
 struct MovementScene final : SmokeScene
 {
-    enum class Phase { Waiting, Accelerate, OrbitContinue, Brake, TurnRelease, Turnaround, Jump, LongFall, Wall, Camera, Slope,
-        Platform, TwoHands, OneHand, TerrainWalk, Restart, Done };
+    enum class Phase { Waiting, Accelerate, TurnLeft, TurnRight, AirSteer, OrbitContinue, Brake, TurnRelease, Turnaround, Jump, LongFall, Wall, Camera, Slope,
+        Platform, TwoHands, OneHand, GripRelease, TerrainWalk, Restart, Done };
     std::vector<CourseBox> boxes;
     Ge::ShapeBuffer* cube = nullptr;
     ProceduralTerrainComponent terrain;
@@ -69,6 +75,31 @@ struct MovementScene final : SmokeScene
     unsigned terrainReadySamples = 0, terrainGroundedSamples = 0;
     float terrainMinimumHeight = 0, terrainMaximumHeight = 0, terrainMaximumAirSeconds = 0;
     std::set<std::string> sampledClips;
+    bool steeringMode = std::getenv("ENDURANCE_SMOKE_START_PHASE") &&
+        std::string(std::getenv("ENDURANCE_SMOKE_START_PHASE")) == "steering";
+    struct PresentationObserver final : Behaviour
+    {
+        MovementScene* scene;
+        explicit PresentationObserver(MovementScene* owner) : scene(owner) {}
+        void start() override {}
+        void stop() override {}
+        void fixedUpdate() override {}
+        void onGUI() override {}
+        void update() override { scene->observePresentation(); }
+    } presentation{this};
+    glm::vec3 previousRenderedRoot{}, previousObservedVelocity{}, airStartVelocity{}, airNeutralVelocity{};
+    glm::vec3 renderedForward{}, renderedRoot{}, renderedTravel{};
+    float facingVelocityAngle = 0, facingTravelAngle = 0;
+    double previousPresentationSeconds = 0, presentationInterval = 0, maximumPresentationInterval = 0;
+    float maximumPresentationSweep = 0;
+    bool haveRenderedRoot = false, airNeutralCaptured = false;
+    float maximumFacingTravelAngle = 0, maximumFacingVelocityAngle = 0;
+    float airStartSpeed = 0, airMinimumSpeed = 1000, airMaximumSpeed = 0;
+    float airCorrectionDegrees = 0, airNeutralDriftDegrees = 0;
+    unsigned turnLeftSamples = 0, turnRightSamples = 0;
+    bool gripReleaseRequested = false, gripReleaseObserved = false;
+    unsigned freeGripFrames = 0;
+    float gripOffsetBeforeRelease = 0, gripOffsetAfterRelease = 0, gripFinalOffset = 0;
     bool phaseEntry = true, terrainMode = option("ENDURANCE_SMOKE_TERRAIN");
     std::ofstream samples;
     std::chrono::steady_clock::time_point started;
@@ -141,6 +172,7 @@ struct MovementScene final : SmokeScene
             pc.behaviourManager->addBehaviour(&terrain);
         }
         SmokeScene::load();
+        pc.behaviourManager->addBehaviour(&presentation);
         // Full-resolution shadows already have a separate production smoke.
         // Keep this locomotion recording fast enough to observe foot contacts
         // on a software renderer, without changing any character shader.
@@ -174,6 +206,7 @@ struct MovementScene final : SmokeScene
     {
         const auto& pc = Ge::Engine::getPtrClass();
         pc.physicsEngine->setPaused(false);
+        pc.behaviourManager->removeBehaviour(&presentation, true);
         character.stop();
         if (terrainMode)
         {
@@ -197,6 +230,9 @@ struct MovementScene final : SmokeScene
         switch (value)
         {
             case Phase::Waiting: return "idle"; case Phase::Accelerate: return "accelerate";
+            case Phase::TurnLeft: return "turn_left_40";
+            case Phase::TurnRight: return "turn_right_40";
+            case Phase::AirSteer: return "air_steer_40";
             case Phase::OrbitContinue: return "camera_reverse_key"; case Phase::TurnRelease: return "turn_release";
             case Phase::Brake: return "brake"; case Phase::Turnaround: return "turnaround"; case Phase::Jump: return "jump_land";
             case Phase::LongFall: return "long_fall";
@@ -204,6 +240,7 @@ struct MovementScene final : SmokeScene
             case Phase::Camera: return "camera_obstruction";
             case Phase::Platform: return "moving_platform";
             case Phase::TwoHands: return "two_hands"; case Phase::OneHand: return "one_hand_mover";
+            case Phase::GripRelease: return "grip_release";
             case Phase::TerrainWalk: return "terrain_walk"; case Phase::Restart: return "restart";
             case Phase::Done: return "done";
         }
@@ -221,7 +258,54 @@ struct MovementScene final : SmokeScene
     void reset(const glm::vec3& feet)
     {
         character.setRootPosition(feet, true);
-        phaseStart = feet;
+        phaseStart = feet; haveRenderedRoot = false;
+    }
+
+    void observePresentation()
+    {
+        if (!character.ready()) return;
+        const auto state = character.locomotionState();
+        // Inspect the transform actually consumed by the rendered character,
+        // independently from the controller's logical forward or desired input.
+        auto* facing = characterSkeleton().getParent();
+        require(facing && facing->getParent(), "Missing rendered character facing/root hierarchy");
+        renderedForward = facing->getRotation() * glm::vec3(0, 0, 1);
+        renderedRoot = facing->getParent()->getPosition();
+        renderedTravel = haveRenderedRoot ? renderedRoot - previousRenderedRoot : glm::vec3(0);
+        facingVelocityAngle = horizontalAngle(renderedForward, state.relativeVelocity);
+        facingTravelAngle = horizontalAngle(renderedForward, renderedTravel);
+        presentationInterval = haveRenderedRoot ? state.seconds - previousPresentationSeconds : 0;
+        if ((phase == Phase::TurnLeft || phase == Phase::TurnRight) && haveRenderedRoot &&
+            glm::length(glm::vec2(renderedTravel.x, renderedTravel.z)) > .02f)
+        {
+            require(facingVelocityAngle < 3.0f,
+                "The rendered body lagged its actual velocity during a 40 m/s corner: " +
+                std::to_string(facingVelocityAngle) + " degrees");
+            maximumPresentationInterval = std::max(maximumPresentationInterval, presentationInterval);
+            maximumPresentationSweep = std::max(maximumPresentationSweep,
+                horizontalAngle(previousObservedVelocity, state.relativeVelocity));
+            maximumFacingTravelAngle = std::max(maximumFacingTravelAngle, facingTravelAngle);
+            maximumFacingVelocityAngle = std::max(maximumFacingVelocityAngle, facingVelocityAngle);
+            if (phase == Phase::TurnLeft) ++turnLeftSamples; else ++turnRightSamples;
+            require(presentationInterval > .2 || facingTravelAngle < 12.0f,
+                "Visible character faced away from its actual rendered travel during a 40 m/s turn: " +
+                std::to_string(facingTravelAngle) + " degrees");
+        }
+        if (phase == Phase::GripRelease && gripReleaseRequested && state.mode != LocomotionMode::Hanging)
+        {
+            gripFinalOffset = horizontalAngle(renderedForward, state.forward);
+            // Wait for two post-Character samples, so a physics publication
+            // just after rendering cannot masquerade as the first free pose.
+            if (++freeGripFrames == 2)
+            {
+                gripOffsetAfterRelease = gripFinalOffset;
+                require(gripOffsetAfterRelease > 5.f,
+                    "Releasing a fresh angled grip snapped the body straight to its target heading");
+                gripReleaseObserved = true;
+            }
+        }
+        previousRenderedRoot = renderedRoot; previousObservedVelocity = state.relativeVelocity;
+        previousPresentationSeconds = state.seconds; haveRenderedRoot = true;
     }
 
     void sample(const LocomotionState& state, const LocomotionPoseDiagnostics& pose)
@@ -268,7 +352,12 @@ struct MovementScene final : SmokeScene
                     maximumPlantVerticalSettling = std::max(maximumPlantVerticalSettling, std::abs(delta.y));
                 }
         previousPose = pose; previousFootfall = pose.footfallSequence;
-        Json value = {{"time", totalSeconds}, {"phase", name(phase)}, {"phase_time", phaseSeconds},
+        Json value = {{"rendered_forward", vectorJson(renderedForward)},
+            {"rendered_root", vectorJson(renderedRoot)}, {"rendered_travel", vectorJson(renderedTravel)},
+            {"presentation_interval_seconds", presentationInterval},
+            {"facing_travel_angle_degrees", facingTravelAngle}, {"facing_velocity_angle_degrees", facingVelocityAngle},
+            {"camera_position", vectorJson(Ge::Engine::getPtrClass().cameraManager->getCurrentCamera()->getPosition())},
+            {"time", totalSeconds}, {"phase", name(phase)}, {"phase_time", phaseSeconds},
             {"tick", state.sequence}, {"position", vectorJson(state.position)}, {"velocity", vectorJson(state.velocity)},
             {"grounded", state.grounded}, {"waiting_collision", state.waitingForCollision},
             {"ground_surface", state.support.anchor.id},
@@ -405,9 +494,112 @@ struct MovementScene final : SmokeScene
                     require(sprintFov > idleFov + 5, "Running speed did not widen the actual camera field of view");
                     report["idle_fov"] = idleFov; report["sprint_fov"] = sprintFov;
                     capture("sprint", false);
-                    enter(Phase::OrbitContinue);
+                    enter(steeringMode ? Phase::TurnLeft : Phase::OrbitContinue);
                 }
                 break;
+            case Phase::TurnLeft:
+            case Phase::TurnRight:
+            {
+                const bool left = phase == Phase::TurnLeft;
+                if (phaseEntry)
+                {
+                    phaseStart = state.position;
+                    character.cameraYaw = left ? 55.f : -55.f;
+                    input.movePressed = true; phaseEntry = false;
+                }
+                input.wishMove = left ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0);
+                require(state.grounded && !state.braking,
+                    "A perpendicular high-speed steering input lost the ground or started braking");
+                require(glm::length(state.relativeVelocity) > 38.f && glm::length(state.relativeVelocity) < 40.2f,
+                    "A high-speed corner lost or injected forward momentum");
+                if (phaseSeconds > 2.0)
+                {
+                    require(horizontalAngle(state.relativeVelocity, input.wishMove) < 5.f,
+                        "The 40 m/s corner did not complete its requested ninety-degree turn");
+                    require((left ? turnLeftSamples : turnRightSamples) >= 5,
+                        "Too few actual rendered samples covered the fast corner");
+                    capture(left ? "turn_left_40" : "turn_right_40", false);
+                    report[left ? "left_turn_final_angle" : "right_turn_final_angle"] =
+                        horizontalAngle(state.relativeVelocity, input.wishMove);
+                    enter(left ? Phase::TurnRight : Phase::AirSteer);
+                }
+                break;
+            }
+            case Phase::AirSteer:
+            {
+                if (phaseEntry)
+                {
+                    require(state.grounded, "Air correction fixture did not start grounded");
+                    airStartVelocity = state.relativeVelocity;
+                    airStartSpeed = glm::length(glm::vec2(airStartVelocity.x, airStartVelocity.z));
+                    jumpStartHeight = state.position.y;
+                    input.jumpPressed = true; phaseEntry = false;
+                    character.cameraYaw = -90.f;
+                }
+                // First preserve takeoff, then request a one-second lateral
+                // correction. Neutral input must retain the adjusted momentum.
+                if (phaseSeconds < .35) input.wishMove = {1, 0, 0};
+                else if (phaseSeconds < 1.35) input.wishMove = {0, 0, 1};
+                if (!state.grounded)
+                {
+                    sawAir = true;
+                    if (jumpFlightStartedAt < 0) jumpFlightStartedAt = state.seconds - state.airborneSeconds;
+                    jumpApex = std::max(jumpApex, state.position.y - jumpStartHeight);
+                    const float planarSpeed = glm::length(glm::vec2(state.velocity.x, state.velocity.z));
+                    airMinimumSpeed = std::min(airMinimumSpeed, planarSpeed);
+                    airMaximumSpeed = std::max(airMaximumSpeed, planarSpeed);
+                    require(std::abs(planarSpeed - airStartSpeed) < .2f,
+                            "Lateral air control changed the 40 m/s horizontal momentum magnitude");
+                    if (phaseSeconds >= 1.55 && !airNeutralCaptured)
+                    {
+                        airCorrectionDegrees = horizontalAngle(airStartVelocity, state.velocity);
+                        require(airCorrectionDegrees > 15.f && airCorrectionDegrees < 35.f,
+                                "Air input did not produce a bounded, visible correction of fast momentum");
+                        airNeutralVelocity = state.velocity; airNeutralCaptured = true;
+                        capture("air_correction", false);
+                    }
+                    else if (airNeutralCaptured)
+                        airNeutralDriftDegrees = std::max(airNeutralDriftDegrees,
+                            horizontalAngle(airNeutralVelocity, state.velocity));
+                }
+                if (sawAir && state.grounded)
+                {
+                    if (!sawLanding)
+                    {
+                        sawLanding = true;
+                        jumpFlightSeconds = state.seconds - jumpFlightStartedAt;
+                        movingLandingFrame = frame;
+                    }
+                    input.wishMove = glm::normalize(glm::vec3(state.relativeVelocity.x, 0, state.relativeVelocity.z));
+                    if (frame > movingLandingFrame)
+                    {
+                        const auto mode = character.animationDiagnostics().mode;
+                        require(mode == CharacterAnimationMode::Walk || mode == CharacterAnimationMode::Run ||
+                            mode == CharacterAnimationMode::Sprint, "Air steering failed to return directly to locomotion on landing");
+                        movingLandingGait = true;
+                    }
+                }
+                if (phaseSeconds > 3.6)
+                {
+                    require(sawAir && sawLanding && movingLandingGait && airNeutralCaptured,
+                            "Fast jump/correction/neutral/landing sequence was incomplete");
+                    require(std::abs(jumpApex - 20.f) < .3f && jumpFlightSeconds > 2.7 && jumpFlightSeconds < 3.3,
+                            "Horizontal air control changed the twenty-metre ballistic jump");
+                    require(airNeutralDriftDegrees < 1.f, "Neutral airborne input did not preserve the corrected heading");
+                    report["steering"] = {{"maximum_visible_travel_angle_degrees", maximumFacingTravelAngle},
+                        {"maximum_visible_velocity_angle_degrees", maximumFacingVelocityAngle},
+                        {"left_samples", turnLeftSamples}, {"right_samples", turnRightSamples},
+                        {"maximum_presentation_interval_seconds", maximumPresentationInterval},
+                        {"maximum_presentation_angular_sweep_degrees", maximumPresentationSweep},
+                        {"air_start_speed", airStartSpeed}, {"air_minimum_speed", airMinimumSpeed},
+                        {"air_maximum_speed", airMaximumSpeed}, {"air_correction_degrees", airCorrectionDegrees},
+                        {"air_neutral_drift_degrees", airNeutralDriftDegrees}, {"jump_apex", jumpApex},
+                        {"jump_flight_seconds", jumpFlightSeconds}, {"moving_landing_immediate_gait", movingLandingGait}};
+                    capture("air_steering_landing", false);
+                    enter(Phase::Restart);
+                }
+                break;
+            }
             case Phase::OrbitContinue:
                 // A camera turned toward the runner makes S point in the
                 // current travel direction. The controller receives that
@@ -673,6 +865,40 @@ struct MovementScene final : SmokeScene
                             "The one-hand ledge was not actually moving");
                     report["one_hand_contact"] = true;
                     capture("one_hand_mover", false);
+                    enter(Phase::GripRelease);
+                }
+                break;
+            case Phase::GripRelease:
+                input.grabHeld = !gripReleaseRequested;
+                if (phaseEntry)
+                {
+                    character.facingResponse = 1.f;
+                    auto* ledge = boxes[movingLedge].body;
+                    ledge->ResetDynamics(ledge->getPosition(), glm::angleAxis(glm::radians(45.f), glm::vec3(0, 1, 0)));
+                    ledge->forceActivationState(DISABLE_DEACTIVATION);
+                    ledge->SetLinearVelocity({-.30f, 0, 0});
+                    phaseEntry = false;
+                }
+                if (!gripReleaseRequested && phaseSeconds > .15 &&
+                    state.mode == LocomotionMode::Hanging && horizontalAngle(renderedForward, state.forward) > 20.f)
+                {
+                    gripOffsetBeforeRelease = horizontalAngle(renderedForward, state.forward);
+                    input.releasePressed = true; input.grabHeld = false;
+                    gripReleaseRequested = true;
+                }
+                if (phaseSeconds > 2.0)
+                {
+                    require(gripReleaseRequested && gripReleaseObserved && freeGripFrames >= 3,
+                            "The angled-grip release did not exercise a residual visual transition");
+                    require(!state.hands[0].valid && !state.hands[1].valid,
+                            "The release button retained a hand constraint");
+                    require(gripFinalOffset < gripOffsetAfterRelease * .8f,
+                            "The released-grip visual heading offset did not decay");
+                    report["grip_release"] = {{"before_offset_degrees", gripOffsetBeforeRelease},
+                        {"after_offset_degrees", gripOffsetAfterRelease}, {"final_offset_degrees", gripFinalOffset},
+                        {"free_rendered_frames", freeGripFrames}, {"no_snap", true}};
+                    capture("grip_release", false);
+                    character.facingResponse = 12.f;
                     enter(Phase::Restart);
                 }
                 break;

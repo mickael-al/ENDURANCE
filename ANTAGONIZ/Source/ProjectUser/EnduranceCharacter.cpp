@@ -35,7 +35,8 @@
 #include <glm/gtx/quaternion.hpp>
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
-    movementEnabled, maximumRunSpeed, accelerationSeconds, jumpHeight, groundSupportMargin, groundSnap,
+    movementEnabled, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
+    groundSupportMargin, groundSnap,
     speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
     sprintContactMultiplier, sprintContactStartSpeed, sprintForwardLeanDegrees, idleBlendMultiplier, offGroundBlendSeconds, measuredSprintContacts,
@@ -171,7 +172,7 @@ struct EnduranceCharacterComponent::Impl
     glm::vec3 poseProbeReferencePosition{0.0f};
     float displayedCameraDistance = 3.0f, displayedFov = 55.0f;
     float displayedCameraYaw = 180.0f, displayedCameraPitch = -8.0f;
-    float visualYaw = 0.0f;
+    float visualYaw = 0.0f, gripYawOffset = 0.0f;
     Ge::Camera* camera = nullptr;
     std::vector<Ge::Model*> models;
     std::vector<Ge::Materials*> materials;
@@ -399,7 +400,10 @@ void EnduranceCharacterComponent::start()
             motion->settings.radius = .22f * height / 1.70f;
             motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
             motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
+            motion->settings.facingResponse = safe(facingResponse, 12.0f, 1.0f, 40.0f);
             motion->settings.jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
+            motion->settings.airTurnRateDegrees = safe(airTurnRateDegrees, 45.0f, 0.0f, 90.0f);
+            motion->settings.airTurnAcceleration = safe(airTurnAcceleration, 18.0f, 0.0f, 60.0f);
             motion->settings.groundSupportMargin = safe(groundSupportMargin, .08f, 0.0f, .12f);
             motion->settings.groundSnap = safe(groundSnap, .28f, .02f, .50f);
             motion->controller.settings = motion->settings;
@@ -556,6 +560,7 @@ void EnduranceCharacterComponent::stop()
 void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, bool teleport)
 {
     if (!finite(position)) return;
+    m->gripYawOffset = 0.0f;
     spawnPosition = {{position.x, position.y, position.z}};
     if (m->root) m->root->setPosition(position);
     if (m->motion)
@@ -744,9 +749,25 @@ void EnduranceCharacterComponent::update()
         }
         m->wasSpawnPending = state.spawnPending;
         m->root->setPosition(m->displayedMotion.position);
+        // Heading is already damped by locomotion and interpolated alongside
+        // the displayed position. Filtering it again adds visible cornering lag.
         const float targetYaw = std::atan2(m->displayedMotion.forward.x, m->displayedMotion.forward.z);
-        const float turn = std::remainder(targetYaw - m->visualYaw, glm::two_pi<float>());
-        m->visualYaw += turn * (1.0f - std::exp(-safe(facingResponse, 12.0f, 1.0f, 40.0f) * dt));
+        if (m->displayedMotion.mode == LocomotionMode::Hanging)
+        {
+            // Grips directly face the wall in physics; retain their visual
+            // transition without delaying the already damped running heading.
+            const float turn = std::remainder(targetYaw - m->visualYaw, glm::two_pi<float>());
+            m->visualYaw += turn * (1.0f - std::exp(-safe(facingResponse, 12.0f, 1.0f, 40.0f) * dt));
+            m->gripYawOffset = std::remainder(m->visualYaw - targetYaw, glm::two_pi<float>());
+        }
+        else
+        {
+            // Releasing a freshly acquired grip must not discard its remaining
+            // visual transition. Decay that residual alone; regular turns still
+            // follow the interpolated physical heading without another filter.
+            m->gripYawOffset *= std::exp(-safe(facingResponse, 12.0f, 1.0f, 40.0f) * dt);
+            m->visualYaw = targetYaw + m->gripYawOffset;
+        }
         m->visual->setLocalRotation(glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0)));
         input.poseFootProbePositions = m->locomotionPose.footProbePositions();
         input.poseFootProbeLocked = m->locomotionPose.diagnostics().planted;
@@ -812,7 +833,10 @@ void EnduranceCharacterComponent::update()
         m->motion->enabled = movementEnabled;
         m->motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
         m->motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
+        m->motion->settings.facingResponse = safe(facingResponse, 12.0f, 1.0f, 40.0f);
         m->motion->settings.jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
+        m->motion->settings.airTurnRateDegrees = safe(airTurnRateDegrees, 45.0f, 0.0f, 90.0f);
+        m->motion->settings.airTurnAcceleration = safe(airTurnAcceleration, 18.0f, 0.0f, 60.0f);
         m->motion->settings.groundSupportMargin = safe(groundSupportMargin, .08f, 0.0f, .12f);
         m->motion->settings.groundSnap = safe(groundSnap, .28f, .02f, .50f);
         m->motion->cameraOffset = requestedRotation * glm::vec3(0.0f, 0.0f, cameraDistance);
@@ -995,6 +1019,8 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::DragFloat("Flat running speed (m/s)", &maximumRunSpeed, .5f, 1.0f, 100.0f);
     ImGui::DragFloat("Acceleration time (s)", &accelerationSeconds, .1f, .1f, 60.0f);
     ImGui::DragFloat("Jump height (m)", &jumpHeight, .25f, 0.0f, 100.0f);
+    ImGui::SliderFloat("Air turn limit (degrees/s)", &airTurnRateDegrees, 0.0f, 90.0f);
+    ImGui::SliderFloat("Air steering acceleration (m/s2)", &airTurnAcceleration, 0.0f, 60.0f);
     ImGui::SliderFloat("Extra foot support radius (m)", &groundSupportMargin, 0.0f, .12f);
     ImGui::SliderFloat("Ground snap distance (m)", &groundSnap, .02f, .50f);
     ImGui::DragFloat3("Fallback wind (m/s)", wind.data(), .1f, -50.0f, 50.0f);
@@ -1011,7 +1037,7 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::SliderFloat("Field of view", &cameraFov, 25.0f, 90.0f);
     ImGui::SliderFloat("Speed FOV increase", &speedFovIncrease, 0.0f, 30.0f);
     ImGui::SliderFloat("Camera orbit response", &cameraOrbitResponse, 1.0f, 25.0f);
-    ImGui::SliderFloat("Facing response", &facingResponse, 1.0f, 25.0f);
+    ImGui::SliderFloat("Low-speed facing response", &facingResponse, 1.0f, 25.0f);
     if (ImGui::TreeNode("Sprint contact timing"))
     {
         ImGui::DragFloat4("Left start/end; right start/end", sprintContactFrames.data(), .25f, 0.0f, 500.0f);
@@ -1085,6 +1111,8 @@ void EnduranceCharacterComponent::load(std::string data)
     maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
     accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
     jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
+    airTurnRateDegrees = safe(airTurnRateDegrees, 45.0f, 0.0f, 90.0f);
+    airTurnAcceleration = safe(airTurnAcceleration, 18.0f, 0.0f, 60.0f);
     groundSupportMargin = safe(groundSupportMargin, .08f, 0.0f, .12f);
     groundSnap = safe(groundSnap, .28f, .02f, .50f);
     speedFovIncrease = safe(speedFovIncrease, 8.0f, 0.0f, 30.0f);
