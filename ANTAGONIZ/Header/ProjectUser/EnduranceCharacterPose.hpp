@@ -71,5 +71,7 @@ private:
     float m_accumulator = 0.0f, m_maxLengthError = 0.0f;
     unsigned m_lastSubsteps = 0;
     bool m_initialized = false;
+    // One worker-owned collider snapshot for all joints and substeps.
+    PreparedClothContacts m_contacts;
 };
 }

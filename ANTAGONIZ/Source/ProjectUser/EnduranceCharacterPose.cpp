@@ -197,7 +197,6 @@ bool Pose::buildPose(const std::vector<glm::mat4>& localPose, const glm::mat4& s
     const float drag = bounded(settings.airDrag, 2.5f, 0.0f, 20.0f);
     const float angle = glm::radians(bounded(settings.maxAngleDegrees, 38.0f, 1.0f, 80.0f));
     const float speed = bounded(settings.maxRelativeSpeed, 8.0f, 0.1f, 50.0f);
-    const float radius = bounded(settings.collisionRadius, 0.006f, 0.0f, 0.05f);
     m_maxLengthError = 0.0f;
     for (std::size_t bone : m_order)
     {
@@ -239,7 +238,7 @@ bool Pose::buildPose(const std::vector<glm::mat4>& localPose, const glm::mat4& s
         for (int pass = 0; pass < 3; ++pass)
         {
             joint.tip = root + length * limitCone(joint.tip - root, rest, jointAngle);
-            if (!capsules.empty()) joint.tip = projectOutsideClothCapsules(joint.tip, target, capsules, radius);
+            if (!capsules.empty()) joint.tip = m_contacts.projectOutside(joint.tip, target);
         }
         const glm::vec3 direction = limitCone(joint.tip - root, rest, jointAngle);
         joint.tip = root + length * direction;
@@ -297,6 +296,8 @@ bool Pose::update(const std::vector<glm::mat4>& baseGlobalPose, const glm::mat4&
             capsule.a = glm::vec3(worldToActor * glm::vec4(capsule.a, 1));
             capsule.b = glm::vec3(worldToActor * glm::vec4(capsule.b, 1));
         }
+    // All joints and substeps sample the same actor-local collider snapshot.
+    m_contacts.prepare(capsules, bounded(settings.collisionRadius, 0.006f, 0.0f, 0.05f));
     const glm::vec3 wind = finite(windWorld)
         ? glm::mat3(worldToActor) * boundedLength(windWorld, 300.0f) : glm::vec3(0);
     const glm::vec3 gravity = glm::mat3(worldToActor) *

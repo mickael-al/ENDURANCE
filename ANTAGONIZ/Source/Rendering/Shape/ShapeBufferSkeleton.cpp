@@ -160,14 +160,6 @@ namespace
 		}
 		return 0;
 	}
-
-	ofbx::Vec3 evaluateCurveNode(
-		const ofbx::AnimationCurveNode* curve,
-		const ofbx::Vec3& fallback,
-		double time)
-	{
-		return curve != nullptr ? curve->getNodeLocalTransform(time) : fallback;
-	}
 }
 
 namespace Ge
@@ -323,6 +315,31 @@ namespace Ge
 			bindLocalPose[boneIndex] = decomposePose(localBind);
 		}
 
+		// Bone identity is shared by every animation stack. OpenFBX's parent
+		// lookup scans the scene's connections, so resolve hierarchy paths once
+		// per import. Keep source order, including duplicate matches, to retain
+		// the existing per-stack curve and duration behavior.
+		struct NodeBinding
+		{
+			const ofbx::Object* object;
+			uint16_t boneID;
+		};
+		std::vector<NodeBinding> nodeBindings;
+		nodeBindings.reserve(boneCount);
+		const ofbx::Object* const* objects = scene->getAllObjects();
+		const int objectCount = scene->getAllObjectCount();
+		for (int objectIndex = 0; objectIndex < objectCount; ++objectIndex)
+		{
+			const ofbx::Object* object = objects[objectIndex];
+			// Skin clusters and node attributes may share a bone's name.
+			// Only hierarchy nodes carry the transform curves to sample.
+			if (object == nullptr || !object->isNode()) continue;
+			bool found = false;
+			const uint16_t boneID = findBone(m_skeleton, object, found);
+			if (found && static_cast<size_t>(boneID) < boneCount)
+				nodeBindings.push_back({object, boneID});
+		}
+
 		const size_t previousAnimationCount = m_animations.size();
 		const unsigned int stackCount = scene->getAnimationStackCount();
 		for (unsigned int stackIndex = 0; stackIndex < stackCount; ++stackIndex)
@@ -355,20 +372,10 @@ namespace Ge
 			// those links once per bone rather than three times per sampled frame.
 			std::vector<NodeCurves> nodeCurves(boneCount);
 			size_t matchedBoneCount = 0;
-			const ofbx::Object* const* objects = scene->getAllObjects();
-			const int objectCount = scene->getAllObjectCount();
-			for (int objectIndex = 0; objectIndex < objectCount; ++objectIndex)
+			for (const NodeBinding& binding : nodeBindings)
 			{
-				const ofbx::Object* object = objects[objectIndex];
-				// Skin clusters and node attributes may share a bone's name.
-				// Only hierarchy nodes carry the transform curves to sample.
-				if (object == nullptr || !object->isNode()) continue;
-				bool found = false;
-				const uint16_t boneID = findBone(m_skeleton, object, found);
-				if (!found || static_cast<size_t>(boneID) >= boneCount)
-				{
-					continue;
-				}
+				const ofbx::Object* object = binding.object;
+				const uint16_t boneID = binding.boneID;
 				if (animationNodes[boneID] == nullptr)
 				{
 					++matchedBoneCount;
@@ -466,18 +473,17 @@ namespace Ge
 					{
 						const NodeCurves& curves = nodeCurves[boneIndex];
 
-						const ofbx::Vec3 localTranslation = evaluateCurveNode(
-							curves.translation,
-							object->getLocalTranslation(),
-							sourceTime);
-						const ofbx::Vec3 localRotation = evaluateCurveNode(
-							curves.rotation,
-							object->getLocalRotation(),
-							sourceTime);
-						const ofbx::Vec3 localScaling = evaluateCurveNode(
-							curves.scaling,
-							object->getLocalScaling(),
-							sourceTime);
+						// Default transforms require FBX property lookups. Resolve
+						// them only when this property has no animation curve.
+						const ofbx::Vec3 localTranslation = curves.translation != nullptr
+							? curves.translation->getNodeLocalTransform(sourceTime)
+							: object->getLocalTranslation();
+						const ofbx::Vec3 localRotation = curves.rotation != nullptr
+							? curves.rotation->getNodeLocalTransform(sourceTime)
+							: object->getLocalRotation();
+						const ofbx::Vec3 localScaling = curves.scaling != nullptr
+							? curves.scaling->getNodeLocalTransform(sourceTime)
+							: object->getLocalScaling();
 						const ofbx::Matrix localMatrix =
 							object->evalLocal(
 								localTranslation,

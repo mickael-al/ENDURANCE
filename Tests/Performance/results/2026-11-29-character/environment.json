@@ -1,0 +1,41 @@
+{
+  "baseline_commit": "4c7a34e04ee738096e362824d297c3edca14398e",
+  "compiler": "14.2.0",
+  "asset": "ENDURANCE/Ressources/Model/Character/Endurance.fbx",
+  "asset_sha256": "3350298267382584eda304d8d02a081dc4c0533955faaa7c6af330e486c3cdec",
+  "scope": "Isolated CPU character stages. No game FPS, Windows/MSVC or target GPU claim. Compilation/import excluded from runtime stage timers.",
+  "body_colliders": {
+    "baseline_us": 1.45264,
+    "optimized_us": 0.0725105,
+    "exact_output": true,
+    "rig": "synthetic 128 bones",
+    "pairs": 7,
+    "updates_per_pair": 120000
+  },
+  "cpu": "Intel Xeon Platinum 8573C",
+  "hair_policy": "Pose only: -fexceptions -fno-fast-math -fno-math-errno -ffp-contract=off; native/O3/LTO retained in Release. Cloth kernels keep existing strict overrides.",
+  "source_sha256": {
+    "ANTAGONIZ/CMakeLists.txt": "fbda4428803c34e5884106d80639672ca075e39ea96a2da001397f98cb91ff7e",
+    "ANTAGONIZ/Header/ProjectUser/EnduranceCharacterAnimation.hpp": "cfdd1af22b31a60e86113c093d43a0ccb4e5d5528a0a9594e12379e4f6e2f4d0",
+    "ANTAGONIZ/Header/ProjectUser/EnduranceCharacterColliders.hpp": "ad0e74e4aad39351fc612453d8a7efcac20eeebec6e28dfb21dae14734d86444",
+    "ANTAGONIZ/Header/ProjectUser/EnduranceCharacterPose.hpp": "1f43c33e471eab6f69e3f1bf77227d5c43cde67ddaad76f5d6cf55611ce23e41",
+    "ANTAGONIZ/Header/ProjectUser/EnduranceLocomotionPose.hpp": "e57f006cc984e72bc995a0056fff4136d2f3511dcc7447279753f96b9d80a53e",
+    "ANTAGONIZ/Source/ProjectUser/EnduranceCharacter.cpp": "c2e23814f5b720ee2ba2fe59c90a8dad4a5d1967f45585f2c681916796faaf23",
+    "ANTAGONIZ/Source/ProjectUser/EnduranceCharacterAnimation.cpp": "e01dcba6d9c46eaf1d8dfe195b5c70a1fb241cf3f8aa4990dc7e41ab0245793a",
+    "ANTAGONIZ/Source/ProjectUser/EnduranceCharacterPose.cpp": "58d9f047dbf1d5a69e10beacc7c5a590d910fe0cc60071bff104bed0062d8713",
+    "ANTAGONIZ/Source/ProjectUser/EnduranceLocomotionPose.cpp": "d3fa146480a94e71338194fbc08f02236cb120f64dcf05ae6d757ce0650099b2",
+    "ANTAGONIZ/Source/Rendering/Shape/ShapeBufferSkeleton.cpp": "77e27af5ba8c9c7a4e04acdf7e9ce7a6465f2791082b932e3d59a9d7aff2449b",
+    "Tests/CharacterAnimationBenchmark.cpp": "1f0f531edfe9ef05ea234c2eae9497af46d4290266ea5d44b84c26270d509504",
+    "Tests/CharacterAnimationImport.cpp": "4a9d354df5435bb23c9485be8a06923d264ee36f335549e68c0297a86d27029c",
+    "Tests/CharacterBodyColliders.cpp": "f08850ab30844afbef5f93708380e34de879cbd61c0a56e6cff2f842ab53a261",
+    "Tests/CharacterImportBenchmark.cpp": "c2d21b02403e31efe7f06fad988ede14f193e61f0bfa38b9786eb597f632e10b",
+    "Tests/CharacterLocomotionPoseBenchmark.cpp": "dcac4f9f9d76cee1399c2990a8a00944422db7913b7177591e01c495ef314805",
+    "Tests/CharacterPoseBenchmark.cpp": "da86d2a043349600585fb85bf6be5a95aaf1cd01f3d2d9fc704192cb6fbc08ea",
+    "Tests/benchmark-character-import.py": "cbe706c3df23f7ed0ca4d6c1122048a05a32a6559d8a46d805a89a963d27cf3b",
+    "Tests/benchmark-character-locomotion-pose.sh": "af90d954ce6accefcd62e38916724243478e0df19d386b8986de67ef3cda9ef6",
+    "Tests/run-character-animation-benchmark.sh": "8e0919816c222ed7c787385d05e65813e57b863d186bd00e537c3b3dbe8e0afe",
+    "Tests/run-character-body-colliders.sh": "e5157e6f713d8c4f70354a7a9aadd6eb38f6335833e876c7fbf4a4f61abcb0c2",
+    "Tests/run-character-pose-benchmark.sh": "b0cc11c8a314dd01050431eb1a828e17e6474754ea48dfd7aaefadfd30a37a52",
+    "ThirdParty/OpenFBX/src/ofbx.cpp": "9c9b63f793bd6225be8d6912f0296cb8955ece77bb9a13e2169eff16ca78d6a5"
+  }
+}

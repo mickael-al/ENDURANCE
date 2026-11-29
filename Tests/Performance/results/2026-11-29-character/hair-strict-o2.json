@@ -1,0 +1,12 @@
+{
+  "asset": "ENDURANCE/Ressources/Model/Character/Endurance.fbx",
+  "frames": 3221,
+  "bones": 128,
+  "clips": 17,
+  "source_to_metres": 0.0106448689,
+  "timed_trials": 3,
+  "cases": [
+    {"delta_seconds": 0.0166666675, "simulated_bones": 53, "median_us": 162.463167, "range_us": [157.59485, 168.589012], "allocations_per_sequence": 16106, "total_substeps": 6442, "max_length_error": 7.4505806e-08, "input_fnv1a64": "93bd395f131809df", "pose_fnv1a64": "5a69ed264a56078b", "reference_bitwise_equal": true, "reference_math": "strict-no-contraction", "reference_median_us": 300.269312, "reference_allocations_per_sequence": 7792234, "reference_max_length_error": 7.4505806e-08, "max_matrix_delta": 0, "max_world_position_delta_m": 0, "max_rotation_delta_degrees": 0, "worst_position_frame": 0, "worst_position_bone": 0, "worst_position_clip": "Armature|T-Pose", "worst_position_clip_frame": 0},
+    {"delta_seconds": 0.0333333351, "simulated_bones": 53, "median_us": 321.226764, "range_us": [305.539328, 327.876373], "allocations_per_sequence": 16106, "total_substeps": 12884, "max_length_error": 7.4505806e-08, "input_fnv1a64": "93bd395f131809df", "pose_fnv1a64": "23ffd3f46e4050c6", "reference_bitwise_equal": true, "reference_math": "strict-no-contraction", "reference_median_us": 581.311402, "reference_allocations_per_sequence": 12984183, "reference_max_length_error": 7.4505806e-08, "max_matrix_delta": 0, "max_world_position_delta_m": 0, "max_rotation_delta_degrees": 0, "worst_position_frame": 0, "worst_position_bone": 0, "worst_position_clip": "Armature|T-Pose", "worst_position_clip_frame": 0}
+  ]
+}

@@ -118,8 +118,12 @@ private:
     ClipId chooseIdle();
     void switchTo(CharacterAnimationMode mode, ClipId id, bool resetTime = true);
     void sample(ClipId id, double time, std::vector<LocalPose>& output, CharacterAnimationMode poseMode) const;
-    void sampleRaw(const Clip& entry, double time, std::vector<LocalPose>& output) const;
-    void globals(const std::vector<LocalPose>& input, std::vector<glm::mat4>& output) const;
+    // Optional selections keep bind-time contact analysis restricted to the
+    // feet and their ancestors. Other output entries are intentionally unused.
+    void sampleRaw(const Clip& entry, double time, std::vector<LocalPose>& output,
+        const std::vector<std::size_t>* selectedBones = nullptr) const;
+    void globals(const std::vector<LocalPose>& input, std::vector<glm::mat4>& output,
+        const std::vector<std::size_t>* selectedOrder = nullptr) const;
     void mixPoses(const std::vector<LocalPose>& first, const std::vector<LocalPose>& second,
         float amount, std::vector<LocalPose>& output) const;
     double cycleTime(ClipId id, double phase) const;

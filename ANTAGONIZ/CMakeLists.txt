@@ -83,6 +83,11 @@ IF(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # follow the common finite-value/exception guards. No cloth caller uses errno.
     SET_PROPERTY(SOURCE ${ANTAGONIZ_CLOTH_SOURCES}
         APPEND_STRING PROPERTY COMPILE_FLAGS " -fno-math-errno")
+    # Keep constrained hair motion reproducible when contact preparation is
+    # reused. Fast reassociation or FMA contraction can choose another contact
+    # side after many substeps; preserve the solver's scalar operation order.
+    SET_PROPERTY(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Source/ProjectUser/EnduranceCharacterPose.cpp"
+        APPEND_STRING PROPERTY COMPILE_FLAGS " -fexceptions -fno-fast-math -fno-math-errno -ffp-contract=off")
 ENDIF()
 
 ADD_EXECUTABLE(ANTAGONIZ ${ENGINE_SOURCES} ${ENGINE_HEADERS})

@@ -64,6 +64,14 @@ bool aerialMode(CharacterAnimationMode mode)
         mode == CharacterAnimationMode::LandingPrepare || mode == CharacterAnimationMode::Landing;
 }
 glm::vec3 horizontal(glm::vec3 value) { value.y = 0; return value; }
+glm::mat4 localTransform(const glm::vec3& position, const glm::quat& rotation, const glm::vec3& scale)
+{
+    // T * R * S: scale the rotation columns and write the translation directly.
+    // Avoid two general matrix products for every sampled bone.
+    glm::mat4 result = glm::scale(glm::mat4_cast(rotation), scale);
+    result[3] = glm::vec4(position, 1.0f);
+    return result;
+}
 }
 
 bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animation>& animations)
@@ -102,6 +110,13 @@ bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animat
         visited[i] = 2; m_order.push_back(i); return true;
     };
     for (std::size_t i = 0; i < count; ++i) if (!visit(i)) return false;
+    // Contact measurements only consume the two foot transforms. Retain the
+    // same parent-first order and arithmetic, without sampling unrelated bones.
+    std::vector<unsigned char> contactBones(count, 0);
+    for (int foot : m_feet)
+        for (int bone = foot; bone >= 0; bone = m_parents[bone]) contactBones[bone] = 1;
+    std::vector<std::size_t> contactOrder;
+    for (std::size_t bone : m_order) if (contactBones[bone]) contactOrder.push_back(bone);
     if (m_hips >= 0) m_bindHip = glm::vec3(skeleton.bones[m_hips].bindPose[3]);
     if (m_feet[0] >= 0 && m_feet[1] >= 0)
         m_bindFootHeight = (std::min)(skeleton.bones[m_feet[0]].bindPose[3].y,
@@ -195,7 +210,8 @@ bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animat
         std::array<float, 2> low{{1e20f, 1e20f}}, high{{-1e20f, -1e20f}};
         for (unsigned frame = 0; frame < intervals; ++frame)
         {
-            sampleRaw(entry, frame / double(entry.fps), m_a); globals(m_a, first);
+            sampleRaw(entry, frame / double(entry.fps), m_a, &contactOrder);
+            globals(m_a, first, &contactOrder);
             for (unsigned side = 0; side < 2; ++side)
             {
                 feet[frame][side] = glm::vec3(first[m_feet[side]][3]);
@@ -324,24 +340,31 @@ void CharacterAnimation::switchTo(CharacterAnimationMode mode, ClipId id, bool r
     if (resetTime) m_time = 0;
 }
 
-void CharacterAnimation::sampleRaw(const Clip& entry, double time, std::vector<LocalPose>& output) const
+void CharacterAnimation::sampleRaw(const Clip& entry, double time, std::vector<LocalPose>& output,
+    const std::vector<std::size_t>* selectedBones) const
 {
-    output = m_bind;
-    if (entry.index < 0 || !m_animations) return;
+    if (entry.index < 0 || !m_animations) { output = m_bind; return; }
     const auto& animation = (*m_animations)[entry.index];
     const std::size_t count = m_bind.size();
+    // A bound clip has a complete, validated sample for every bone. All three
+    // components below are overwritten, so no bind-pose copy is needed.
+    output.resize(count);
     const double frame = std::clamp(time, 0.0, entry.duration) * entry.fps;
     const auto first = static_cast<unsigned>((std::min)(frame, double(animation.sampleCount - 1)));
     const auto second = (std::min)(first + 1, animation.sampleCount - 1);
     const float alpha = std::clamp(float(frame - first), 0.0f, 1.0f);
-    for (std::size_t bone = 0; bone < count; ++bone)
+    const auto interpolate = [&](std::size_t bone)
     {
         const auto& a = animation.samples[first * count + bone];
         const auto& b = animation.samples[second * count + bone];
         output[bone].position = glm::mix(a.translation, b.translation, alpha);
         output[bone].rotation = glm::normalize(glm::slerp(a.rotation, b.rotation, alpha));
         output[bone].scale = glm::mix(a.scale, b.scale, alpha);
-    }
+    };
+    if (selectedBones)
+        for (std::size_t bone : *selectedBones) interpolate(bone);
+    else
+        for (std::size_t bone = 0; bone < count; ++bone) interpolate(bone);
 }
 void CharacterAnimation::sample(ClipId id, double time, std::vector<LocalPose>& output,
     CharacterAnimationMode poseMode) const
@@ -396,18 +419,18 @@ glm::mat4 CharacterAnimation::boneGlobal(const std::vector<LocalPose>& pose, int
     for (; bone >= 0; bone = m_parents[bone])
     {
         const auto& p = pose[bone];
-        result = glm::translate(glm::mat4(1), p.position) * glm::mat4_cast(p.rotation) *
-            glm::scale(glm::mat4(1), p.scale) * result;
+        result = localTransform(p.position, p.rotation, p.scale) * result;
     }
     return result;
 }
-void CharacterAnimation::globals(const std::vector<LocalPose>& input, std::vector<glm::mat4>& output) const
+void CharacterAnimation::globals(const std::vector<LocalPose>& input, std::vector<glm::mat4>& output,
+    const std::vector<std::size_t>* selectedOrder) const
 {
     output.resize(input.size());
-    for (std::size_t bone : m_order)
+    for (std::size_t bone : selectedOrder ? *selectedOrder : m_order)
     {
         const auto& p = input[bone];
-        const glm::mat4 local = glm::translate(glm::mat4(1), p.position) * glm::mat4_cast(p.rotation) * glm::scale(glm::mat4(1), p.scale);
+        const glm::mat4 local = localTransform(p.position, p.rotation, p.scale);
         output[bone] = m_parents[bone] >= 0 ? output[m_parents[bone]] * local : local;
     }
 }

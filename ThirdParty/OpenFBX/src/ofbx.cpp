@@ -1,5 +1,6 @@
 #include "ofbx.h"
 #include "miniz.h"
+#include <algorithm>
 #include <cassert>
 #include <math.h>
 #include <ctype.h>
@@ -2018,13 +2019,13 @@ struct AnimationCurveNodeImpl : AnimationCurveNode
 
 			if (fbx_time < times[0]) fbx_time = times[0];
 			if (fbx_time > times[count - 1]) fbx_time = times[count - 1];
-			for (int i = 1; i < count; ++i)
-			{
-				if (times[i] >= fbx_time)
-				{
-					float t = float(double(fbx_time - times[i - 1]) / double(times[i] - times[i - 1]));
-					return values[i - 1] * (1 - t) + values[i] * t;
-				}
+			// Key times are ordered. Find the same first segment as the linear
+			// scan without revisiting every earlier key for every sampled frame.
+			const i64* next = std::lower_bound(times + 1, times + count, fbx_time);
+			if (next != times + count) {
+				const int i = int(next - times);
+				float t = float(double(fbx_time - times[i - 1]) / double(times[i] - times[i - 1]));
+				return values[i - 1] * (1 - t) + values[i] * t;
 			}
 			return values[0];
 		};

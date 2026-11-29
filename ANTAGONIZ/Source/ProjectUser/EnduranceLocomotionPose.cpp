@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <string>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/quaternion.hpp>
@@ -56,6 +57,17 @@ glm::quat limitedSlope(const glm::vec3& normal, float maximumAngle)
     const glm::quat tilt = glm::rotation(glm::vec3(0, 1, 0), normal);
     const float angle = 2.0f * std::acos(std::clamp(std::abs(tilt.w), 0.0f, 1.0f));
     return angle > maximumAngle ? glm::slerp(glm::quat(1, 0, 0, 0), tilt, maximumAngle / angle) : tilt;
+}
+bool identity(const glm::quat& rotation)
+{
+    // Exact identity only: small smoothing tails must retain their full response.
+    return rotation.x == 0 && rotation.y == 0 && rotation.z == 0 && std::abs(rotation.w) == 1;
+}
+glm::mat4 rotationAround(const glm::quat& rotation, const glm::vec3& pivot)
+{
+    auto correction = glm::mat4_cast(glm::normalize(rotation));
+    correction[3] = glm::vec4(pivot - glm::mat3(correction) * pivot, 1);
+    return correction;
 }
 
 }
@@ -127,6 +139,20 @@ bool LocomotionPose::bind(const Skeleton& skeleton)
             (!m_spine.empty() && !contains(m_spine.back(), bone))) continue;
         m_spine.push_back(bone);
     }
+    m_spineBranches.resize(m_spine.size());
+    for (std::size_t i = 0; i < m_spine.size(); ++i)
+    {
+        const auto& descendants = m_descendants[m_spine[i]];
+        if (i + 1 == m_spine.size()) m_spineBranches[i] = descendants;
+        else
+        {
+            // Descendant lists follow bone index order and the accepted spine is
+            // an ancestor chain, so this subtraction partitions its whole subtree.
+            const auto& below = m_descendants[m_spine[i + 1]];
+            std::set_difference(descendants.begin(), descendants.end(), below.begin(), below.end(),
+                std::back_inserter(m_spineBranches[i]));
+        }
+    }
     m_world.resize(count); m_baseWorld.resize(count);
     return true;
 }
@@ -161,11 +187,24 @@ void LocomotionPose::translate(int root, const glm::vec3& displacement)
 
 void LocomotionPose::rotate(int root, const glm::quat& rotation)
 {
-    if (root < 0) return;
+    if (root < 0 || identity(rotation)) return;
     const glm::vec3 pivot(m_world[root][3]);
-    const glm::mat4 correction = glm::translate(glm::mat4(1), pivot) *
-        glm::mat4_cast(glm::normalize(rotation)) * glm::translate(glm::mat4(1), -pivot);
+    const glm::mat4 correction = rotationAround(rotation, pivot);
     for (std::size_t bone : m_descendants[root]) m_world[bone] = correction * m_world[bone];
+}
+
+void LocomotionPose::rotateSpine(const glm::quat& rotation)
+{
+    if (identity(rotation)) return;
+    glm::mat4 cumulative(1);
+    for (std::size_t i = 0; i < m_spine.size(); ++i)
+    {
+        // Deeper branches have not yet been touched. Transform their pivot by
+        // earlier spine corrections before adding this joint's rotation.
+        const glm::vec3 pivot(cumulative * m_world[m_spine[i]][3]);
+        cumulative = rotationAround(rotation, pivot) * cumulative;
+        for (const std::size_t bone : m_spineBranches[i]) m_world[bone] = cumulative * m_world[bone];
+    }
 }
 
 glm::vec3 LocomotionPose::solve(const Limb& limb, const glm::vec3& requested, const glm::vec3& pole)
@@ -384,7 +423,7 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
     {
         const glm::quat lean = glm::angleAxis(glm::radians(m_sprintLeanDegrees - m_landingLeanDegrees) /
             static_cast<float>(m_spine.size()), right);
-        for (const int bone : m_spine) rotate(bone, lean);
+        rotateSpine(lean);
     }
     m_diagnostics.sprintLeanDegrees = m_sprintLeanDegrees;
     m_diagnostics.landingLeanDegrees = m_landingLeanDegrees;

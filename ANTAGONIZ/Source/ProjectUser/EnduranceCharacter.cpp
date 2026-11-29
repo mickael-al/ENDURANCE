@@ -1,6 +1,7 @@
 #include "EnduranceCharacter.hpp"
 #define CLEAR_REGISTRY
 #include "EnduranceCharacterAsset.hpp"
+#include "EnduranceCharacterColliders.hpp"
 #include "EnduranceCharacterPose.hpp"
 #include "EnduranceLocomotionPose.hpp"
 #include "ProceduralTerrain.hpp"
@@ -86,37 +87,6 @@ int boneIndex(const Skeleton& skeleton, const char* name)
         if (skeleton.bones[i].name == name) return static_cast<int>(i);
     return -1;
 }
-
-std::vector<ClothCapsule> bodyCapsules(const Skeleton& skeleton,
-    const std::vector<glm::mat4>& pose, const glm::mat4& model, float height)
-{
-    std::vector<ClothCapsule> result;
-    const glm::mat4 sourceToWorld = model * skeleton.inverseBindTransform;
-    const float scale = height / 1.70f;
-    auto add = [&](const char* from, const char* to, float radius)
-    {
-        const int a = boneIndex(skeleton, from), b = boneIndex(skeleton, to);
-        if (a < 0 || b < 0 || pose.size() != skeleton.bones.size()) return;
-        ClothCapsule c;
-        c.a = glm::vec3(sourceToWorld * pose[a][3]);
-        c.b = glm::vec3(sourceToWorld * pose[b][3]);
-        c.radius = radius * scale;
-        c.response = ClothContactResponse::SeparationOnly;
-        result.push_back(c);
-    };
-    add("J_Bip_C_Hips", "J_Bip_C_UpperChest", .105f);
-    // The loose belt ends collide with the trouser envelope.
-    add("J_Bip_L_UpperLeg", "J_Bip_R_UpperLeg", .135f);
-    for (const char* side : {"L", "R"})
-    {
-        const std::string prefix = std::string("J_Bip_") + side + "_";
-        add((prefix + "UpperLeg").c_str(), (prefix + "LowerLeg").c_str(), .130f);
-        add((prefix + "LowerLeg").c_str(), (prefix + "Foot").c_str(), .043f);
-        add((prefix + "UpperArm").c_str(), (prefix + "LowerArm").c_str(), .040f);
-        add((prefix + "LowerArm").c_str(), (prefix + "Hand").c_str(), .032f);
-    }
-    return result;
-}
 }
 
 struct EnduranceCharacterComponent::Impl
@@ -192,7 +162,8 @@ struct EnduranceCharacterComponent::Impl
     std::future<HairResult> hairJob;
     HairResult lastHair;
     std::vector<std::size_t> hairIndices;
-    std::vector<glm::mat4> basePose;
+    std::vector<glm::mat4> basePose, composedPose;
+    EnduranceCharacter::BodyColliders bodyColliders;
     bool hasBasePoseOverride = false;
     std::vector<ClothPart> clothes;
     EnduranceCharacter::Normalization normalization;
@@ -279,6 +250,8 @@ void EnduranceCharacterComponent::start()
         m->hair = std::make_shared<EnduranceCharacter::Pose>();
         if (!m->hair->bind(m->buffer->getSkeleton())) { fail("Cannot initialize the character's hair skeleton."); return; }
         m->basePose = m->hair->relaxedPose();
+        m->composedPose.reserve(m->basePose.size());
+        m->bodyColliders.bind(m->buffer->getSkeleton(), m->normalization.heightMetres);
         if (!m->buffer->loadAnimation(path.c_str()) ||
             !m->animation.bind(m->buffer->getSkeleton(), m->buffer->getAnimations()))
         { fail("Character FBX has no usable authored animation clips."); return; }
@@ -931,7 +904,8 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     }
     hairAir /= std::sqrt(1.0f + glm::dot(hairAir, hairAir) / (45.0f * 45.0f));
     air /= std::sqrt(1.0f + glm::dot(air, air) / (45.0f * 45.0f));
-    auto base = m->basePose;
+    // Keep references through animation and IK; only composition needs a copy.
+    const std::vector<glm::mat4>* base = &m->basePose;
     auto poseState = m->displayedMotion;
     poseState.forward = glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0)) * glm::vec3(0, 0, 1);
     // A streaming lease may expire after useful physics steps but before a
@@ -967,10 +941,10 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     const bool automaticAnimation = !m->hasBasePoseOverride && !m->skeleton->isAnimationPlaying();
     if (automaticAnimation)
     {
-        if (m->animation.update(poseState, poseDt)) base = m->animation.pose();
+        if (m->animation.update(poseState, poseDt)) base = &m->animation.pose();
     }
     else if (!m->hasBasePoseOverride)
-        base = m->skeleton->getGlobalPose();
+        base = &m->skeleton->getGlobalPose();
     m->poseSeconds = poseState.seconds;
     const auto& animation = m->animation.diagnostics();
     m->locomotionPose.settings.maximumRunSpeed = maximumRunSpeed;
@@ -987,10 +961,10 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         automaticAnimation && animation.hasContactWeights);
     bool correctedFeet = false;
     if (movementEnabled && !poseState.spawnPending &&
-        m->locomotionPose.update(base, poseState, m->skeleton->getModelMatrix(), poseDt))
+        m->locomotionPose.update(*base, poseState, m->skeleton->getModelMatrix(), poseDt))
     {
         correctedFeet = true;
-        base = m->locomotionPose.pose();
+        base = &m->locomotionPose.pose();
         m->poseProbeReferencePosition = m->displayedMotion.position;
         m->hasPoseProbes = true;
     }
@@ -1079,14 +1053,14 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         }
         catch (const std::exception& e) { m->warning = std::string("Hair worker: ") + e.what(); }
     }
-    auto composed = base;
-    if (hairPhysics && m->lastHair.valid && m->lastHair.pose.size() == base.size())
+    auto& composed = m->composedPose;
+    composed = *base;
+    if (hairPhysics && m->lastHair.valid && m->lastHair.pose.size() == base->size())
     {
         const glm::mat4 headCorrection = m->head >= 0
-            ? base[m->head] * glm::inverse(m->lastHair.baseHead) : glm::mat4(1.0f);
+            ? (*base)[m->head] * glm::inverse(m->lastHair.baseHead) : glm::mat4(1.0f);
         for (std::size_t bone : m->hairIndices) composed[bone] = headCorrection * m->lastHair.pose[bone];
     }
-    m->pc->skinnedTransformManager->applyProceduralGlobalPose(m->skeleton, composed);
     if (hairPhysics && !m->hairJob.valid() && dt > 0.0f)
     {
         const auto solver = m->hair;
@@ -1096,7 +1070,8 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         const float elapsed = m->elapsedHair;
         const int head = m->head;
         auto task = std::make_shared<std::packaged_task<Impl::HairResult()>>(
-            [solver, base, world, hairAir, elapsed, reset, epoch, head]()
+            // The worker owns its input snapshot; render-side buffers remain reusable.
+            [solver, base = *base, world, hairAir, elapsed, reset, epoch, head]()
             {
                 const auto begin = std::chrono::steady_clock::now();
                 Impl::HairResult result;
@@ -1112,7 +1087,10 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         m->workers->enqueue(std::function<void()>([task]() { (*task)(); }));
         m->hairReset = false; m->elapsedHair = 0.0f;
     }
-    const auto capsules = bodyCapsules(m->buffer->getSkeleton(), composed, m->skeleton->getModelMatrix(), m->normalization.heightMetres);
+    // Publish after the worker snapshot: base may refer to this transform's
+    // current pose when ordinary engine playback is used.
+    m->pc->skinnedTransformManager->applyProceduralGlobalPose(m->skeleton, composed);
+    const auto& capsules = m->bodyColliders.update(composed, m->skeleton->getModelMatrix());
     for (auto& c : m->clothes)
     {
         c.simulation->setActive(clothPhysics);

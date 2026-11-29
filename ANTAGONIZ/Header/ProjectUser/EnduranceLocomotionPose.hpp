@@ -82,10 +82,13 @@ private:
     };
     void translate(int root, const glm::vec3& displacement);
     void rotate(int root, const glm::quat& rotation);
+    void rotateSpine(const glm::quat& rotation);
     glm::vec3 solve(const Limb& limb, const glm::vec3& target, const glm::vec3& pole);
     std::vector<int> m_parents;
     std::vector<int> m_spine;
     std::vector<std::vector<std::size_t>> m_descendants;
+    // Disjoint torso branches: each bone receives its cumulative spine rotation once.
+    std::vector<std::vector<std::size_t>> m_spineBranches;
     std::vector<glm::mat4> m_pose, m_world, m_baseWorld, m_bindPose;
     std::array<Limb, 2> m_legs, m_arms;
     std::array<Foot, 2> m_feet;

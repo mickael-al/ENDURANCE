@@ -77,7 +77,9 @@ int main(int argc, char** argv)
             {"Long_Breathe_and_Look_Around", 677}, {"Idle_7", 525},
             {"Run_to_Walk_Transition_inplace", 137}, {"T-Pose", 1},
             {"Quick_Walk", 181}, {"Bar_Hang_Idle", 281}, {"Arise", 111}, {"slide_stop", 91},
-            {"Dive_Down_and_Land_0", 97}, {"Dive_Down_and_Land_1", 23},
+            {"Dive_Down_and_Land_0", 97},
+            // The current export contains frames 0..44 at 60 fps.
+            {"Dive_Down_and_Land_1", 45},
             {"Leap_of_Faith", 189}, {"Run_and_Leap_inplace", 161}
         };
         require(buffer.getAnimations().size() == std::size(expected), "An exported action was lost or duplicated");

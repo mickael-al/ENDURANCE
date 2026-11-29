@@ -192,6 +192,11 @@ ensuite. Les simulations partagent le pool CPU existant.
 
 ## Vérification
 
+Les mesures CPU avant/après, les comparaisons de poses et les commandes de
+benchmark sont dans [character-performance.md](character-performance.md).
+La passe conserve les fréquences et contraintes de simulation, les clips et
+les réglages de qualité.
+
 ```sh
 bash Tests/run-character-import.sh
 bash Tests/run-character-animation-import.sh
