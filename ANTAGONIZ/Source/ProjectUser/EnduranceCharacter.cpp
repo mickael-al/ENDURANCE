@@ -330,10 +330,10 @@ void EnduranceCharacterComponent::start()
             if (auto* t = texture(files.albedo)) mat->setAlbedoTexture(t);
             if (auto* t = texture(files.normal)) mat->setNormalTexture(t);
             mat->setColor(glm::vec4(1.0f));
-            mat->setMetallic(part == Part::Hair || part == Part::Skin ? 1.0f : 0.0f);
+            mat->setMetallic(0.0f);
             mat->setEmission(0.0f);
             mat->setNormal(isClothing(part) ? .55f : .35f);
-            mat->setRoughness(isClothing(part) ? .85f : part == Part::Hair ? .24f : part == Part::Iris ? .08f : .26f);
+            mat->setRoughness(isClothing(part) ? .85f : part == Part::Hair ? .34f : part == Part::Iris ? .18f : .36f);
             const bool detail = part == Part::Iris || part == Part::EyeWhite || part == Part::EyeHighlight || part == Part::FaceDetail || part == Part::Mouth;
             if (detail) mat->setNormal(0.0f);
             if (part == Part::FaceDetail) mat->setRoughness(.55f);
