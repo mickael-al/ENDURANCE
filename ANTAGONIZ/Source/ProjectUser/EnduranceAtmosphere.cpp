@@ -31,7 +31,7 @@ namespace
     EnduranceAtmosphereComponent* activeComponent=nullptr;
     // Render-thread sequence survives component restarts, so subscribers can
     // distinguish a newly completed sample from a previous scene's snapshot.
-    std::uint64_t nextBiomeSampleRevision=0;
+    std::uint64_t nextBiomeSampleRevision=0, nextFootstepSampleRevision=0;
 
     bool loadMoonSurface(Ge::Atmosphere& atmosphere,const std::string& path,std::string& error)
     {
@@ -222,18 +222,25 @@ struct EnduranceAtmosphereComponent::Impl
     std::uint64_t submitted=0,completed=0,busyFrames=0,atlasUpdates=0;
     double latencyMilliseconds=0.0,climateMilliseconds=0.0,atlasMilliseconds=0.0;
     glm::vec3 climate{0.5f,0.5f,0.0f};
-    EnduranceBiomeSample biomeSample;
+    EnduranceBiomeSample biomeSample, footstepBiomeSample;
+    bool footstepRequested=false, footstepHasSubmission=false;
+    glm::vec2 footstepTargetXZ{0.0f}, footstepSubmittedXZ{0.0f};
+    float footstepSampleAge=.1f;
+    std::uint64_t footstepGeneration=1, nextFootstepSequence=0, lastFootstepSequence=0;
     bool hasBiomeSource=false;
     struct Slot
     {
         GLuint buffer=0,queries[2]{0,0};
         GLsync fence=nullptr;
-        std::uint64_t revision=0,sequence=0;
+        std::uint64_t revision=0,sequence=0,generation=0;
         bool force=false,timed=false;
         glm::vec2 worldXZ{0.0f};
         Clock::time_point submitted;
     };
     std::array<Slot,3> slots;
+    // Separate bounded results protect the camera's original throughput and
+    // ordering. Both consumers use the same compiled climate program/data.
+    std::array<Slot,2> footstepSlots;
     GLuint atlasQueries[2]{0,0};
     bool atlasTimingPending=false;
 
@@ -241,6 +248,70 @@ struct EnduranceAtmosphereComponent::Impl
     {
         biomeSample.valid=false;
         biomeSample.revision=++nextBiomeSampleRevision;
+    }
+
+    void invalidateFootstepSample()
+    {
+        footstepBiomeSample.valid=false;
+        footstepBiomeSample.revision=++nextFootstepSampleRevision;
+        ++footstepGeneration;
+        footstepHasSubmission=false;
+        footstepSampleAge=.1f;
+    }
+
+    void invalidateBiomeSamples()
+    {
+        invalidateBiomeSample();
+        invalidateFootstepSample();
+    }
+
+    static bool validBiomeResult(const GpuPalette& value,const glm::vec2& worldXZ)
+    {
+        return value.biome<ProceduralTerrain::BiomeCount &&
+            ProceduralTerrain::finiteFieldValue(value.weight) && value.weight>0.0f && value.weight<=1.00001f &&
+            ProceduralTerrain::finiteFieldValue(worldXZ.x) && ProceduralTerrain::finiteFieldValue(worldXZ.y);
+    }
+
+    bool readCompletedSlot(Slot& slot,GpuPalette& value)
+    {
+        if(!slot.fence) return false;
+        // A zero timeout is a poll. Never wait for current-frame work.
+        const GLenum state=glClientWaitSync(slot.fence,0,0);
+        if(state==GL_TIMEOUT_EXPIRED) return false;
+        if(state==GL_WAIT_FAILED)
+        {
+            error="GPU climate fence failed; retaining the last complete samples.";
+            glDeleteSync(slot.fence); slot.fence=nullptr;
+            return false;
+        }
+        // The fence has completed, so this read has no pending producer.
+        glGetNamedBufferSubData(slot.buffer,0,sizeof value,&value);
+        glDeleteSync(slot.fence); slot.fence=nullptr;
+        return true;
+    }
+
+    void submitFootstepSample(const ProceduralGeneration& terrain)
+    {
+        if(!footstepRequested || footstepSampleAge<.1f) return;
+        const glm::vec2 moved=footstepTargetXZ-footstepSubmittedXZ;
+        if(footstepHasSubmission && glm::dot(moved,moved)<1.5f*1.5f) return;
+        auto slot=std::find_if(footstepSlots.begin(),footstepSlots.end(),[](const Slot& s) { return !s.fence; });
+        if(slot==footstepSlots.end()) return; // Retain only the latest request.
+        setFieldUniforms(paletteProgram,terrain);
+        glProgramUniform2f(paletteProgram,glGetUniformLocation(paletteProgram,"uPaletteCameraXZ"),
+            footstepTargetXZ.x,footstepTargetXZ.y);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,7,mapping);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,11,slot->buffer);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER,12,styleBuffer);
+        glUseProgram(paletteProgram);
+        glDispatchCompute(1,1,1);
+        glMemoryBarrier(GL_BUFFER_UPDATE_BARRIER_BIT);
+        slot->fence=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+        slot->revision=revision; slot->generation=footstepGeneration;
+        slot->sequence=++nextFootstepSequence;
+        slot->worldXZ=footstepTargetXZ;
+        footstepSubmittedXZ=footstepTargetXZ; footstepHasSubmission=true;
+        footstepSampleAge=0.0f;
     }
 
     void loadMoonAssets(const std::string& modelPath,const std::string& surfacePath)
@@ -329,7 +400,7 @@ struct EnduranceAtmosphereComponent::Impl
         if(fogProgram) glDeleteProgram(fogProgram);
         paletteProgram=camera.takeProgram(); fogProgram=fog.takeProgram();
         error.clear(); ++revision; forceSample=true; atlasDirty=true;
-        invalidateBiomeSample();
+        invalidateBiomeSamples();
         return true;
     }
 
@@ -362,21 +433,8 @@ struct EnduranceAtmosphereComponent::Impl
     {
         for(auto& slot:slots)
         {
-            if(!slot.fence) continue;
-            // A zero timeout is a poll. Never wait for current-frame work.
-            const GLenum state=glClientWaitSync(slot.fence,0,0);
-            if(state==GL_TIMEOUT_EXPIRED) continue;
-            if(state==GL_WAIT_FAILED)
-            {
-                error="GPU climate fence failed; retaining the last complete sky palette.";
-                glDeleteSync(slot.fence); slot.fence=nullptr;
-                continue;
-            }
             GpuPalette value{};
-            // GPU completion was established above: this read has no pending
-            // producer to wait for, unlike reading immediately after dispatch.
-            glGetNamedBufferSubData(slot.buffer,0,sizeof value,&value);
-            glDeleteSync(slot.fence); slot.fence=nullptr;
+            if(!readCompletedSlot(slot,value)) continue;
             ++completed;
             latencyMilliseconds=std::chrono::duration<double,std::milli>(Clock::now()-slot.submitted).count();
             if(slot.timed)
@@ -390,9 +448,7 @@ struct EnduranceAtmosphereComponent::Impl
             lastResultSequence=slot.sequence;
             // This shared snapshot must reject NaN/Inf even in -ffast-math
             // builds. The terrain helper checks uint32 exponent bits via memcpy.
-            if(value.biome<ProceduralTerrain::BiomeCount &&
-                ProceduralTerrain::finiteFieldValue(value.weight) && value.weight>0.0f && value.weight<=1.00001f &&
-                ProceduralTerrain::finiteFieldValue(slot.worldXZ.x) && ProceduralTerrain::finiteFieldValue(slot.worldXZ.y))
+            if(validBiomeResult(value,slot.worldXZ))
             {
                 biomeSample={true,value.biome,std::clamp(value.weight,0.0f,1.0f),
                     slot.worldXZ,++nextBiomeSampleRevision};
@@ -405,6 +461,20 @@ struct EnduranceAtmosphereComponent::Impl
             p.exposure=value.controls.x;
             climate=glm::vec3(value.controls.y,value.controls.z,value.controls.w);
             atmosphere->setPaletteTarget(p,slot.force);
+        }
+        for(auto& slot:footstepSlots)
+        {
+            GpuPalette value{};
+            if(!readCompletedSlot(slot,value)) continue;
+            if(!footstepRequested || slot.revision!=revision || slot.generation!=footstepGeneration ||
+                slot.sequence<=lastFootstepSequence) continue;
+            lastFootstepSequence=slot.sequence;
+            if(validBiomeResult(value,slot.worldXZ))
+                footstepBiomeSample={true,value.biome,std::clamp(value.weight,0.0f,1.0f),
+                    slot.worldXZ,++nextFootstepSampleRevision};
+            else invalidateFootstepSample();
+            // A player-position result must never update the sky palette,
+            // camera sample, camera counters or camera result ordering.
         }
         if(atlasTimingPending)
         {
@@ -432,6 +502,33 @@ EnduranceBiomeSample EnduranceAtmosphereComponent::currentBiomeSample()
     auto result=activeComponent->m->biomeSample;
     if(!activeComponent->m->hasBiomeSource) result.valid=false;
     return result;
+}
+
+void EnduranceAtmosphereComponent::requestFootstepBiomeSample(glm::vec2 worldXZ)
+{
+    if(!activeComponent || !activeComponent->m || !activeComponent->m->registered) return;
+    if(!ProceduralTerrain::finiteFieldValue(worldXZ.x) || !ProceduralTerrain::finiteFieldValue(worldXZ.y))
+    { clearFootstepBiomeSample(); return; }
+    auto& runtime=*activeComponent->m;
+    runtime.footstepTargetXZ=worldXZ;
+    runtime.footstepRequested=true;
+}
+
+EnduranceBiomeSample EnduranceAtmosphereComponent::currentFootstepBiomeSample()
+{
+    if(!activeComponent || !activeComponent->m || !activeComponent->m->registered) return {};
+    auto& runtime=*activeComponent->m;
+    auto result=runtime.footstepBiomeSample;
+    if(!runtime.hasBiomeSource || !runtime.footstepRequested) result.valid=false;
+    return result;
+}
+
+void EnduranceAtmosphereComponent::clearFootstepBiomeSample()
+{
+    if(!activeComponent || !activeComponent->m || !activeComponent->m->registered) return;
+    auto& runtime=*activeComponent->m;
+    runtime.footstepRequested=false;
+    runtime.invalidateFootstepSample();
 }
 
 void EnduranceAtmosphereComponent::setEnvironmentMedium(const EnduranceEnvironmentMediumState& state)
@@ -470,7 +567,7 @@ bool EnduranceAtmosphereComponent::loadPaletteFile()
     palettes=std::move(asset.palettes);
     m->stylesDirty=true; m->forceSample=true; m->atlasDirty=true; m->error.clear();
     ++m->revision;
-    m->invalidateBiomeSample();
+    m->invalidateBiomeSamples();
     return true;
 }
 
@@ -512,6 +609,11 @@ void EnduranceAtmosphereComponent::start()
         glNamedBufferData(slot.buffer,sizeof(GpuPalette),nullptr,GL_STREAM_READ);
         glGenQueries(2,slot.queries);
     }
+    for(auto& slot:m->footstepSlots)
+    {
+        glCreateBuffers(1,&slot.buffer);
+        glNamedBufferData(slot.buffer,sizeof(GpuPalette),nullptr,GL_STREAM_READ);
+    }
     glGenQueries(2,m->atlasQueries);
     m->atmosphere->setGameFogShader(std::string(ShaderRoot)+"game_fog.glsl");
     m->atmosphere->setGameFogBinding([this](unsigned int program) { m->bindFog(program); });
@@ -546,6 +648,12 @@ void EnduranceAtmosphereComponent::stop()
         if(slot.queries[0]) glDeleteQueries(2,slot.queries);
         slot={};
     }
+    for(auto& slot:m->footstepSlots)
+    {
+        if(slot.fence) glDeleteSync(slot.fence);
+        if(slot.buffer) glDeleteBuffers(1,&slot.buffer);
+        slot={};
+    }
     if(m->atlasQueries[0]) glDeleteQueries(2,m->atlasQueries);
     if(m->paletteProgram) glDeleteProgram(m->paletteProgram);
     if(m->fogProgram) glDeleteProgram(m->fogProgram);
@@ -562,7 +670,7 @@ void EnduranceAtmosphereComponent::prepareRenderer()
     auto* camera=m->pc->cameraManager ? m->pc->cameraManager->getCurrentCamera() : nullptr;
     if(!camera)
     {
-        if(m->hasBiomeSource) { ++m->revision; m->invalidateBiomeSample(); }
+        if(m->hasBiomeSource) { ++m->revision; m->invalidateBiomeSamples(); }
         m->hasBiomeSource=false; m->forceSample=true;
         return;
     }
@@ -577,6 +685,8 @@ void EnduranceAtmosphereComponent::prepareRenderer()
     // stays still. Integrate the velocity rather than multiplying the current
     // wind by total time: editing the wind must not relocate existing features.
     const double deltaSeconds=m->pc->time ? m->pc->time->getDeltaTime() : 0.0;
+    if(ProceduralTerrain::finiteFieldValue(static_cast<float>(deltaSeconds)) && deltaSeconds>0.0)
+        m->footstepSampleAge=std::min(1.0f,m->footstepSampleAge+static_cast<float>(std::min(deltaSeconds,1.0)));
     if(std::isfinite(deltaSeconds) && deltaSeconds>0.0)
         for(int axis=0;axis<3;++axis)
         {
@@ -601,7 +711,7 @@ void EnduranceAtmosphereComponent::prepareRenderer()
     if(!terrain && m->hasBiomeSource)
     {
         m->hasBiomeSource=false;
-        m->invalidateBiomeSample();
+        m->invalidateBiomeSamples();
     }
 
     ComputeGuard guard;
@@ -625,7 +735,7 @@ void EnduranceAtmosphereComponent::prepareRenderer()
         // Orphan the small upload buffer rather than waiting for an old atlas dispatch.
         glNamedBufferData(m->styleBuffer,sizeof styles,styles.data(),GL_DYNAMIC_DRAW);
         m->stylesDirty=false; m->forceSample=true; m->atlasDirty=true; ++m->revision;
-        m->invalidateBiomeSample();
+        m->invalidateBiomeSamples();
         if(!terrain) m->atmosphere->setPaletteTarget(enginePalette(palettes[12]),true);
     }
     if(!terrain)
@@ -633,7 +743,7 @@ void EnduranceAtmosphereComponent::prepareRenderer()
         // A terrain can disappear briefly while its generator is rebuilt.
         // Invalidate pending camera results and rebuild the atlas when it
         // returns, even if its seed, settings and camera position are unchanged.
-        if(m->terrainKey!=0) { m->terrainKey=0; ++m->revision; m->invalidateBiomeSample(); }
+        if(m->terrainKey!=0) { m->terrainKey=0; ++m->revision; m->invalidateBiomeSamples(); }
         m->hasBiomeSource=false;
         m->atlasValid=false;
         m->atlasDirty=true; m->forceSample=true;
@@ -645,7 +755,7 @@ void EnduranceAtmosphereComponent::prepareRenderer()
     if(key!=m->terrainKey)
     {
         m->terrainKey=key; ++m->revision; m->forceSample=true; m->atlasDirty=true;
-        m->invalidateBiomeSample();
+        m->invalidateBiomeSamples();
         m->seed=terrain->getSeed();
         m->atmosphere->settings().seaLevel=terrain->getConfig().field.seaLevel;
     }
@@ -680,6 +790,8 @@ void EnduranceAtmosphereComponent::prepareRenderer()
             m->forceSample=false; m->lastSubmittedXZ=xz; m->hasPosition=true;
         }
     }
+
+    m->submitFootstepSample(*terrain);
 
     if(!m->atmosphere->settings().enabled || !m->atmosphere->settings().localFog) return;
     // The guard band guarantees coverage of every ray up to aerialDistance.

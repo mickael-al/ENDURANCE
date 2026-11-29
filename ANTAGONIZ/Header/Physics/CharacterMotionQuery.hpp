@@ -17,6 +17,9 @@ namespace Ge
         glm::vec3 localNormal{0.0f, 1.0f, 0.0f};
     };
 
+    // Provenance crosses the physics/render boundary as a value, never a Bullet pointer.
+    enum class SurfaceKind : std::uint8_t { Generic, ProceduralTerrain };
+
     struct SurfaceHit
     {
         float fraction = 1.0f;
@@ -25,6 +28,7 @@ namespace Ge
         glm::vec3 surfaceVelocity{0.0f};
         glm::mat4 localToWorld{1.0f};
         SurfaceAnchor anchor;
+        SurfaceKind kind = SurfaceKind::Generic;
     };
 
     // Only valid inside the physics-thread task. Values crossing threads are

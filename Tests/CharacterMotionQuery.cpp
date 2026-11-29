@@ -37,10 +37,11 @@ namespace
             while (world.getNumCollisionObjects())
                 world.removeCollisionObject(world.getCollisionObjectArray()[world.getNumCollisionObjects() - 1]);
         }
-        void add(btCollisionObject& object, btCollisionShape& shape, btVector3 position)
+        void add(btCollisionObject& object, btCollisionShape& shape, btVector3 position,
+            Ge::SurfaceKind kind = Ge::SurfaceKind::Generic)
         {
             object.setCollisionShape(&shape); object.setWorldTransform(transform(position));
-            world.addCollisionObject(&object); query.onObjectAdded(&object);
+            world.addCollisionObject(&object); query.onObjectAdded(&object, kind);
         }
         void remove(btCollisionObject& object)
         {
@@ -113,11 +114,12 @@ namespace
         btBoxShape shape({2, .25f, 2});
         btCollisionObject platform;
         Fixture f;
-        f.add(platform, shape, {0, 2, 0});
+        f.add(platform, shape, {0, 2, 0}, Ge::SurfaceKind::ProceduralTerrain);
         platform.setCollisionFlags(btCollisionObject::CF_KINEMATIC_OBJECT);
         f.query.beginStep(1.f / 60.f);
         Ge::SurfaceHit first;
         require(f.query.raycast({1, 5, 0}, {1, 0, 0}, first), "Initial platform ray missed");
+        require(first.kind == Ge::SurfaceKind::ProceduralTerrain, "Terrain provenance was lost at the physics query");
         const auto savedAnchor = first.anchor;
         btTransform moved = transform({3, 2, 0});
         moved.setRotation(btQuaternion({0, 1, 0}, SIMD_HALF_PI));
@@ -132,6 +134,7 @@ namespace
         Ge::SurfaceHit refreshed;
         require(f.query.raycast({3, 6, -1}, {3, 0, -1}, refreshed) && refreshed.anchor.id == savedAnchor.id,
             "Moved-body AABB was stale or its identity changed");
+        require(refreshed.kind == Ge::SurfaceKind::ProceduralTerrain, "beginStep erased terrain provenance");
         require(close(glm::vec3(refreshed.localToWorld * glm::vec4(savedAnchor.localPoint, 1)), point),
             "Surface transform and anchor use different coordinate spaces");
         f.remove(platform);
@@ -142,6 +145,7 @@ namespace
         f.query.beginStep(1.f / 60.f);
         require(f.query.raycast({3, 6, 0}, {3, 0, 0}, refreshed) && refreshed.anchor.id != savedAnchor.id,
             "A reused collider address inherited an old surface identity");
+        require(refreshed.kind == Ge::SurfaceKind::Generic, "A replacement prop inherited terrain dust provenance");
         require(!f.query.resolveAnchor(savedAnchor, point, normal, velocity),
             "Old terrain/platform anchor attached to its replacement");
         f.remove(platform);

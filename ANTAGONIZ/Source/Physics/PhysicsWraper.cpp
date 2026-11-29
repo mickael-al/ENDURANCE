@@ -244,7 +244,7 @@ namespace Ge
 		glm::vec3 position,
 		glm::quat rotation,
 		glm::vec3 scale,
-		std::shared_ptr<void> resourceOwner)
+		std::shared_ptr<void> resourceOwner, SurfaceKind kind)
 	{
 		std::promise<StaticMeshCollider*>* promise =
 			new std::promise<StaticMeshCollider*>();
@@ -254,7 +254,7 @@ namespace Ge
 			glm::vec3,
 			glm::quat,
 			glm::vec3,
-			std::shared_ptr<void>);
+			std::shared_ptr<void>, SurfaceKind);
 		const AllocateMethod allocate = static_cast<AllocateMethod>(
 			&PhysicsEngine::AllocateStaticMeshCollider);
 		auto* command = new MethodCommandReturn<
@@ -264,7 +264,7 @@ namespace Ge
 			glm::vec3,
 			glm::quat,
 			glm::vec3,
-			std::shared_ptr<void>>(
+			std::shared_ptr<void>, SurfaceKind>(
 				m_pe,
 				allocate,
 				promise,
@@ -272,7 +272,7 @@ namespace Ge
 				position,
 				rotation,
 				scale,
-				std::move(resourceOwner));
+				std::move(resourceOwner), kind);
 		m_queue->push((Command*)command);
 		StaticMeshCollider* collider = future.get();
 		delete promise;

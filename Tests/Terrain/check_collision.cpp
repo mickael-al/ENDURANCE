@@ -219,7 +219,7 @@ namespace ProceduralTerrain
 void Ge::PhysicsWraper::block(bool value)
 { {std::lock_guard<std::mutex> lock(mutex); blocked=value;} wake.notify_all(); }
 Ge::StaticMeshCollider* Ge::PhysicsWraper::AllocateStaticMeshCollider(btBvhTriangleMeshShape* shape,
-    glm::vec3 position,glm::quat rotation,glm::vec3 scale,std::shared_ptr<void> owner)
+    glm::vec3 position,glm::quat rotation,glm::vec3 scale,std::shared_ptr<void> owner,SurfaceKind kind)
 {
     const unsigned char* vertices=nullptr;
     const unsigned char* indices=nullptr;
@@ -228,7 +228,7 @@ Ge::StaticMeshCollider* Ge::PhysicsWraper::AllocateStaticMeshCollider(btBvhTrian
     shape->getMeshInterface()->getLockedReadOnlyVertexIndexBase(&vertices,vertexCount,vertexType,
         vertexStride,&indices,indexStride,faceCount,indexType);
     std::array<float,9> points{};
-    bool valid=position==glm::vec3(0) && rotation==glm::quat(1,0,0,0) && scale==glm::vec3(1)
+    bool valid=kind==Ge::SurfaceKind::ProceduralTerrain && position==glm::vec3(0) && rotation==glm::quat(1,0,0,0) && scale==glm::vec3(1)
         && vertexType==PHY_FLOAT && indexType==PHY_INTEGER && (faceCount==1 || faceCount==3);
     if(valid) for(unsigned corner=0;corner<3;++corner)
     {

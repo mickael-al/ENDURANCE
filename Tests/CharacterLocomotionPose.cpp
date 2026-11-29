@@ -112,6 +112,10 @@ void idleAnchors(const Asset& asset)
     auto state = grounded();
     require(pose.update(asset.base, state, asset.model, 0), "Acquire idle contacts");
     const auto feet = pose.diagnostics().feetWorld;
+    const auto clearances = pose.diagnostics().footClearance;
+    for (unsigned side = 0; side < 2; ++side)
+        require(clearances[side] >= .02f && clearances[side] <= .14f,
+            "Published ankle-to-sole clearance is not in normalized world metres");
     require(pose.diagnostics().planted[0] && pose.diagnostics().planted[1], "Idle locks both low feet");
     for (int frame = 0; frame < 240; ++frame)
     {
@@ -138,8 +142,12 @@ void idleAnchors(const Asset& asset)
         for (auto& foot : state.footProbes) foot.surface = state.support;
         require(pose.update(asset.base, state, platform * asset.model, 1.0f / 120), "Moving platform correction");
         for (int i = 0; i < 2; ++i)
+        {
             require(glm::length(pose.diagnostics().feetWorld[i] - glm::vec3(platform * glm::vec4(platformFeet[i], 1))) < .003f,
                 "Idle locks follow platform translation and rotation");
+            require(std::abs(pose.diagnostics().footClearance[i] - clearances[i]) < .0001f,
+                "Moving support height leaked into ankle-to-sole clearance used for footstep positioning");
+        }
     }
 }
 void idleStanceReplant(const Asset& asset, bool sloped = false)

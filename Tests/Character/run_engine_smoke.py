@@ -20,7 +20,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compile_smoke(build: Path, temporary: Path, movement: bool = False) -> Path:
+def compile_smoke(build: Path, temporary: Path, movement: bool = False, footsteps: bool = False) -> Path:
     commands = subprocess.check_output(
         ["ninja", "-C", str(build), "-t", "commands", "ANTAGONIZ"], text=True
     ).splitlines()
@@ -38,7 +38,7 @@ def compile_smoke(build: Path, temporary: Path, movement: bool = False) -> Path:
             clean.append(argument)
     obj = temporary / "smoke.cpp.o"
     clean[clean.index("-o") + 1] = str(obj)
-    entry = "movement_smoke.cpp" if movement else "engine_smoke.cpp"
+    entry = "footstep_smoke.cpp" if footsteps else "movement_smoke.cpp" if movement else "engine_smoke.cpp"
     clean[clean.index(source)] = str(ROOT / "Tests/Character" / entry)
     subprocess.run(clean, cwd=build, check=True)
     link_line = next(line for line in reversed(commands) if "Source/Main.cpp.o" in line and " -o " in line)
@@ -160,9 +160,11 @@ def main():
     parser.add_argument("--closeup-back", action="store_true", help="With --closeup, inspect hair from above and behind")
     parser.add_argument("--movement", action="store_true", help="Run the movement, contacts and attachment scenario against real Bullet geometry")
     parser.add_argument("--terrain", action="store_true", help="Include bounded production terrain streaming in the movement scene")
-    parser.add_argument("--start-phase", choices=("all", "hands", "air", "turnaround", "steering"), default="all",
+    parser.add_argument("--start-phase", choices=("all", "hands", "air", "turnaround", "steering", "footsteps"), default="all",
                         help="Select a bounded scenario; steering validates fast turns and airborne corrections")
     options = parser.parse_args()
+    if options.start_phase == "footsteps" and (not options.movement or options.terrain):
+        parser.error("--start-phase footsteps requires --movement and uses its own bounded Bullet terrain fixture")
     if options.terrain and not options.movement:
         parser.error("--terrain requires --movement")
     if options.closeup and (options.movement or options.no_shadows or options.no_normal_maps):
@@ -181,7 +183,7 @@ def main():
             environment[f"ENDURANCE_SMOKE_{name}"] = "1"
     server, server_log = None, None
     with tempfile.TemporaryDirectory(prefix="character-engine-smoke-") as directory:
-        binary = compile_smoke(build, Path(directory), options.movement)
+        binary = compile_smoke(build, Path(directory), options.movement, options.start_phase == "footsteps")
         try:
             if options.xvfb:
                 server, server_log = start_display(options.xvfb.resolve(), environment, output)

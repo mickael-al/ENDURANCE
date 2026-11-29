@@ -4,6 +4,7 @@
 #include "EnduranceLocomotion.hpp"
 #include "EnduranceLocomotionPose.hpp"
 #include "EnduranceCharacterAnimation.hpp"
+#include "EnduranceFootstepParticles.hpp"
 #include <array>
 #include <memory>
 #include <string>
@@ -41,6 +42,7 @@ public:
     EnduranceCharacter::LocomotionState locomotionState() const;
     EnduranceCharacter::LocomotionPoseDiagnostics locomotionPoseDiagnostics() const;
     EnduranceCharacter::CharacterAnimationDiagnostics animationDiagnostics() const;
+    EnduranceCharacter::FootstepParticleDiagnostics footstepDiagnostics() const;
     bool ready() const;
     const std::string& error() const;
     std::size_t meshCount() const;
@@ -51,6 +53,9 @@ public:
 
     bool enabled = true, hairPhysics = true, clothPhysics = true;
     bool movementEnabled = false;
+    bool footstepParticles = true;
+    float footstepDensity = 1.0f;
+    int footstepBiomeOverride = -1; // -1 samples the terrain; other values preview a biome recipe.
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
     float jumpHeight = 20.0f;
     float airTurnRateDegrees = 45.0f, airTurnAcceleration = 18.0f;
