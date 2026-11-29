@@ -75,6 +75,159 @@ void validate(const CharacterAnimation& player, const Skeleton& skeleton)
             "Aerial sampling or transition stretched a leg");
     }
 }
+
+void footsteps(const Skeleton& skeleton, const std::vector<Animation>& clips)
+{
+    struct Contact { unsigned foot; double seconds; };
+    auto collect = [](const CharacterAnimation& player, float dt, double now,
+        std::vector<Contact>& contacts, std::uint64_t& previousSequence,
+        std::array<double, 2>& previousContact)
+    {
+        const auto& diagnostic = player.diagnostics();
+        require(diagnostic.footstepCount <= diagnostic.footsteps.size(),
+            "Footstep producer exceeded its bounded event queue");
+        for (unsigned i = 0; i < diagnostic.footstepCount; ++i)
+        {
+            const auto& event = diagnostic.footsteps[i];
+            require(event.foot < 2 && event.sequence > previousSequence,
+                "Footstep identity was repeated or lost its left/right side");
+            require(std::isfinite(event.ageSeconds) && event.ageSeconds >= 0 && event.ageSeconds <= dt + .00001f,
+                "Footstep age refers outside the animation interval that produced it");
+            const double seconds = now - event.ageSeconds;
+            require(seconds - previousContact[event.foot] > .08,
+                "A contact or gait transition emitted the same foot twice without another stride");
+            if (!contacts.empty()) require(seconds >= contacts.back().seconds - .00001,
+                "Footstep queue is not in contact-time order");
+            previousSequence = event.sequence; previousContact[event.foot] = seconds;
+            contacts.push_back({event.foot, seconds});
+        }
+    };
+    // A whole short sprint contact can pass between15Hz renders. Counts and
+    // timestamps must still agree with high-rate sampling for both feet.
+    for (float speed : {2.0f, 8.0f, 40.0f})
+    {
+        std::vector<Contact> reference;
+        for (float fps : {120.0f, 60.0f, 30.0f, 15.0f})
+        {
+            CharacterAnimation player; require(player.bind(skeleton, clips), "Footstep fixture bind failed");
+            const float dt = 1 / fps;
+            std::vector<Contact> contacts;
+            std::uint64_t previousSequence = 0;
+            std::array<double, 2> previousContact{{-1, -1}};
+            for (unsigned frame = 0; frame < unsigned(8 * fps); ++frame)
+            {
+                require(player.update(ground(speed), dt), "Footstep gait update failed");
+                collect(player, dt, (frame + 1) / double(fps), contacts, previousSequence, previousContact);
+            }
+            std::array<unsigned, 2> counts{{0, 0}};
+            for (const auto& contact : contacts) ++counts[contact.foot];
+            require(counts[0] >= 5 && counts[1] >= 5 && std::abs(int(counts[0]) - int(counts[1])) <= 1,
+                "An authored walking/running/sprint gait did not publish alternating foot contacts");
+            if (reference.empty()) reference = contacts;
+            else
+            {
+                require(contacts.size() == reference.size(),
+                    "Low render frequency skipped or duplicated authored foot contacts");
+                for (std::size_t i = 0; i < contacts.size(); ++i)
+                    require(contacts[i].foot == reference[i].foot &&
+                        std::abs(contacts[i].seconds - reference[i].seconds) < .015,
+                        "Footstep timing changed with render frequency instead of following the authored phase");
+            }
+        }
+    }
+
+    // A low-stance interval begins before the sole actually reaches the
+    // ground. The exported run previously fired its dust67–75ms too early.
+    // Observe settled authored poses at120Hz, independent of source units:
+    // each reported impact must lie in the lowest tenth of that foot's lift.
+    const std::array<int, 2> footBones{{skeleton.nameToID.at("J_Bip_L_Foot"),
+        skeleton.nameToID.at("J_Bip_R_Foot")}};
+    for (float speed : {2.0f, 8.0f})
+    {
+        CharacterAnimation contactPose;
+        require(contactPose.bind(skeleton, clips), "Footstep height fixture bind failed");
+        step(contactPose, ground(speed), 1);
+        std::array<float, 2> low{{1e20f, 1e20f}}, high{{-1e20f, -1e20f}}, impactHigh{{-1e20f, -1e20f}};
+        std::array<unsigned, 2> impactCount{{0, 0}};
+        for (unsigned frame = 0; frame < 6 * 120; ++frame)
+        {
+            require(contactPose.update(ground(speed), 1.0f / 120), "Footstep height update failed");
+            for (unsigned side = 0; side < 2; ++side)
+            {
+                const float y = contactPose.pose()[footBones[side]][3].y;
+                low[side] = std::min(low[side], y); high[side] = std::max(high[side], y);
+            }
+            const auto& d = contactPose.diagnostics();
+            for (unsigned i = 0; i < d.footstepCount; ++i)
+            {
+                const auto side = d.footsteps[i].foot;
+                ++impactCount[side];
+                impactHigh[side] = std::max(impactHigh[side], contactPose.pose()[footBones[side]][3].y);
+            }
+        }
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            require(impactCount[side] >= 4 && high[side] - low[side] > .001f,
+                "Footstep height fixture did not observe complete strides and contact events");
+            require((impactHigh[side] - low[side]) / (high[side] - low[side]) < .10f,
+                "Walk/run footstep fired while the authored foot was still descending above its low contact range");
+        }
+    }
+
+    CharacterAnimation player; require(player.bind(skeleton, clips), "Footstep transition fixture bind failed");
+    std::vector<Contact> contacts;
+    std::uint64_t previousSequence = 0;
+    std::array<double, 2> previousContact{{-1, -1}};
+    // Cross both gait blends repeatedly while the common stride phase runs.
+    // Neither selecting another clip nor changing its contact window is a new
+    // impact for a foot that is already in its current stance.
+    for (unsigned frame = 0; frame < 120 * 10; ++frame)
+    {
+        const float seconds = frame / 120.0f;
+        const float speed = 9 + 7 * std::sin(seconds * 1.8f);
+        require(player.update(ground(speed), 1.0f / 120), "Footstep blend update failed");
+        collect(player, 1.0f / 120, (frame + 1) / 120.0, contacts, previousSequence, previousContact);
+    }
+    require(contacts.size() > 15, "Gait blends permanently disarmed footstep events");
+
+    auto noEvents = [&](LocomotionState state, float dt, const char* message)
+    {
+        require(player.update(state, dt), "Footstep exclusion update failed");
+        require(player.diagnostics().footstepCount == 0, message);
+    };
+    // First obtain a nonempty queue so each exclusion also proves that the
+    // previous frame's events cannot leak through an early-return branch.
+    auto prime = [&]()
+    {
+        for (unsigned frame = 0; frame < 240; ++frame)
+        {
+            require(player.update(ground(40), 1.0f / 120), "Footstep prime update failed");
+            if (player.diagnostics().footstepCount) return;
+        }
+        require(false, "Footstep fixture could not produce a contact before an exclusion");
+    };
+    prime(); noEvents(ground(40), 0, "Zero elapsed simulation time replayed a footstep");
+    prime(); require(!player.update(ground(40), std::numeric_limits<float>::quiet_NaN()) &&
+        player.diagnostics().footstepCount == 0, "Rejected frame time left stale footstep events queued");
+    prime(); noEvents(ground(), 1.0f / 120, "Idle or stopping into idle emitted footstep dust");
+    prime(); auto paused = ground(40); paused.waitingForCollision = true;
+    noEvents(paused, 1.0f / 120, "Waiting for collision replayed a stale footstep");
+    prime(); auto air = ground(40); air.grounded = false; air.mode = LocomotionMode::Airborne;
+    air.velocity.y = -2;
+    for (unsigned frame = 0; frame < 60; ++frame)
+    {
+        air.airborneSeconds = (frame + 1) / 120.0f;
+        noEvents(air, 1.0f / 120, "A live running-to-fall blend emitted footstep dust in mid-air");
+    }
+    prime(); auto hanging = air; hanging.mode = LocomotionMode::Hanging;
+    noEvents(hanging, 1.0f / 120, "Hanging emitted a ground footstep");
+    prime(); player.reset();
+    require(player.diagnostics().footstepCount == 0, "Reset left old footstep events queued");
+    noEvents(ground(40), 0, "Reset/zero-delta initialization invented a footstep");
+    prime(); require(player.update(ground(40), 1.0f / 120, true), "Forced footstep reset failed");
+    require(player.diagnostics().footstepCount == 0,
+        "Forced reset published an initial stance as a new impact");
+}
 }
 
 int main()
@@ -102,6 +255,8 @@ int main()
         player.settings.landingMoveBlendSeconds = std::numeric_limits<float>::quiet_NaN();
         require(!player.update(ground(20), .01f), "Invalid moving-landing blend entered the sampler");
         player.settings = {};
+
+        footsteps(skeleton, clips);
 
         // Idle selection happens only at cycle boundaries, and a long idle
         // eventually gives way to the authored look-around before returning.
@@ -608,7 +763,7 @@ int main()
         require(std::abs(hips.x) < .0001f && std::abs(hips.y - 1.2f) < .0001f &&
             std::abs(glm::length(child - hips) - 1) < .0001f,
             "In-place conversion removed vertical bounce or altered limb lengths");
-        std::puts("Authored animation: real FBX, longer idle blends, sprint contact/flight timing, live ground-loss fades at 30/60/120 Hz, brief recontact, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
+        std::puts("Authored animation: real FBX, per-foot contacts at15/30/60/120Hz without idle/air/replay events, longer idle blends, sprint contact/flight timing, live ground-loss fades, brief recontact, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
         return 0;
     }
     catch (const std::exception& error)

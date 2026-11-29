@@ -36,6 +36,7 @@ def main():
                    '-fPIC', '-shared', '-DGLEW_NO_GLU', '-pthread',
                    '-I', str(ROOT / 'Tests/Terrain/collision_fixture'),
                    '-I', str(ROOT / 'ANTAGONIZ/Header/Struct'),
+                   '-I', str(ROOT / 'ANTAGONIZ/Header/Physics'),
                    '-I', str(ROOT / 'ANTAGONIZ/Header/Miscellaneous'),
                    '-I', str(ROOT / 'ThirdParty'), '-I', str(ROOT / 'ThirdParty/glm'),
                    '-I', str(bullet),

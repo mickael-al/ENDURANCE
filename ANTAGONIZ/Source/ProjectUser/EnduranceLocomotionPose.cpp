@@ -227,6 +227,7 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
         // Derive the ankle-to-sole offset from the actual rig and its normalized
         // model transform, rather than assuming a bone-local axis or FBX units.
         clearances[i] = std::clamp(glm::vec3(sourceToWorld * m_bindPose[leg.end][3]).y - state.position.y, .02f, .14f);
+        m_diagnostics.footClearance[i] = clearances[i];
         m_probePositions[i] = authored - up * clearances[i];
         foot.impactAge += dt;
         foot.replantDelay = (std::max)(0.0f, foot.replantDelay - dt);

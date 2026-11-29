@@ -240,6 +240,28 @@ bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animat
             }
             if (!bestLength) { entry.measuredContactFrames[side] = {0, 0}; continue; }
             entry.measuredContactFrames[side] = {float(bestStart + 1), float((bestStart + bestLength - 1) % cycleFrames + 1)};
+            if (slot == static_cast<unsigned>(ClipId::Walk) || slot == static_cast<unsigned>(ClipId::Run))
+            {
+                // The broad20% interval is useful to fade IK, but its entry
+                // can precede the real footfall by70ms in the supplied run.
+                // Effects get a separate low-foot crossing; authored poses,
+                // contact weights and the shared gait alignment stay unchanged.
+                float stanceLow = high[side];
+                for (unsigned offset = 0; offset < bestLength; ++offset)
+                    stanceLow = (std::min)(stanceLow, feet[(bestStart + offset) % cycleFrames][side].y);
+                const float impactHeight = stanceLow + (high[side] - stanceLow) * .05f;
+                for (unsigned offset = 0; offset < bestLength; ++offset)
+                {
+                    const unsigned frame = (bestStart + offset) % cycleFrames;
+                    if (feet[frame][side].y > impactHeight) continue;
+                    const unsigned previous = (frame + cycleFrames - 1) % cycleFrames;
+                    const float descent = feet[previous][side].y - feet[frame][side].y;
+                    const float fraction = descent > 1.e-8f ?
+                        std::clamp((feet[previous][side].y - impactHeight) / descent, 0.0f, 1.0f) : 1.0f;
+                    entry.footstepFrames[side] = 1.0f + float(wrap(previous + double(fraction), cycleFrames));
+                    break;
+                }
+            }
             if (side == 0) entry.phaseOffset = float(bestStart) / float(cycleFrames);
         }
     }
@@ -261,6 +283,10 @@ void CharacterAnimation::reset()
     m_landingAge = m_predictionLostAge = 0;
     m_lastJumpSequence = m_lastLandingSequence = 0;
     m_contactDown = {{false, false}};
+    m_gaitCycle = m_footstepSequence = 0;
+    m_lastFootstepCycle = {{UINT64_MAX, UINT64_MAX}};
+    m_lastFootstepPhase = {{-1.0, -1.0}};
+    m_publishFootsteps = false;
     m_initialized = m_wasBraking = m_slideRecoverRequested = false;
     m_wasAirborne = m_wasGrounded = m_offGroundActive = false;
     m_offGroundAge = 0; m_offGroundTime = 0;
@@ -457,6 +483,32 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
     bool measured, mismatch;
     const auto contacts = sprintContacts(measured, mismatch);
     const float burst = smooth(settings.fastContactStartSpeed, settings.maximumRunSpeed, speed);
+    // Measure contact entry in the same continuous gait phase used by pose
+    // blending. Counting crossings inside the bounded clock integration keeps
+    // a short sprint stance from disappearing between two rendered frames.
+    std::array<double, 2> footstepPhases{{-1.0, -1.0}};
+    const bool publishFootsteps = publishDiagnostics && m_publishFootsteps && dt > 0 &&
+        (dominant == ClipId::Walk || dominant == ClipId::Run || dominant == ClipId::Sprint);
+    if (publishFootsteps)
+    {
+        const auto& entry = clip(dominant);
+        const auto& intervals = dominant == ClipId::Sprint ? contacts : entry.measuredContactFrames;
+        const double period = entry.cycleDuration * entry.fps;
+        for (unsigned side = 0; side < 2; ++side)
+        {
+            const auto interval = intervals[side];
+            if (period <= 0 || interval.x <= 0 || interval.y <= 0) continue;
+            const float width = interval.y >= interval.x ? interval.y - interval.x + 1 :
+                float(period) - interval.x + interval.y + 1;
+            const float edge = (std::min)(1.5f, width * .3f);
+            // Sprint follows its authored contact range. Walk/run use the
+            // separately measured low-foot impact inside their broad IK range.
+            const double frame = dominant == ClipId::Sprint ? interval.x - .5 + edge * .5 : entry.footstepFrames[side];
+            if (frame <= 0) continue;
+            footstepPhases[side] = wrap(((frame - 1) / entry.fps - entry.cycleStart) /
+                entry.cycleDuration - entry.phaseOffset, 1);
+        }
+    }
     float lastRate = 1;
     // Bounded integration avoids skipping an entire short contact at low FPS.
     const unsigned steps = (std::max)(1u, static_cast<unsigned>(std::ceil(dt * 240.0f)));
@@ -471,7 +523,49 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
         const auto rate = [&](ClipId id) { return baseRate(id) * (id == ClipId::Sprint ? multiplier : 1); };
         const double firstCadence = rate(first) / (std::max)(clip(first).cycleDuration, .1);
         const double secondCadence = rate(second) / (std::max)(clip(second).cycleDuration, .1);
-        m_phase = wrap(m_phase + step * ((1 - blend) * firstCadence + blend * secondCadence), 1);
+        const double advance = step * ((1 - blend) * firstCadence + blend * secondCadence);
+        if (publishFootsteps && advance > 0 && advance < 1)
+        {
+            std::array<FootstepEvent, 2> crossings{};
+            unsigned count = 0;
+            for (unsigned side = 0; side < 2; ++side)
+            {
+                if (footstepPhases[side] < 0) continue;
+                double distance = wrap(footstepPhases[side] - m_phase, 1);
+                if (distance <= 1.e-9) distance = 1; // Start is exclusive; end is inclusive.
+                if (distance > advance + 1.e-9) continue;
+                const double phase = double(m_gaitCycle) + m_phase + distance;
+                const auto cycle = static_cast<std::uint64_t>(std::floor(phase + 1.e-9));
+                // Clip blends may move an entry across the phase seam. The
+                // shared cycle identity and minimum swing phase suppress a
+                // second impact without tying effects to idle IK reanchoring.
+                if (m_lastFootstepCycle[side] == cycle || phase - m_lastFootstepPhase[side] < .35) continue;
+                m_lastFootstepCycle[side] = cycle;
+                m_lastFootstepPhase[side] = phase;
+                const float elapsed = step * (float(i) + float(distance / advance));
+                crossings[count++] = {0, side, std::clamp(dt - elapsed, 0.0f, dt)};
+            }
+            if (count == 2 && crossings[1].ageSeconds > crossings[0].ageSeconds)
+                std::swap(crossings[0], crossings[1]);
+            for (unsigned crossing = 0; crossing < count; ++crossing)
+            {
+                crossings[crossing].sequence = ++m_footstepSequence;
+                if (m_diagnostics.footstepCount < m_diagnostics.footsteps.size())
+                    m_diagnostics.footsteps[m_diagnostics.footstepCount++] = crossings[crossing];
+            }
+        }
+        // Normal playback crosses at most one cycle per240Hz substep. Treat
+        // extreme custom rates as a new event epoch instead of accumulating a
+        // huge backlog; this has no effect on the sampled animation phase.
+        if (advance >= 0 && advance < 1)
+            m_gaitCycle += m_phase + advance >= 1 ? 1 : 0;
+        else
+        {
+            m_gaitCycle = 0;
+            m_lastFootstepCycle = {{UINT64_MAX, UINT64_MAX}};
+            m_lastFootstepPhase = {{-1.0, -1.0}};
+        }
+        m_phase = wrap(m_phase + advance, 1);
         lastRate = rate(dominant);
     }
     sample(first, cycleTime(first, m_phase), m_a, mode);
@@ -648,6 +742,9 @@ bool CharacterAnimation::evaluateAirborne(const LocomotionState& state, float dt
 
 bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds, bool forceReset)
 {
+    m_diagnostics.footstepCount = 0;
+    m_diagnostics.footsteps = {};
+    m_publishFootsteps = false;
     if (!m_skeleton || !m_animations || m_bind.empty() || !finite(deltaSeconds) || deltaSeconds < 0) return false;
     for (float value : {settings.maximumRunSpeed, settings.walkToRunSpeed, settings.runToSprintSpeed,
         settings.gaitBlendWidth, settings.blendSeconds, settings.idleBlendMultiplier, settings.idleSpeed, settings.idleLookDelay,
@@ -687,6 +784,8 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     const bool moving = speed > (std::max)(settings.idleSpeed, .01f);
     const bool isHanging = state.mode == LocomotionMode::Hanging;
     const bool airborne = !state.grounded && !isHanging;
+    m_publishFootsteps = !forceReset && dt > 0 && state.grounded && !state.spawnPending &&
+        !isHanging && state.mode == LocomotionMode::Grounded;
     const bool jumpEdge = state.jumpSequence != m_lastJumpSequence;
     const bool justLanded = state.grounded && (m_wasAirborne || state.landingSequence != m_lastLandingSequence);
     const float offGroundSeconds = (std::max)(settings.offGroundBlendSeconds, 0.0f);

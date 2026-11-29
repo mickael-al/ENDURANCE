@@ -47,6 +47,14 @@ struct CharacterAnimationSettings
     float diveCrouchEnd = 32, diveTransitionEnd = 97;
 };
 
+struct FootstepEvent
+{
+    // Shared monotonically increasing identity for both feet; restarts on reset().
+    std::uint64_t sequence = 0;
+    unsigned foot = 0; // Anatomical left = 0, right = 1.
+    float ageSeconds = 0.0f; // Time from the crossing to the end of this update.
+};
+
 struct CharacterAnimationDiagnostics
 {
     CharacterAnimationMode mode = CharacterAnimationMode::Idle;
@@ -62,6 +70,10 @@ struct CharacterAnimationDiagnostics
     bool sprintContactRangeMismatch = false, missingClip = false;
     bool offGroundTransition = false;
     std::uint64_t footfallSequence = 0;
+    // Authored contact crossings, not IK locks. Valid only for this update;
+    // the caller must still validate a physical surface before emitting effects.
+    std::array<FootstepEvent, 8> footsteps{};
+    unsigned footstepCount = 0;
 };
 
 // CPU-only authored pose player. Call after movement and before additive IK
@@ -97,6 +109,7 @@ private:
         bool loopSeam = false;
         std::vector<glm::vec3> rootStart;
         std::array<glm::vec2, 2> measuredContactFrames{};
+        std::array<float, 2> footstepFrames{{0.0f, 0.0f}};
     };
     static constexpr std::size_t ClipCount = static_cast<std::size_t>(ClipId::Count);
     const Clip& clip(ClipId id) const { return m_clips[static_cast<unsigned>(id)]; }
@@ -146,6 +159,10 @@ private:
     double m_offGroundTime = 0;
     std::uint64_t m_lastJumpSequence = 0, m_lastLandingSequence = 0;
     std::array<bool, 2> m_contactDown{{false, false}};
+    std::uint64_t m_gaitCycle = 0, m_footstepSequence = 0;
+    std::array<std::uint64_t, 2> m_lastFootstepCycle{{UINT64_MAX, UINT64_MAX}};
+    std::array<double, 2> m_lastFootstepPhase{{-1.0, -1.0}};
+    bool m_publishFootsteps = false;
     std::uint32_t m_random = 0x7d48a9b3u;
     bool m_initialized = false, m_wasBraking = false, m_slideRecoverRequested = false;
     bool m_wasAirborne = false, m_wasGrounded = false, m_offGroundActive = false;

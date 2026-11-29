@@ -128,6 +128,7 @@ namespace Ge
         {
             std::uint64_t id = 0, epoch = 0;
             int worldIndex = -1;
+            SurfaceKind kind = SurfaceKind::Generic;
             btTransform previous = btTransform::getIdentity();
             btVector3 linear{0, 0, 0}, angular{0, 0, 0};
         };
@@ -183,6 +184,7 @@ namespace Ge
             hit.surfaceVelocity = velocity(object, entry, point);
             hit.localToWorld = glmTransform(transform);
             hit.anchor.id = entry.id;
+            hit.kind = entry.kind;
             hit.anchor.localPoint = glmVector(transform.inverse() * point);
             hit.anchor.localNormal = glmVector(transform.getBasis().transpose() * bt(hit.normal));
         }
@@ -192,11 +194,11 @@ namespace Ge
         : m_state(std::make_unique<State>(world)) { beginStep(0.f); }
     BulletCharacterSurfaceQuery::~BulletCharacterSurfaceQuery() = default;
 
-    void BulletCharacterSurfaceQuery::onObjectAdded(const btCollisionObject* object)
+    void BulletCharacterSurfaceQuery::onObjectAdded(const btCollisionObject* object, SurfaceKind kind)
     {
         if (object == nullptr) return;
         m_state->remove(object);
-        m_state->add(object);
+        m_state->add(object).kind = kind;
     }
     void BulletCharacterSurfaceQuery::onObjectRemoved(const btCollisionObject* object)
     {

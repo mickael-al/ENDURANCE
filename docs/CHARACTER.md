@@ -13,6 +13,10 @@ commandes, les clips et la caméra en mouvement.
 - Molette : avancer/reculer la caméra dans l'espace local du pivot.
 - Inspecteur du Character Manager : position, caméra, force du vent, activation
   des cheveux et de la ceinture, réinitialisation des simulations.
+- `Footstep particles` active la poussière des appuis, règle sa densité globale
+  et permet de prévisualiser une recette de biome. Laisser `Automatic terrain
+  biome` pour le jeu. Ces paramètres s'appliquent pendant Play et se sauvegardent
+  avec le composant.
 - `Extra foot support radius (m)` ajoute une marge d'appui sous les pieds
   (0,08 m par défaut). `Ground snap distance (m)` règle le suivi des petits
   creux (0,28 m). Ces réglages s'appliquent pendant Play et se sauvegardent dans
@@ -22,7 +26,7 @@ commandes, les clips et la caméra en mouvement.
   modifier le saut vertical. Ces valeurs sont sauvegardées dans la scène.
 - `Low-speed facing response` règle la rotation au départ et à faible vitesse ;
   le corps suit plus étroitement sa vitesse réelle pendant la course rapide.
-- La taille et le nombre de particules sont des paramètres de construction :
+- La taille du personnage et le nombre de particules de la ceinture sont des paramètres de construction :
   arrêter puis relancer Play après leur modification.
 
 Lorsque `movementEnabled` est désactivé, la présentation reste fixe à
@@ -30,6 +34,9 @@ Lorsque `movementEnabled` est désactivé, la présentation reste fixe à
 Le mode déplacement recherche au contraire un sol et attend ses collisions.
 Un changement explicite de position dans l'inspecteur réinitialise la physique
 secondaire.
+
+La poussière des pas, ses recettes de biome et son budget sont décrits dans
+[Poussière des appuis](character-footsteps.md).
 
 `ENDURANCE/Scene/CharacterPreview.scene` fournit aussi une présentation isolée,
 avec une vue de trois quarts face, le ciel et son éclairage IBL, sans terrain ni

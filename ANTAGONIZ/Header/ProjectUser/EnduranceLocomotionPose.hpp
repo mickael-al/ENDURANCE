@@ -29,6 +29,8 @@ struct LocomotionPoseDiagnostics
 {
     std::array<bool, 2> planted{{false, false}};
     std::array<glm::vec3, 2> feetWorld{}, handsWorld{};
+    // Rig-derived vertical distance from the ankle bone to its sole, in metres.
+    std::array<float, 2> footClearance{{0.0f, 0.0f}};
     std::array<float, 2> footImpact{{0.0f, 0.0f}};
     std::array<float, 2> footTargetError{{0.0f, 0.0f}};
     std::uint64_t footfallSequence = 0;

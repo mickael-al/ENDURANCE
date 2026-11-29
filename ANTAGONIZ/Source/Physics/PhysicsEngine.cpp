@@ -782,7 +782,7 @@ namespace Ge
 		glm::vec3 position,
 		glm::quat rotation,
 		glm::vec3 scale,
-		std::shared_ptr<void> resourceOwner)
+		std::shared_ptr<void> resourceOwner, SurfaceKind kind)
 	{
 		btTransform transform;
 		transform.setIdentity();
@@ -798,7 +798,7 @@ namespace Ge
 			transform,
 			toBtVec3(scale),
 			std::move(resourceOwner));
-		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectAdded(collider->m_body);
+		if (m_characterSurfaceQuery) m_characterSurfaceQuery->onObjectAdded(collider->m_body, kind);
 		// This overload is used by immutable scene props. Configure the body on
 		// the physics thread before publishing it to the gameplay thread.
 		collider->setFriction(0.82f);

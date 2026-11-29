@@ -5,6 +5,9 @@
 #include "EnduranceLocomotionPose.hpp"
 #include "ProceduralTerrain.hpp"
 #include "EnduranceBiomeEffects.hpp"
+#include "EnduranceAtmosphere.hpp"
+#include "EnduranceFootstepProfiles.hpp"
+#include "EnduranceFootstepContact.hpp"
 #include "EnduranceParticleWind.hpp"
 #include "Engine.hpp"
 #include "PointeurClass.hpp"
@@ -35,7 +38,7 @@
 #include <glm/gtx/quaternion.hpp>
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
-    movementEnabled, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
+    movementEnabled, footstepParticles, footstepDensity, footstepBiomeOverride, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
     groundSupportMargin, groundSnap,
     speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
@@ -162,6 +165,9 @@ struct EnduranceCharacterComponent::Impl
     Ge::CharacterTaskToken motionTask;
     EnduranceCharacter::CharacterAnimation animation;
     EnduranceCharacter::LocomotionPose locomotionPose;
+    std::unique_ptr<EnduranceFootstepParticles> footsteps;
+    bool footstepSampleRequested = false;
+    int lastFootstepBiome = -1;
     EnduranceCharacter::LocomotionState displayedMotion;
     EnduranceCharacter::LocomotionInput overrideInput;
     bool hasInputOverride = false;
@@ -526,6 +532,8 @@ void EnduranceCharacterComponent::stop()
     if (m->motionTask && m->pc && m->pc->physicsEngine)
         m->pc->physicsEngine->removeCharacterTask(m->motionTask);
     m->motionTask.reset();
+    m->footsteps.reset();
+    if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
     if (m->motion && ProceduralTerrainComponent::active())
         ProceduralTerrainComponent::active()->clearCollisionInterest();
     if (activeCharacter == this)
@@ -561,6 +569,10 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
 {
     if (!finite(position)) return;
     m->gripYawOffset = 0.0f;
+    if (m->footsteps) m->footsteps->clear();
+    if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
+    m->footstepSampleRequested = false;
+    m->lastFootstepBiome = -1;
     spawnPosition = {{position.x, position.y, position.z}};
     if (m->root) m->root->setPosition(position);
     if (m->motion)
@@ -614,6 +626,9 @@ LocomotionPoseDiagnostics EnduranceCharacterComponent::locomotionPoseDiagnostics
 
 CharacterAnimationDiagnostics EnduranceCharacterComponent::animationDiagnostics() const
 { return m->animation.diagnostics(); }
+
+FootstepParticleDiagnostics EnduranceCharacterComponent::footstepDiagnostics() const
+{ return m->footsteps ? m->footsteps->diagnostics() : FootstepParticleDiagnostics{}; }
 
 bool EnduranceCharacterComponent::setBasePose(const std::vector<glm::mat4>& pose)
 {
@@ -725,6 +740,27 @@ void EnduranceCharacterComponent::update()
         checkedCameraHeight = glm::mix(m->motion->previousCameraHeight, m->motion->checkedCameraHeight, alpha);
         cameraChecked = m->motion->cameraChecked;
     }
+    // Compile and allocate once while entering gameplay, never on an individual
+    // foot impact. A failed initialization remains visible in the inspector.
+    if (footstepParticles && movementEnabled)
+    {
+        if (!m->footsteps)
+        {
+            m->footsteps = std::make_unique<EnduranceFootstepParticles>();
+            m->footsteps->initialize(m->pc);
+        }
+        if (footstepBiomeOverride < 0 && !state.spawnPending)
+        {
+            EnduranceAtmosphereComponent::requestFootstepBiomeSample({state.position.x, state.position.z});
+            m->footstepSampleRequested = true;
+        }
+    }
+    else if (m->footsteps) m->footsteps->clear();
+    if ((!footstepParticles || !movementEnabled || footstepBiomeOverride >= 0) && m->footstepSampleRequested)
+    {
+        EnduranceAtmosphereComponent::clearFootstepBiomeSample();
+        m->footstepSampleRequested = false;
+    }
     bool terrainGate = false;
     if (!movementEnabled && m->hasTerrainInterest)
     {
@@ -743,6 +779,9 @@ void EnduranceCharacterComponent::update()
             m->locomotionPose.reset();
             m->poseSeconds = -1.0;
             m->hasPoseProbes = false;
+            if (m->footsteps) m->footsteps->clear();
+            EnduranceAtmosphereComponent::clearFootstepBiomeSample();
+            m->footstepSampleRequested = false;
             resetSecondaryMotion();
             std::lock_guard<std::mutex> guard(m->motion->mutex);
             m->motion->previous = m->motion->published;
@@ -872,6 +911,7 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     }
     if (!finite(air)) air = glm::vec3(0.0f);
     air *= safe(windStrength, 1.0f, 0.0f, 4.0f);
+    const glm::vec3 footstepWind = air;
     // Secondary solvers follow the actor's reference frame. Travel generates
     // relative wind instead of translating world-space particles every frame.
     // Hair keeps the direction of relative flow, with a gentler travel
@@ -936,12 +976,62 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         poseState.aiming = false; // Ease the additive look away during authored inversions.
     m->locomotionPose.setFootContactWeights(animation.contactWeights,
         automaticAnimation && animation.hasContactWeights);
+    bool correctedFeet = false;
     if (movementEnabled && !poseState.spawnPending &&
         m->locomotionPose.update(base, poseState, m->skeleton->getModelMatrix(), poseDt))
     {
+        correctedFeet = true;
         base = m->locomotionPose.pose();
         m->poseProbeReferencePosition = m->displayedMotion.position;
         m->hasPoseProbes = true;
+    }
+    if (m->footsteps)
+    {
+        // Existing clouds keep dissipating while the actor is idle or airborne.
+        // Their clock is shared by CPU lifetime admission and analytic GPU age.
+        m->footsteps->update(safe(deltaSeconds, 0.0f, 0.0f, 10.0f));
+        m->lastFootstepBiome = -1;
+        if (footstepParticles && movementEnabled && automaticAnimation && correctedFeet && poseDt > 0.0f)
+        {
+            int biome = footstepBiomeOverride;
+            if (biome < 0)
+            {
+                const auto sample = EnduranceAtmosphereComponent::currentFootstepBiomeSample();
+                const glm::vec2 distance = sample.worldXZ - glm::vec2(poseState.position.x, poseState.position.z);
+                // The asynchronous point follows the player at most 10 times/s.
+                // Reject teleports/stale distant samples instead of borrowing the camera biome.
+                if (sample.valid && sample.biome < ProceduralTerrain::BiomeCount &&
+                    finite(distance.x) && finite(distance.y) && glm::dot(distance, distance) <= 12.0f * 12.0f)
+                    biome = static_cast<int>(sample.biome);
+            }
+            if (biome >= 0 && biome < static_cast<int>(ProceduralTerrain::BiomeCount))
+            {
+                m->lastFootstepBiome = biome;
+                const auto profile = profileForBiome(biome);
+                const float density = profile.density * safe(footstepDensity, 1.0f, 0.0f, 1.0f);
+                const float speed = glm::length(poseState.relativeVelocity);
+                for (unsigned i = 0; density > 0.0f && i < animation.footstepCount; ++i)
+                {
+                    const auto& event = animation.footsteps[i];
+                    FootstepContact contact;
+                    if (!footstepContact(event, poseState, m->locomotionPose.diagnostics(), contact)) continue;
+                    FootstepBurst burst;
+                    burst.point = contact.point; burst.normal = contact.normal;
+                    burst.wind = footstepWind;
+                    burst.surfaceVelocity = poseState.footProbes[event.foot].surface.surfaceVelocity;
+                    burst.seed = static_cast<std::uint32_t>(event.sequence * 747796405ull + event.foot * 2891336453u);
+                    burst.color = profile.color; burst.opacity = profile.opacity;
+                    burst.lifeSeconds = profile.lifeSeconds;
+                    burst.initialRadius = profile.initialRadius; burst.finalRadius = profile.finalRadius;
+                    burst.lift = profile.lift; burst.spread = profile.spread;
+                    burst.grains = profile.grains; burst.density = density;
+                    // Fast running strengthens the local kick modestly. Do not
+                    // inherit 40 m/s travel velocity and launch dust like projectiles.
+                    burst.speedStrength = .70f + .50f * std::clamp(speed / 20.0f, 0.0f, 1.0f);
+                    m->footsteps->emit(burst);
+                }
+            }
+        }
     }
     if (m->hairJob.valid() && m->hairJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
     {
@@ -1038,6 +1128,28 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::SliderFloat("Speed FOV increase", &speedFovIncrease, 0.0f, 30.0f);
     ImGui::SliderFloat("Camera orbit response", &cameraOrbitResponse, 1.0f, 25.0f);
     ImGui::SliderFloat("Low-speed facing response", &facingResponse, 1.0f, 25.0f);
+    if (ImGui::TreeNode("Footstep particles"))
+    {
+        ImGui::Checkbox("Footstep dust enabled", &footstepParticles);
+        ImGui::SliderFloat("Footstep density", &footstepDensity, 0.0f, 1.0f);
+        const char* preview = footstepBiomeOverride >= 0 && footstepBiomeOverride < int(ProceduralTerrain::BiomeCount)
+            ? ProceduralTerrain::BiomeNames[footstepBiomeOverride] : "Automatic terrain biome";
+        if (ImGui::BeginCombo("Footstep biome preview", preview))
+        {
+            if (ImGui::Selectable("Automatic terrain biome", footstepBiomeOverride < 0)) footstepBiomeOverride = -1;
+            for (unsigned i = 0; i < ProceduralTerrain::BiomeCount; ++i)
+                if (ImGui::Selectable(ProceduralTerrain::BiomeNames[i], footstepBiomeOverride == int(i)))
+                    footstepBiomeOverride = int(i);
+            ImGui::EndCombo();
+        }
+        const auto dust = footstepDiagnostics();
+        ImGui::Text("Footsteps: %u / %u bursts, %u / %u particles; %llu emitted", dust.liveBursts,
+            EnduranceFootstepParticles::MaxBursts, dust.liveParticles, EnduranceFootstepParticles::MaxParticles,
+            static_cast<unsigned long long>(dust.emitted));
+        if (m->lastFootstepBiome >= 0) ImGui::Text("Footstep biome: %s", ProceduralTerrain::BiomeNames[m->lastFootstepBiome]);
+        if (m->footsteps && !m->footsteps->error().empty()) ImGui::TextWrapped("%s", m->footsteps->error().c_str());
+        ImGui::TreePop();
+    }
     if (ImGui::TreeNode("Sprint contact timing"))
     {
         ImGui::DragFloat4("Left start/end; right start/end", sprintContactFrames.data(), .25f, 0.0f, 500.0f);
@@ -1101,6 +1213,8 @@ void EnduranceCharacterComponent::load(std::string data)
 {
     JS::ParseContext context(data);
     if (context.parseTo(*this) != JS::Error::NoError) m->error = "Invalid character settings.";
+    footstepDensity = safe(footstepDensity, 1.0f, 0.0f, 1.0f);
+    footstepBiomeOverride = std::clamp(footstepBiomeOverride, -1, int(ProceduralTerrain::BiomeCount) - 1);
     height = safe(height, 1.7f, .3f, 5.0f);
     for (float& p : spawnPosition) if (!finite(p)) p = 0.0f;
     for (float& w : wind) w = safe(w, 0.0f, -100.0f, 100.0f);

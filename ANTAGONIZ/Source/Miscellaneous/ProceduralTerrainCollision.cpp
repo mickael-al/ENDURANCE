@@ -190,7 +190,7 @@ namespace ProceduralTerrain
                 // worker, never in the render/update thread.
                 auto* collider = physics->AllocateStaticMeshCollider(geometry->shape.get(),
                     glm::vec3(0.0f),
-                    glm::quat(1.0f, 0.0f, 0.0f, 0.0f), glm::vec3(1.0f), geometry);
+                    glm::quat(1.0f, 0.0f, 0.0f, 0.0f), glm::vec3(1.0f), geometry, Ge::SurfaceKind::ProceduralTerrain);
                 return {collider, collider != nullptr,
                     collider ? nullptr : "Physics engine rejected the terrain collider"};
             }

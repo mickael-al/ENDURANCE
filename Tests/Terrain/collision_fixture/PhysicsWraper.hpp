@@ -2,6 +2,7 @@
 // Test adapter for the two physics-queue operations used by CollisionCache.
 // The production cache, OpenGL transfers and Bullet BVH/mesh implementation are
 // linked unchanged. A controllable publication gate exercises worker lifetime.
+#include "CharacterMotionQuery.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <array>
@@ -19,7 +20,7 @@ namespace Ge
     {
     public:
         StaticMeshCollider* AllocateStaticMeshCollider(btBvhTriangleMeshShape*,glm::vec3,glm::quat,
-                                                     glm::vec3,std::shared_ptr<void>);
+                                                     glm::vec3,std::shared_ptr<void>,SurfaceKind);
         void ReleaseStaticMeshCollider(StaticMeshCollider*);
         void block(bool value);
         std::mutex mutex;
