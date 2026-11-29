@@ -43,7 +43,7 @@ REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhys
     speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
     sprintContactMultiplier, sprintContactStartSpeed, sprintForwardLeanDegrees, idleBlendMultiplier, offGroundBlendSeconds, measuredSprintContacts,
-    aerialReferenceFps, aerialReferenceFirstFrame, landingLeadSeconds, landingRecoverySeconds, landingMoveBlendSeconds,
+    aerialReferenceFps, aerialReferenceFirstFrame, landingLeadSeconds, landingRecoverySeconds, landingMoveBlendSeconds, landingForwardLeanDegrees,
     useEnvironmentWind, modelFile, height, spawnPosition, cameraDistance, cameraYaw,
     cameraPitch, cameraTargetHeight, cameraFov, wind, windStrength, hairMovementWindInfluence, waistHeight,
     beltParticles);
@@ -969,7 +969,9 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     m->locomotionPose.settings.maximumRunSpeed = maximumRunSpeed;
     m->locomotionPose.settings.sprintLeanStartSpeed = sprintContactStartSpeed;
     m->locomotionPose.settings.sprintLeanDegrees = sprintForwardLeanDegrees;
+    m->locomotionPose.settings.landingLeanDegrees = landingForwardLeanDegrees;
     m->locomotionPose.setSprintLeanEnabled(automaticAnimation && animation.mode == CharacterAnimationMode::Sprint);
+    m->locomotionPose.setLandingLeanEnabled(automaticAnimation && animation.mode == CharacterAnimationMode::LandingPrepare);
     if (automaticAnimation && (animation.mode == CharacterAnimationMode::Flip ||
         animation.mode == CharacterAnimationMode::DiveTransition || animation.mode == CharacterAnimationMode::Dive ||
         animation.mode == CharacterAnimationMode::LandingPrepare))
@@ -1174,6 +1176,7 @@ void EnduranceCharacterComponent::onGUI()
         ImGui::DragFloat("Aerial reference FPS", &aerialReferenceFps, 1.0f, 1.0f, 240.0f);
         ImGui::DragFloat("First aerial reference frame", &aerialReferenceFirstFrame, 1.0f, -10000.0f, 10000.0f);
         ImGui::SliderFloat("Landing preparation lead (s)", &landingLeadSeconds, .1f, 1.0f);
+        ImGui::SliderFloat("Landing forward torso lean (degrees)", &landingForwardLeanDegrees, 0.0f, 10.0f);
         ImGui::SliderFloat("Standing landing recovery (s)", &landingRecoverySeconds, .1f, .8f);
         ImGui::SliderFloat("Moving landing blend (s)", &landingMoveBlendSeconds, .02f, .15f);
         ImGui::TreePop();
@@ -1236,7 +1239,7 @@ void EnduranceCharacterComponent::load(std::string data)
     sprintReferenceFirstFrame = safe(sprintReferenceFirstFrame, 0.0f, -10000.0f, 10000.0f);
     sprintContactMultiplier = safe(sprintContactMultiplier, 2.8f, 1.0f, 4.0f);
     sprintContactStartSpeed = safe(sprintContactStartSpeed, 25.0f, 0.0f, 100.0f);
-    sprintForwardLeanDegrees = safe(sprintForwardLeanDegrees, 5.0f, 0.0f, 10.0f);
+    sprintForwardLeanDegrees = safe(sprintForwardLeanDegrees, 8.0f, 0.0f, 10.0f);
     idleBlendMultiplier = safe(idleBlendMultiplier, 2.5f, 1.0f, 5.0f);
     offGroundBlendSeconds = safe(offGroundBlendSeconds, .5f, 0.0f, 2.0f);
     aerialReferenceFps = safe(aerialReferenceFps, 60.0f, 1.0f, 240.0f);
@@ -1244,5 +1247,6 @@ void EnduranceCharacterComponent::load(std::string data)
     landingLeadSeconds = safe(landingLeadSeconds, .65f, .1f, 1.0f);
     landingRecoverySeconds = safe(landingRecoverySeconds, .32f, .1f, .8f);
     landingMoveBlendSeconds = safe(landingMoveBlendSeconds, .06f, .02f, .15f);
+    landingForwardLeanDegrees = safe(landingForwardLeanDegrees, 5.0f, 0.0f, 10.0f);
     for (float& frame : sprintContactFrames) frame = safe(frame, 1.0f, -10000.0f, 10000.0f);
 }

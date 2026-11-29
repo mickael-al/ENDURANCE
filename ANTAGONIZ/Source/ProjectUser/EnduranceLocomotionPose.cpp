@@ -142,7 +142,8 @@ std::array<Ge::SurfaceAnchor, 2> LocomotionPose::footProbeAnchors() const
 
 void LocomotionPose::reset()
 {
-    m_headAngles = glm::vec2(0); m_pelvisCorrection = 0; m_sprintLeanDegrees = 0;
+    m_headAngles = glm::vec2(0); m_pelvisCorrection = 0;
+    m_sprintLeanDegrees = m_landingLeanDegrees = 0;
     m_feet = {}; m_diagnostics = {}; m_probePositions = {};
 }
 
@@ -353,24 +354,39 @@ bool LocomotionPose::update(const std::vector<glm::mat4>& base,
     // corrected legs untouched. The fixed world axis follows character facing,
     // not the camera; sharing the angle avoids a single sharp spine hinge.
     float wantedLean = 0;
+    const float maximumSpeed = bound(settings.maximumRunSpeed, 40, 1, 200);
     if (m_sprintLeanEnabled && !m_spine.empty() && grounded &&
         state.mode == LocomotionMode::Grounded && !state.braking)
     {
-        const float maximumSpeed = bound(settings.maximumRunSpeed, 40, 1, 200);
         const float startSpeed = bound(settings.sprintLeanStartSpeed,
             (std::min)(25.0f, maximumSpeed - .001f), 0, maximumSpeed - .001f);
-        wantedLean = bound(settings.sprintLeanDegrees, 5, 0, 20) *
+        wantedLean = bound(settings.sprintLeanDegrees, 8, 0, 20) *
             std::clamp((speed - startSpeed) / (maximumSpeed - startSpeed), 0.0f, 1.0f);
     }
-    m_sprintLeanDegrees = glm::mix(m_sprintLeanDegrees, wantedLean,
-        1.0f - std::exp(-dt * bound(settings.sprintLeanResponse, 10, 1, 30)));
+    float wantedLandingLean = 0;
+    if (m_landingLeanEnabled && !m_spine.empty() && !state.grounded &&
+        !state.waitingForCollision && !state.spawnPending &&
+        state.mode == LocomotionMode::Airborne && state.velocity.y <= .1f)
+    {
+        // Falling straight down must keep the authored pose, even after a
+        // very high jump. Only horizontal travel anticipates a running landing.
+        const float horizontalSpeed = glm::length(glm::vec2(state.velocity.x, state.velocity.z));
+        wantedLandingLean = bound(settings.landingLeanDegrees, 5, 0, 10) *
+            std::clamp(horizontalSpeed / maximumSpeed, 0.0f, 1.0f);
+    }
+    // Mutually exclusive targets and an identical response make the total a
+    // crossfade between sprint and landing lean, never their sum (8 + 5 degrees).
+    const float leanAlpha = 1.0f - std::exp(-dt * bound(settings.sprintLeanResponse, 10, 1, 30));
+    m_sprintLeanDegrees = glm::mix(m_sprintLeanDegrees, wantedLean, leanAlpha);
+    m_landingLeanDegrees = glm::mix(m_landingLeanDegrees, wantedLandingLean, leanAlpha);
     if (!m_spine.empty())
     {
-        const glm::quat lean = glm::angleAxis(glm::radians(m_sprintLeanDegrees) /
+        const glm::quat lean = glm::angleAxis(glm::radians(m_sprintLeanDegrees + m_landingLeanDegrees) /
             static_cast<float>(m_spine.size()), right);
         for (const int bone : m_spine) rotate(bone, lean);
     }
     m_diagnostics.sprintLeanDegrees = m_sprintLeanDegrees;
+    m_diagnostics.landingLeanDegrees = m_landingLeanDegrees;
 
     glm::vec2 wantedLook(0);
     if (state.aiming && finite(state.aimDirection))

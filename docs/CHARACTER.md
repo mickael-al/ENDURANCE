@@ -152,7 +152,13 @@ hauteur et la gravité. Sans saut demandé, une perte de contact fond la course
 encore animée vers la chute pendant 0,5 seconde; un bref retour au sol reprend
 la locomotion sans réception accroupie. Au dernier stade de sprint, seuls les
 contacts accélèrent leur lecture; les portions sans appui restent à ×1,0. Le haut
-du torse se penche progressivement vers l'avant jusqu'à 5° à 40 m/s.
+du torse se penche progressivement vers l'avant jusqu'à 8° à 40 m/s.
+
+Avant de toucher le sol, la pose `LandingPrepare` ajoute jusqu'à 5° vers l'avant
+en fonction de la vitesse horizontale (0° à l'arrêt, 2,5° à 20 m/s, 5° à 40 m/s).
+Cette correction du torse entre et sort progressivement, sans déplacer les pieds
+ni incliner la capsule. Elle remplace l'inclinaison de sprint au lieu de s'y ajouter.
+Son amplitude se règle avec `landingForwardLeanDegrees` dans « Jump and fall timing ».
 
 À l'impact au sol en mouvement, la locomotion reprend immédiatement avec un
 fondu de pose de 0,06 seconde. La réception accroupie reste utilisée à l'arrêt.

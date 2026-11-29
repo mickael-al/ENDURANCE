@@ -97,6 +97,8 @@ struct MovementScene final : SmokeScene
     float airStartSpeed = 0, airMinimumSpeed = 1000, airMaximumSpeed = 0;
     float airCorrectionDegrees = 0, airNeutralDriftDegrees = 0;
     unsigned turnLeftSamples = 0, turnRightSamples = 0;
+    unsigned landingLeanSamples = 0;
+    float maximumLandingLean = 0;
     bool gripReleaseRequested = false, gripReleaseObserved = false;
     unsigned freeGripFrames = 0;
     float gripOffsetBeforeRelease = 0, gripOffsetAfterRelease = 0, gripFinalOffset = 0;
@@ -291,6 +293,25 @@ struct MovementScene final : SmokeScene
                 "Visible character faced away from its actual rendered travel during a 40 m/s turn: " +
                 std::to_string(facingTravelAngle) + " degrees");
         }
+        if (phase == Phase::AirSteer)
+        {
+            const auto pose = character.locomotionPoseDiagnostics();
+            const auto mode = character.animationDiagnostics().mode;
+            require(pose.sprintLeanDegrees + pose.landingLeanDegrees <= 8.01f,
+                "Sprint and landing torso corrections accumulated beyond eight degrees");
+            if (!state.grounded && mode == CharacterAnimationMode::LandingPrepare)
+            {
+                require(state.velocity.y <= .1f,
+                    "Landing anticipation tilted the torso during jump ascent");
+                require(pose.landingLeanDegrees >= 0 && pose.landingLeanDegrees <= 5.01f,
+                    "Landing anticipation exceeded its five-degree torso limit");
+                maximumLandingLean = std::max(maximumLandingLean, pose.landingLeanDegrees);
+                ++landingLeanSamples;
+            }
+            else if (!state.grounded && state.velocity.y > .1f)
+                require(pose.landingLeanDegrees < .001f,
+                    "Landing anticipation altered the authored jump ascent");
+        }
         if (phase == Phase::GripRelease && gripReleaseRequested && state.mode != LocomotionMode::Hanging)
         {
             gripFinalOffset = horizontalAngle(renderedForward, state.forward);
@@ -370,6 +391,7 @@ struct MovementScene final : SmokeScene
             {"feet", {vectorJson(pose.feetWorld[0]), vectorJson(pose.feetWorld[1])}},
             {"planted", pose.planted}, {"footfall", pose.footfallSequence}, {"gait_phase", animation.normalizedPhase},
             {"limb_length_error", pose.maximumLimbLengthError}, {"sprint_lean_degrees", pose.sprintLeanDegrees},
+            {"landing_lean_degrees", pose.landingLeanDegrees},
             {"braking", state.braking}, {"forward", vectorJson(state.forward)},
             {"air", {{"seconds", state.airborneSeconds}, {"fall_distance", state.fallDistance},
                 {"ground_distance", state.groundDistance}, {"predicted_landing_seconds", state.predictedLandingSeconds},
@@ -485,8 +507,8 @@ struct MovementScene final : SmokeScene
                             "Grounded acceleration did not translate the actual actor");
                     require(sawWalk && sawRun && sawSprint,
                             "Acceleration did not pass through walk, run and sprint authored states");
-                    require(std::abs(pose.sprintLeanDegrees - 5.0f) < .2f,
-                            "The final sprint did not progressively reach its five-degree torso lean");
+                    require(std::abs(pose.sprintLeanDegrees - 8.0f) < .2f,
+                            "The final sprint did not progressively reach its eight-degree torso lean");
                     report["sprint_lean_degrees"] = pose.sprintLeanDegrees;
                     report["run_speed"] = state.velocity.x;
                     report["run_distance"] = state.position.x - phaseStart.x;
@@ -586,6 +608,8 @@ struct MovementScene final : SmokeScene
                     require(std::abs(jumpApex - 20.f) < .3f && jumpFlightSeconds > 2.7 && jumpFlightSeconds < 3.3,
                             "Horizontal air control changed the twenty-metre ballistic jump");
                     require(airNeutralDriftDegrees < 1.f, "Neutral airborne input did not preserve the corrected heading");
+                    require(landingLeanSamples >= 2 && maximumLandingLean > 4.0f,
+                        "The fast jump never eased toward its five-degree landing torso lean");
                     report["steering"] = {{"maximum_visible_travel_angle_degrees", maximumFacingTravelAngle},
                         {"maximum_visible_velocity_angle_degrees", maximumFacingVelocityAngle},
                         {"left_samples", turnLeftSamples}, {"right_samples", turnRightSamples},
@@ -594,7 +618,8 @@ struct MovementScene final : SmokeScene
                         {"air_start_speed", airStartSpeed}, {"air_minimum_speed", airMinimumSpeed},
                         {"air_maximum_speed", airMaximumSpeed}, {"air_correction_degrees", airCorrectionDegrees},
                         {"air_neutral_drift_degrees", airNeutralDriftDegrees}, {"jump_apex", jumpApex},
-                        {"jump_flight_seconds", jumpFlightSeconds}, {"moving_landing_immediate_gait", movingLandingGait}};
+                        {"jump_flight_seconds", jumpFlightSeconds}, {"moving_landing_immediate_gait", movingLandingGait},
+                        {"landing_lean_samples", landingLeanSamples}, {"maximum_landing_lean_degrees", maximumLandingLean}};
                     capture("air_steering_landing", false);
                     enter(Phase::Restart);
                 }
@@ -747,6 +772,9 @@ struct MovementScene final : SmokeScene
                 sawFallForecast |= !state.grounded && state.landingPredicted &&
                     state.predictedLandingSeconds > 0 && state.predictedLandingSeconds < 1.05f;
                 sawLandingPrepare |= animation.mode == CharacterAnimationMode::LandingPrepare;
+                if (animation.mode == CharacterAnimationMode::LandingPrepare)
+                    require(pose.landingLeanDegrees < .001f,
+                        "A vertical-only fall gained forward torso lean from its downward speed");
                 sawLandingClip |= animation.mode == CharacterAnimationMode::Landing;
                 sawFallLanding |= phaseSeconds > 1 && state.grounded;
                 if (state.grounded && animation.mode == CharacterAnimationMode::Landing)

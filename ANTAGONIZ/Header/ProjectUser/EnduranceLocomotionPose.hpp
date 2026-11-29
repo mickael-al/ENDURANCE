@@ -19,7 +19,8 @@ struct LocomotionPoseSettings
     float footResponse = 18.0f;
     float maximumFootTiltDegrees = 22.0f;
     float maximumRunSpeed = 40.0f, sprintLeanStartSpeed = 25.0f;
-    float sprintLeanDegrees = 5.0f; // Total extra torso angle, shared by the spine chain.
+    float sprintLeanDegrees = 8.0f; // Total extra torso angle, shared by the spine chain.
+    float landingLeanDegrees = 5.0f; // Pre-landing angle at maximum horizontal run speed.
     float sprintLeanResponse = 10.0f;
     float headResponse = 7.0f;
     float maximumHeadYawDegrees = 40.0f, maximumHeadPitchDegrees = 20.0f;
@@ -36,9 +37,10 @@ struct LocomotionPoseDiagnostics
     std::uint64_t footfallSequence = 0;
     float maximumLimbLengthError = 0.0f;
     float sprintLeanDegrees = 0.0f;
+    float landingLeanDegrees = 0.0f;
 };
 
-// Adds small ground corrections, optional sprint lean and smoothed head look to an authored pose.
+// Adds small ground corrections, optional torso lean and smoothed head look to an authored pose.
 // No gait, idle, landing, arm swing or airborne animation is synthesized.
 // actorModelMatrix has the same meaning as in EnduranceCharacter::Pose: the
 // normalized shared mesh-to-world transform. Input/output matrices are global
@@ -62,6 +64,9 @@ public:
     // The animation controller enables this only for its authored sprint state.
     // Disabling eases the previous angle out; reset clears it immediately.
     void setSprintLeanEnabled(bool enabled) { m_sprintLeanEnabled = enabled; }
+    // Only the authored LandingPrepare state enables this; horizontal speed
+    // scales the angle. Both lean contributions share one transition response.
+    void setLandingLeanEnabled(bool enabled) { m_landingLeanEnabled = enabled; }
     LocomotionPoseSettings settings;
 
 private:
@@ -90,9 +95,11 @@ private:
     glm::vec2 m_headAngles{0};
     float m_pelvisCorrection = 0.0f;
     float m_sprintLeanDegrees = 0.0f;
+    float m_landingLeanDegrees = 0.0f;
     LocomotionPoseDiagnostics m_diagnostics;
     int m_hips = -1, m_neck = -1, m_head = -1;
     bool m_hasContactWeights = false;
     bool m_sprintLeanEnabled = false;
+    bool m_landingLeanEnabled = false;
 };
 }

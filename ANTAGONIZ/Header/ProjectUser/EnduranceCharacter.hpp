@@ -66,11 +66,12 @@ public:
     std::array<float, 4> sprintContactFrames{{13.0f, 24.0f, 33.0f, 5.0f}};
     float sprintReferenceFps = 0.0f, sprintReferenceFirstFrame = 0.0f;
     float sprintContactMultiplier = 2.8f, sprintContactStartSpeed = 25.0f;
-    float sprintForwardLeanDegrees = 5.0f, idleBlendMultiplier = 2.5f;
+    float sprintForwardLeanDegrees = 8.0f, idleBlendMultiplier = 2.5f;
     float offGroundBlendSeconds = .5f;
     float aerialReferenceFps = 60.0f, aerialReferenceFirstFrame = 0.0f;
     float landingLeadSeconds = .65f, landingRecoverySeconds = .32f;
     float landingMoveBlendSeconds = .06f;
+    float landingForwardLeanDegrees = 5.0f;
     bool measuredSprintContacts = true;
     bool useEnvironmentWind = true;
     std::string modelFile = "../ENDURANCE/Ressources/Model/Character/Endurance.fbx";
