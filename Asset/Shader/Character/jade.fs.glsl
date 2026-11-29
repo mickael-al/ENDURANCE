@@ -6,10 +6,10 @@
 // skinned vertex shader (bone buffers 6/7), depth writes and alpha=1. The alpha
 // test matches shadow.fs.glsl, including the separately authored face layers.
 #ifndef GE_CHARACTER_SCATTER
-#define GE_CHARACTER_SCATTER 0.18
+#define GE_CHARACTER_SCATTER 0.9
 #endif
 #ifndef GE_CHARACTER_FACETS
-#define GE_CHARACTER_FACETS 0.08
+#define GE_CHARACTER_FACETS 0.4
 #endif
 
 const float PI = 3.141592653589793;
