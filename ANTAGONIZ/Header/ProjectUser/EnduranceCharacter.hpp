@@ -52,13 +52,15 @@ public:
     bool enabled = true, hairPhysics = true, clothPhysics = true;
     bool movementEnabled = false;
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
+    float jumpHeight = 20.0f;
     float speedFovIncrease = 8.0f;
     float cameraOrbitResponse = 10.0f, facingResponse = 12.0f;
     // The right contact crosses the loop boundary: [33, 35) then [0, 5].
     std::array<float, 4> sprintContactFrames{{13.0f, 24.0f, 33.0f, 5.0f}};
     float sprintReferenceFps = 0.0f, sprintReferenceFirstFrame = 0.0f;
     float sprintContactMultiplier = 2.8f, sprintContactStartSpeed = 25.0f;
-    float sprintFlightSlowdown = 1.5f, idleBlendMultiplier = 2.5f;
+    float sprintFlightMultiplier = 1.10f, idleBlendMultiplier = 2.5f;
+    float offGroundBlendSeconds = .5f;
     float aerialReferenceFps = 60.0f, aerialReferenceFirstFrame = 0.0f;
     float landingLeadSeconds = .65f, landingRecoverySeconds = .32f;
     bool measuredSprintContacts = true;

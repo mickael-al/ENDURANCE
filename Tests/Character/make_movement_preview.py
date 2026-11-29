@@ -30,7 +30,7 @@ def create_preview(output: Path, report: dict) -> None:
     try:
         from PIL import Image, ImageDraw
         targets = [("accelerate", t) for t in (1.05, 14.1)] + [
-            ("jump_land", .6), ("walk_backward", 1.2),
+            ("jump_land", 1.85), ("walk_backward", 1.2),
             ("long_fall", 1.4), ("long_fall", 2.8),
             ("long_fall", 3.9), ("long_fall", 4.6)]
         selected = []

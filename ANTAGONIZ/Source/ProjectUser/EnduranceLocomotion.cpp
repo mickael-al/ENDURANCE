@@ -117,7 +117,7 @@ void Locomotion::step(float deltaSeconds, const LocomotionInput& input, Ge::Char
     settings.facingResponse = bounded(settings.facingResponse, 10, .1f, 40);
     settings.airAcceleration = bounded(settings.airAcceleration, 4, 0, 50);
     settings.gravity = bounded(settings.gravity, 18, 0, 100);
-    settings.jumpSpeed = bounded(settings.jumpSpeed, 7.5f, 0, 30);
+    settings.jumpHeight = bounded(settings.jumpHeight, 20, 0, 200);
     settings.hillTractionFullSpeed = bounded(settings.hillTractionFullSpeed, 4, 0, 30);
     settings.hillTractionEndSpeed = bounded(settings.hillTractionEndSpeed,
         (std::max)(10.0f, settings.hillTractionFullSpeed + .1f),
@@ -363,11 +363,17 @@ void Locomotion::tick(float dt, const LocomotionInput& input, Ge::CharacterSurfa
     }
     if (m_state.grounded) m_groundGrace = .08f;
     else m_groundGrace = (std::max)(0.0f, m_groundGrace - dt);
-    if (input.jumpPressed && (m_state.grounded || m_groundGrace > 0 || hanging()))
+    if (input.jumpPressed && settings.jumpHeight > 0 && settings.gravity > 0 &&
+        (m_state.grounded || m_groundGrace > 0 || hanging()))
     {
         if (hanging()) m_state.velocity += -m_state.forward * 3.0f;
         const glm::vec3 supportVelocity = m_state.grounded ? m_state.support.surfaceVelocity : glm::vec3(0);
-        m_state.velocity = tangent(m_state.velocity - supportVelocity, Up) + supportVelocity + Up * settings.jumpSpeed;
+        // Gravity is applied before displacement below. Compensate that half
+        // fixed-step so the sampled ballistic apex matches the authored height
+        // rather than losing altitude as a function of the integration rate.
+        const float launchSpeed = std::sqrt(2.0f * settings.gravity * settings.jumpHeight) +
+            .5f * settings.gravity * dt;
+        m_state.velocity = tangent(m_state.velocity - supportVelocity, Up) + supportVelocity + Up * launchSpeed;
         m_state.grounded = false;
         m_state.hands = {};
         ++m_state.jumpSequence;

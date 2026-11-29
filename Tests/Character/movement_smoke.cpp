@@ -50,7 +50,8 @@ struct MovementScene final : SmokeScene
     std::size_t movingPlatform = 0, movingLedge = 0;
     float maximumSpeed = 0, maximumLengthError = 0, maximumPlantDrift = 0;
     float maximumPlantVerticalSettling = 0;
-    float jumpApex = 0, landingImpact = 0, slopeHeight = 0, slopeNormal = 1;
+    float jumpApex = 0, jumpStartHeight = 0, landingImpact = 0, slopeHeight = 0, slopeNormal = 1;
+    double jumpFlightStartedAt = -1, jumpFlightSeconds = 0;
     float maximumWallX = -1000;
     float idleFov = 0;
     double brakeStartedAt = -1;
@@ -461,23 +462,36 @@ struct MovementScene final : SmokeScene
             case Phase::Jump:
                 if (phaseEntry) { reset({0, 0, 15}); phaseEntry = false; }
                 input.wishMove = {0, 0, .2f};
-                if (phaseSeconds > .35 && !jumpSent) { input.jumpPressed = true; jumpSent = true; }
+                if (phaseSeconds > .35 && !jumpSent)
+                {
+                    input.jumpPressed = true; jumpSent = true;
+                    jumpStartHeight = state.position.y;
+                }
                 if (jumpSent)
                 {
-                    jumpApex = std::max(jumpApex, state.position.y);
+                    jumpApex = std::max(jumpApex, state.position.y - jumpStartHeight);
                     sawAir |= !state.grounded && state.velocity.y > 1;
+                    if (sawAir && jumpFlightStartedAt < 0)
+                        jumpFlightStartedAt = state.seconds - state.airborneSeconds;
+                    if (sawAir && state.grounded && !sawLanding)
+                        jumpFlightSeconds = state.seconds - jumpFlightStartedAt;
                     sawLanding |= sawAir && state.grounded;
                     landingImpact = std::max(landingImpact, state.lastLandingImpact);
                     const auto animation = character.animationDiagnostics();
                     sawJumpClip |= animation.activeClip.find("Leap_of_Faith") != std::string::npos;
                 }
-                if (phaseSeconds > 2.2)
+                if (phaseSeconds > 4.3)
                 {
-                    require(sawAir && sawLanding && jumpApex > 1, "Jump/airborne/landing sequence was not completed");
+                    require(sawAir && sawLanding, "Jump/airborne/landing sequence was not completed");
+                    require(std::abs(jumpApex - 20.0f) < .3f,
+                            "The actual character jump did not reach its configured 20 m apex");
+                    require(jumpFlightSeconds > 2.7 && jumpFlightSeconds < 3.3,
+                            "The 20 m jump did not complete its approximately three-second ballistic flight");
                     require(state.landingSequence > 0 && landingImpact > 1,
                             "Persistent landing feedback was lost between rendered frames");
-                    require(sawJumpClip, "A short jump never selected the authored Leap_of_Faith action");
+                    require(sawJumpClip, "The 20 m jump never selected the authored Leap_of_Faith action");
                     report["jump_apex"] = jumpApex; report["landing_impact"] = landingImpact;
+                    report["jump_flight_seconds"] = jumpFlightSeconds;
                     report["landing_sequence"] = state.landingSequence;
                     capture("landing", false);
                     enter(Phase::LongFall);

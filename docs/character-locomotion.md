@@ -56,8 +56,11 @@ Le contrôleur choisit des segments des actions aériennes selon la vitesse
 verticale, le déroulement du vol et la proximité prévue du sol.
 La physique garde l'autorité sur le décollage et le contact; elle n'attend jamais
 la fin d'une acrobatie. Un saut court peut donc revenir vers une réception avant
-de terminer le retournement. Une chute depuis un rebord peut commencer directement
-par les poses de chute, sans jouer le début de course du saut.
+de terminer le retournement. Une perte de contact sans saut amorce un fondu de
+0,5 seconde de la locomotion vers la chute. Le cycle de course continue pendant
+le fondu; un bref passage au-dessus d'un creux peut donc retrouver le sol et
+reprendre la foulée sans jouer une réception accroupie. Une chute depuis un rebord
+ne joue pas le début de course du saut.
 
 Les repères aériens sont exprimés à partir de la frame 0 :
 
@@ -119,10 +122,16 @@ pour le freinage glissé. Les changements entre clips sont fondus en poses local
 avec interpolation des rotations. Un changement de direction ou de caméra ne
 réinitialise pas le cycle de marche/course. Au-delà de 25 m/s, le sprint peut
 accélérer progressivement ses phases de contact, avec un coefficient maximal de
-2,8. Les portions sans appui sont progressivement ralenties jusqu'à une vitesse
-de lecture divisée par 1,5, pour accentuer le contraste entre impact rapide et
-suspension. Les fondus entre variantes de repos durent 2,5 fois plus longtemps;
-le départ vers la marche conserve son fondu court.
+2,8. Les portions sans appui sont elles aussi progressivement accélérées, jusqu'à
+un facteur de 1,10 au dernier stade de vitesse (`fastFlightMultiplier`). Les contacts
+gardent ainsi une accélération plus marquée. Les fondus entre variantes de repos
+durent 2,5 fois plus longtemps; le départ vers la marche conserve son fondu court.
+
+Le saut standard vise une hauteur de 20 m au-dessus du point de départ. Sa vitesse
+verticale initiale est calculée depuis cette hauteur et la gravité (18 m/s² par
+défaut), soit environ 27 m/s et 3 secondes de vol pour un retour à la même
+hauteur. Les collisions peuvent interrompre ce trajet. Ce réglage physique
+(`jumpHeight`) reste indépendant du rythme de lecture de l'animation.
 
 La capsule physique reste l'autorité pour la position monde. Le mouvement de
 racine des clips est neutralisé pour éviter un second déplacement du personnage;
@@ -187,6 +196,9 @@ mesurés. `frame` commence à 1; `sprintReferenceFrame` utilise les repères de 
 configurés, donc commence à 0 dans la configuration livrée. `authoringFrame`
 expose les repères aériens commençant à 0. `locomotionState()` expose le freinage,
 le recul, le temps de vol et la prédiction d'atterrissage pour les tests/replays.
+`offGroundBlendSeconds` règle le fondu lors d'une perte de contact sans saut.
+Les diagnostics `offGroundTransition`, `offGroundBlendWeight` et `locomotionPhase`
+permettent de vérifier le fondu et la continuité du cycle pendant un bref creux.
 
 ## Vérification
 
@@ -211,8 +223,9 @@ python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug --
 
 Le parcours intégré utilise le vrai composant, le FBX, Bullet et les shaders du
 moteur. Il vérifie notamment l'accélération, le maintien du frein à l'arrêt,
-la nouvelle pression pour reculer, les directions avec caméra retournée, les
-clips de saut court et de chute longue avec anticipation du sol, la glissade,
+la nouvelle pression pour reculer, les directions avec caméra retournée,
+un saut mesuré à 20 ± 0,3 m et environ 3 secondes de vol, les clips de chute longue
+avec anticipation du sol, la glissade,
 les collisions de caméra, les pentes, les supports mobiles, l'absence de
 simulation de robe et Stop/Start. Il produit un
 rapport JSON, une trace de mouvement et des captures. Le rendu logiciel sert à

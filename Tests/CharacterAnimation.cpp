@@ -185,7 +185,7 @@ int main()
 
         // The confirmed right-foot range crosses 35 -> 0. Contact timing and
         // fast playback must remain active on both sides of this seam.
-        player.reset(); bool rightBefore = false, rightAfter = false, fastContact = false, slowFlight = false;
+        player.reset(); bool rightBefore = false, rightAfter = false, fastContact = false, fasterFlight = false;
         for (int i = 0; i < 1200; ++i)
         {
             player.update(ground(40), 1.0f / 240);
@@ -194,12 +194,12 @@ int main()
             if (d.sprintReferenceFrame > 33.5f && d.contactWeights[1] > .3f) rightBefore = true;
             if (d.sprintReferenceFrame < 4.5f && d.contactWeights[1] > .3f) rightAfter = true;
             fastContact |= d.playbackRate > 2.4f;
-            slowFlight |= std::abs(d.playbackRate - 1.0f / 1.5f) < .01f &&
+            fasterFlight |= std::abs(d.playbackRate - 1.10f) < .01f &&
                 d.sprintReferenceFrame > 26 && d.sprintReferenceFrame < 30;
             validate(player, skeleton);
         }
-        require(rightBefore && rightAfter && fastContact && slowFlight,
-            "Sprint does not accelerate contacts while preserving slower flight");
+        require(rightBefore && rightAfter && fastContact && fasterFlight,
+            "Sprint does not accelerate contacts strongly and flight slightly");
 
         // The sprint export contains 35 unique frames. Its missing duplicate
         // endpoint is supplied by interpolation, not a pose discontinuity.
@@ -241,6 +241,132 @@ int main()
         require(player.diagnostics().measuredSprintContacts && player.diagnostics().hasContactWeights,
             "Measured contact fallback was not available");
         player.settings = {};
+
+        // Crossing a small terrain crest keeps the authored running cycle
+        // alive during the half-second fall fade. Its phase survives contact
+        // returning early, without playing a crouched landing on every bump.
+        for (float fps : {30.0f, 60.0f, 120.0f})
+        {
+            const float dt = 1.0f / fps;
+            CharacterAnimation crest, continuous, sourceOnly, falling, directFall;
+            sourceOnly.settings.offGroundBlendSeconds = 1000;
+            directFall.settings.offGroundBlendSeconds = 0;
+            for (auto* subject : {&crest, &continuous, &sourceOnly, &falling, &directFall})
+            {
+                require(subject->bind(skeleton, clips), "Ground-loss fixture failed to bind");
+                step(*subject, ground(8), 1, fps);
+            }
+            auto airborne = ground(8);
+            airborne.grounded = false; airborne.mode = LocomotionMode::Airborne;
+            airborne.velocity.y = -1;
+            for (int i = 0; i < int(std::lround(.2f * fps)); ++i)
+            {
+                airborne.airborneSeconds = (i + 1) * dt;
+                crest.update(airborne, dt); sourceOnly.update(airborne, dt);
+                continuous.update(ground(8), dt);
+                require(std::abs(crest.diagnostics().locomotionPhase -
+                    continuous.diagnostics().locomotionPhase) < .00001f,
+                    "Running phase froze or restarted during loss of ground");
+                require(difference(sourceOnly.pose(), continuous.pose()) < .002f,
+                    "Outgoing ground-loss pose froze instead of playing its gait");
+                require(crest.diagnostics().mode != CharacterAnimationMode::Takeoff,
+                    "An ordinary loss of ground was treated as a jump");
+                validate(crest, skeleton);
+            }
+            require(crest.diagnostics().offGroundTransition &&
+                std::abs(crest.diagnostics().offGroundBlendWeight - .352f) < .002f,
+                "Loss-of-ground transition did not use the half-second fade");
+            auto contact = ground(8); contact.landingSequence = 1;
+            for (int i = 0; i < int(std::lround(.3f * fps)); ++i)
+            {
+                crest.update(contact, dt); continuous.update(ground(8), dt);
+                require(crest.diagnostics().mode == CharacterAnimationMode::Run &&
+                    !crest.diagnostics().offGroundTransition,
+                    "A brief terrain bump forced a crouched landing");
+                require(std::abs(crest.diagnostics().locomotionPhase -
+                    continuous.diagnostics().locomotionPhase) < .00001f,
+                    "Returning from a brief ground loss restarted the running phase");
+            }
+            require(difference(crest.pose(), continuous.pose()) < .002f,
+                "Brief ground loss did not blend back to the uninterrupted gait");
+
+            // A late landing forecast starts an internal aerial transition
+            // just before the outer fade ends. Ending that fade must not
+            // reintroduce a frozen or partially running transition source.
+            for (int i = 0; i < int(std::lround(.8f * fps)); ++i)
+            {
+                airborne.airborneSeconds = (i + 1) * dt;
+                airborne.landingPredicted = airborne.airborneSeconds >= .45f;
+                airborne.predictedLandingSeconds = airborne.landingPredicted ? .55f : -1;
+                falling.update(airborne, dt); directFall.update(airborne, dt);
+                if (airborne.airborneSeconds >= .5f)
+                    require(difference(falling.pose(), directFall.pose()) < .003f,
+                        "Aerial transition popped when the outgoing gait fade ended");
+                validate(falling, skeleton);
+            }
+            require(falling.diagnostics().mode == CharacterAnimationMode::LandingPrepare &&
+                !falling.diagnostics().offGroundTransition,
+                "Landing forecast failed during a running-to-fall transition");
+
+            falling.reset(); step(falling, ground(8), .3f, fps);
+            airborne.landingPredicted = false; airborne.predictedLandingSeconds = -1;
+            step(falling, airborne, .6f, fps);
+            require(falling.diagnostics().mode == CharacterAnimationMode::DiveTransition &&
+                falling.diagnostics().authoringFrame > 34 && !falling.diagnostics().offGroundTransition,
+                "Fall clip restarted when its half-second running fade ended");
+
+            // An explicit jump, including a coyote jump during the fade, has
+            // priority. Waiting for streamed collision freezes both clocks.
+            falling.reset(); step(falling, ground(8), .3f, fps);
+            step(falling, airborne, .1f, fps);
+            auto waiting = airborne; waiting.waitingForCollision = true;
+            const auto heldPose = falling.pose();
+            const auto heldDiagnostics = falling.diagnostics();
+            step(falling, waiting, .3f, fps);
+            require(difference(heldPose, falling.pose()) < .00001f &&
+                falling.diagnostics().locomotionPhase == heldDiagnostics.locomotionPhase &&
+                falling.diagnostics().offGroundBlendWeight == heldDiagnostics.offGroundBlendWeight,
+                "Waiting for collision advanced the ground-loss fade or gait");
+            airborne.jumpSequence = 1; airborne.velocity.y = 20; airborne.takeoffSpeed = 8;
+            falling.update(airborne, dt);
+            require(falling.diagnostics().mode == CharacterAnimationMode::Takeoff &&
+                !falling.diagnostics().offGroundTransition,
+                "A coyote jump was delayed by the running-to-fall fade");
+            falling.reset(); step(falling, ground(8), .3f, fps);
+            falling.update(airborne, dt);
+            require(falling.diagnostics().mode == CharacterAnimationMode::Takeoff &&
+                !falling.diagnostics().offGroundTransition,
+                "An intentional grounded jump did not start Takeoff immediately");
+            airborne.jumpSequence = 0; airborne.velocity.y = -1;
+            falling.update(airborne, dt, true);
+            require(!falling.diagnostics().offGroundTransition &&
+                falling.diagnostics().locomotionPhase == 0,
+                "Reset in mid-air reused an old outgoing running cycle");
+
+            // A landing can briefly find a surface and lose it again. Its
+            // outgoing crouch must keep the foot-aligned pelvis height while
+            // a new fall fades in, rather than instantly recentering Hips.
+            contact = ground(); contact.landingSequence = 1;
+            step(falling, contact, .2f, fps);
+            require(falling.diagnostics().mode == CharacterAnimationMode::Landing,
+                "Repeated-contact fixture did not reach landing recovery");
+            const auto crouchedLanding = falling.pose();
+            CharacterAnimation continuedLanding = falling;
+            falling.settings.offGroundBlendSeconds = 1000;
+            falling.update(airborne, 0);
+            require(falling.diagnostics().offGroundTransition &&
+                difference(crouchedLanding, falling.pose()) < .001f,
+                "Losing contact during landing changed the outgoing pelvis height");
+            falling.update(airborne, dt); continuedLanding.update(contact, dt);
+            require(difference(falling.pose(), continuedLanding.pose()) < .002f,
+                "Outgoing landing source did not preserve the evolving grounded crouch");
+
+            falling.reset(); falling.update(ground(8), .04f);
+            const auto partiallyBlendedRun = falling.pose();
+            falling.update(airborne, 0);
+            require(difference(partiallyBlendedRun, falling.pose()) < .001f,
+                "Loss of ground interrupted an unfinished ground transition with a pop");
+        }
 
         // High-speed opposing input plays entry once, holds the slide at 45,
         // then recovers only to 91 before returning to the normal locomotion.
@@ -408,7 +534,7 @@ int main()
         require(std::abs(hips.x) < .0001f && std::abs(hips.y - 1.2f) < .0001f &&
             std::abs(glm::length(child - hips) - 1) < .0001f,
             "In-place conversion removed vertical bounce or altered limb lengths");
-        std::puts("Authored animation: real FBX, longer idle blends, sprint contact/flight timing, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
+        std::puts("Authored animation: real FBX, longer idle blends, sprint contact/flight timing, live ground-loss fades at 30/60/120 Hz, brief recontact, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
         return 0;
     }
     catch (const std::exception& error)

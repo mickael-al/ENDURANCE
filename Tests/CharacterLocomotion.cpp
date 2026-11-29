@@ -308,9 +308,70 @@ void slopesAirAndPlatforms()
         "Highspeed crest must allow launch instead ofinfinite downwardgroundadhesion");
 }
 
+void jumpHeightAndCeilings()
+{
+    for (float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+        for (float gravity : {18.0f, 9.81f})
+        {
+            World world = floor(); Locomotion c;
+            c.settings.gravity = gravity;
+            c.reset({0, .006f, 0}, {12, 0, 0}, false);
+            const float departure = c.state().position.y;
+            float apex = departure;
+            bool sawAir = false, sawPredictedLanding = false;
+            LocomotionInput input; input.jumpPressed = true;
+            for (unsigned frame = 0; frame < static_cast<unsigned>(std::lround(8 / dt)); ++frame)
+            {
+                world.advance(dt); c.step(dt, input, world); input.jumpPressed = false;
+                apex = (std::max)(apex, c.state().position.y);
+                sawAir |= !c.state().grounded;
+                sawPredictedLanding |= !c.state().grounded && c.state().velocity.y < 0 &&
+                    c.state().landingPredicted && c.state().predictedLandingSeconds < 1.0f;
+                if (sawAir && c.state().grounded) break;
+            }
+            require(near(apex - departure, 20.0f, .012f),
+                "Jump apex does not reach its configured20m above departure independently of gravity/update rate");
+            require(sawAir && sawPredictedLanding && c.state().grounded && c.state().landingSequence == 1 &&
+                c.state().lastLandingImpact > 15.0f && near(c.state().position.y, departure, .02f),
+                "High jump failed to predict and physically complete its descent and landing");
+            require(c.state().velocity.x > 11.5f && c.state().position.x > 30,
+                "Vertical jump-height setting replaced the character's existing horizontal momentum");
+        }
+
+    World ceiling = floor(); ceiling.add({0, 6, 0}, {0, -1, 0});
+    Locomotion c; c.reset({0, .006f, 0}, {}, false);
+    LocomotionInput input; input.jumpPressed = true;
+    float apex = 0; bool hitCeiling = false, sawAir = false;
+    for (unsigned frame = 0; frame < 600; ++frame)
+    {
+        c.step(1.0f / 120, input, ceiling); input.jumpPressed = false;
+        apex = (std::max)(apex, c.state().position.y);
+        sawAir |= !c.state().grounded;
+        hitCeiling |= c.state().wallNormal.y < -.5f && c.state().wallImpact > 5;
+        if (sawAir && c.state().grounded) break;
+    }
+    require(hitCeiling && apex > 4.1f && apex < 4.31f && c.state().grounded && c.state().landingSequence == 1,
+        "20m jump bypassed a low ceiling or failed to fall after the collision");
+
+    World platform = floor(); platform.planes[0].velocity = {5, 2, 0};
+    c.reset({0, 0, 0}); run(c, platform, {}, 1);
+    input.jumpPressed = true; c.step(1.0f / 120, input, platform);
+    const float expectedVertical = std::sqrt(2.0f * c.settings.gravity * c.settings.jumpHeight) + 2.0f -
+        .5f * c.settings.gravity / 120.0f;
+    require(!c.state().grounded && near(c.state().velocity.x, 5, .001f) &&
+        near(c.state().velocity.y, expectedVertical, .001f),
+        "Jump-height conversion discarded the moving platform's inherited velocity");
+
+    c.settings.jumpHeight = 0;
+    c.reset({0, .006f, 0}, {}, false); c.step(1.0f / 120, input, ceiling);
+    require(c.state().grounded && c.state().jumpSequence == 0,
+        "A disabled zero-height jump still published a takeoff event");
+}
+
 void airborneTelemetryAndPrediction()
 {
     World flat = floor(); Locomotion c;
+    c.settings.jumpHeight = 1.5625f; // Short-jump fixture: legacy 7.5 m/s ballistic height.
     c.reset({0, .006f, 0}, {8, 0, 0}, false);
     LocomotionInput jump; jump.jumpPressed = true;
     c.step(1.0f / 120, jump, flat);
@@ -396,9 +457,11 @@ void streamingAndInvalidInputs()
     require(c.state().spawnPending && c.state().position.y == 10, "Missing terrain must not cause spawnfreefall");
     c.reset({0, 10, 0}, {40, 0, 0}, false); input.collisionReady = false; run(c, empty, input, 120);
     require(c.state().position.x == 0 && c.state().velocity.x == 40, "Streamingwait must preserve but notintegrate momentum");
-    c.settings.maximumRunSpeed = std::numeric_limits<float>::quiet_NaN(); input.collisionReady = true;
+    c.settings.maximumRunSpeed = std::numeric_limits<float>::quiet_NaN();
+    c.settings.jumpHeight = std::numeric_limits<float>::quiet_NaN(); input.collisionReady = true;
     input.wishMove = {std::numeric_limits<float>::infinity(), 0, 0}; c.step(1.0f / 60, input, empty);
-    require(c.settings.maximumRunSpeed == 40 && c.state().velocity.x == 40, "Nonfinite settings/input escapedguards");
+    require(c.settings.maximumRunSpeed == 40 && c.settings.jumpHeight == 20 && c.state().velocity.x == 40,
+        "Nonfinite settings/input escapedguards");
     const auto position = c.state().position; c.step(std::numeric_limits<float>::quiet_NaN(), input, empty);
     require(c.state().position == position, "Nonfinite delta must not advance");
     World flat = floor(); c.reset({100, .006f, 0}, {}, false); input = {};
@@ -474,8 +537,8 @@ int main()
     try
     {
         accelerationAndMomentum(); collisionAndNoCharge(); brakingBackwardAndSmoothTurning();
-        slopesAirAndPlatforms(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
-        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking/backward, smooth steering, CCD/sliding, slopes, bounded landing prediction, platforms, streaming, hands, finite guards\n";
+        slopesAirAndPlatforms(); jumpHeightAndCeilings(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
+        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking/backward, smooth steering, CCD/sliding, slopes, 20m jump apex/ceilings, bounded landing prediction, platforms, streaming, hands, finite guards\n";
     }
     catch (const std::exception& e) { std::cerr << "Character locomotion failed: " << e.what() << '\n'; return 1; }
 }

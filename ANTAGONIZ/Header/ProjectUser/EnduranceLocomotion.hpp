@@ -17,7 +17,8 @@ struct LocomotionSettings
     float backwardSpeed = 2.3f;
     float turnAcceleration = 45.0f, turnResponse = 8.0f, facingResponse = 10.0f;
     float airAcceleration = 4.0f;
-    float gravity = 18.0f, jumpSpeed = 7.5f;
+    // Apex above takeoff on a stationary support; launch speed follows gravity.
+    float gravity = 18.0f, jumpHeight = 20.0f;
     float hillTractionFullSpeed = 4.0f, hillTractionEndSpeed = 10.0f;
     float walkableDegrees = 58.0f, groundSnap = .18f;
     float idleSpeed = .12f, spawnSearchAbove = 4096.0f, spawnSearchBelow = 4096.0f;

@@ -274,7 +274,8 @@ bool CharacterAnimation::bind(const Skeleton& skeleton, const std::vector<Animat
 
 void CharacterAnimation::reset()
 {
-    m_local = m_bind; m_from = m_bind; m_target = m_bind;
+    m_local = m_bind; m_from = m_bind; m_target = m_bind; m_transitionPose = m_bind;
+    m_offGroundPose = m_bind; m_offGroundFrom = m_bind;
     globals(m_local, m_global);
     m_active = fallbackIdle(); m_mode = CharacterAnimationMode::Idle;
     m_time = m_phase = m_idleSeconds = 0;
@@ -285,7 +286,10 @@ void CharacterAnimation::reset()
     m_lastJumpSequence = m_lastLandingSequence = 0;
     m_contactDown = {{false, false}};
     m_initialized = m_wasBraking = m_slideRecoverRequested = false;
-    m_wasAirborne = false;
+    m_wasAirborne = m_wasGrounded = m_offGroundActive = false;
+    m_offGroundAge = 0; m_offGroundTime = 0;
+    m_offGroundSourceBlendAge = 0; m_offGroundSourceBlendDuration = settings.blendSeconds;
+    m_offGroundClip = m_active; m_offGroundMode = CharacterAnimationMode::Idle;
     m_diagnostics = {};
 }
 
@@ -306,7 +310,11 @@ CharacterAnimation::ClipId CharacterAnimation::chooseIdle()
 }
 void CharacterAnimation::switchTo(CharacterAnimationMode mode, ClipId id, bool resetTime)
 {
-    m_from = m_local; m_blendAge = 0;
+    // During a soft loss of ground, aerial transitions have their own pose.
+    // Capturing the already mixed running/falling result here would feed the
+    // running layer back into the fall and create a pop when its weight ends.
+    m_from = m_offGroundActive && aerialMode(mode) && aerialMode(m_mode) ? m_transitionPose : m_local;
+    m_blendAge = 0;
     m_blendDuration = aerialMode(mode) || aerialMode(m_mode) ? settings.aerialBlendSeconds : settings.blendSeconds;
     if (idleMode(mode) && idleMode(m_mode))
         m_blendDuration *= (std::max)(settings.idleBlendMultiplier, 1.0f);
@@ -333,7 +341,8 @@ void CharacterAnimation::sampleRaw(const Clip& entry, double time, std::vector<L
         output[bone].scale = glm::mix(a.scale, b.scale, alpha);
     }
 }
-void CharacterAnimation::sample(ClipId id, double time, std::vector<LocalPose>& output) const
+void CharacterAnimation::sample(ClipId id, double time, std::vector<LocalPose>& output,
+    CharacterAnimationMode poseMode) const
 {
     const auto& entry = clip(id);
     sampleRaw(entry, time, output);
@@ -368,7 +377,7 @@ void CharacterAnimation::sample(ClipId id, double time, std::vector<LocalPose>& 
         // Translate the whole hierarchy, preserving every local articulation.
         const glm::vec3 hip(boneGlobal(output, m_hips)[3]);
         glm::vec3 correction = hip - m_bindHip;
-        if ((m_mode == CharacterAnimationMode::LandingPrepare || m_mode == CharacterAnimationMode::Landing) &&
+        if ((poseMode == CharacterAnimationMode::LandingPrepare || poseMode == CharacterAnimationMode::Landing) &&
             m_feet[0] >= 0 && m_feet[1] >= 0)
         {
             // Upright crouch fragments become a grounded preparation pose.
@@ -448,9 +457,10 @@ float CharacterAnimation::contactWeight(float frame, const glm::vec2& interval, 
     return smooth(0, edge, relative) * (1.0f - smooth(width - edge, width, relative));
 }
 
-void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, double& dominantTime)
+void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, double& dominantTime,
+    CharacterAnimationMode mode, bool publishDiagnostics)
 {
-    const bool backward = m_mode == CharacterAnimationMode::Backward;
+    const bool backward = mode == CharacterAnimationMode::Backward;
     ClipId first = ClipId::Walk, second = ClipId::Run;
     float blend = smooth(settings.walkToRunSpeed - settings.gaitBlendWidth,
         settings.walkToRunSpeed + settings.gaitBlendWidth, speed);
@@ -483,7 +493,7 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
         const float frame = 1.0f + float(cycleTime(ClipId::Sprint, m_phase)) * clip(ClipId::Sprint).fps;
         const float contact = (std::max)(contactWeight(frame, contacts[0], 1 + float(clip(ClipId::Sprint).cycleDuration) * clip(ClipId::Sprint).fps),
             contactWeight(frame, contacts[1], 1 + float(clip(ClipId::Sprint).cycleDuration) * clip(ClipId::Sprint).fps));
-        const float flightRate = 1.0f / (1.0f + ((std::max)(1.0f, settings.fastFlightSlowdown) - 1.0f) * burst);
+        const float flightRate = 1.0f + ((std::max)(1.0f, settings.fastFlightMultiplier) - 1.0f) * burst;
         const float contactRate = 1 + ((std::max)(1.0f, settings.fastContactMultiplier) - 1) * burst;
         const float multiplier = glm::mix(flightRate, contactRate, contact);
         const auto rate = [&](ClipId id) { return baseRate(id) * (id == ClipId::Sprint ? multiplier : 1); };
@@ -492,10 +502,11 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
         m_phase = wrap(m_phase + step * ((1 - blend) * firstCadence + blend * secondCadence), 1);
         lastRate = rate(dominant);
     }
-    sample(first, cycleTime(first, m_phase), m_a);
-    sample(second, cycleTime(second, m_phase), m_b);
+    sample(first, cycleTime(first, m_phase), m_a, mode);
+    sample(second, cycleTime(second, m_phase), m_b, mode);
     mixPoses(m_a, m_b, blend, m_target);
     dominantTime = cycleTime(dominant, m_phase);
+    if (!publishDiagnostics) return;
     m_diagnostics.playbackRate = lastRate;
     m_diagnostics.normalizedPhase = float(m_phase);
     m_diagnostics.sprintContactFrames = contacts;
@@ -513,6 +524,30 @@ void CharacterAnimation::evaluateGait(float speed, float dt, ClipId& dominant, d
     }
 }
 
+void CharacterAnimation::evaluateOffGroundSource(float speed, float dt)
+{
+    if (gait(m_offGroundMode))
+    {
+        // Reuse the normal sampler and its continuous phase, without replacing
+        // the airborne target or publishing ground-contact IK in mid-air.
+        m_target.swap(m_offGroundPose);
+        ClipId dominant = m_offGroundClip;
+        evaluateGait(speed, dt, dominant, m_offGroundTime, m_offGroundMode, false);
+        m_target.swap(m_offGroundPose);
+        m_offGroundClip = dominant;
+    }
+    else
+    {
+        const auto& source = clip(m_offGroundClip);
+        m_offGroundTime = idleMode(m_offGroundMode) ? wrap(m_offGroundTime + dt, source.duration) :
+            (std::min)(m_offGroundTime + dt, source.duration);
+        sample(m_offGroundClip, m_offGroundTime, m_offGroundPose, m_offGroundMode);
+    }
+    m_offGroundSourceBlendAge += dt;
+    const float weight = smooth(0, (std::max)(m_offGroundSourceBlendDuration, .001f), m_offGroundSourceBlendAge);
+    mixPoses(m_offGroundFrom, m_offGroundPose, weight, m_offGroundPose);
+}
+
 void CharacterAnimation::describe(ClipId active, double time, float speed)
 {
     const auto& entry = clip(active);
@@ -527,6 +562,10 @@ void CharacterAnimation::describe(ClipId active, double time, float speed)
         m_diagnostics.sprintReferenceFrame = float(time) * fps + settings.sprintReferenceFirstFrame;
     }
     m_diagnostics.speed = speed;
+    m_diagnostics.locomotionPhase = float(m_phase);
+    m_diagnostics.offGroundTransition = m_offGroundActive;
+    m_diagnostics.offGroundBlendWeight = m_offGroundActive ?
+        smooth(0, (std::max)(settings.offGroundBlendSeconds, .001f), m_offGroundAge) : 0.0f;
     m_diagnostics.missingClip = entry.index < 0;
     if (!gait(m_mode)) m_diagnostics.normalizedPhase = entry.duration > 0 ? float(time / entry.duration) : 0;
 }
@@ -630,7 +669,7 @@ bool CharacterAnimation::evaluateAirborne(const LocomotionState& state, float dt
             break;
         default: break;
     }
-    sample(m_active, m_time, m_target);
+    sample(m_active, m_time, m_target, m_mode);
     m_idleSeconds = 0;
     return true;
 }
@@ -641,9 +680,9 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     for (float value : {settings.maximumRunSpeed, settings.walkToRunSpeed, settings.runToSprintSpeed,
         settings.gaitBlendWidth, settings.blendSeconds, settings.idleBlendMultiplier, settings.idleSpeed, settings.idleLookDelay,
         settings.slideMinimumSpeed, settings.slideRecoverySpeed, settings.slideHoldFrame,
-        settings.slideRecoveryEndFrame, settings.fastContactStartSpeed, settings.fastContactMultiplier, settings.fastFlightSlowdown,
+        settings.slideRecoveryEndFrame, settings.fastContactStartSpeed, settings.fastContactMultiplier, settings.fastFlightMultiplier,
         settings.sprintReferenceFps, settings.sprintReferenceFirstFrame, settings.aerialReferenceFps,
-        settings.aerialReferenceFirstFrame, settings.aerialBlendSeconds, settings.landingLeadSeconds,
+        settings.aerialReferenceFirstFrame, settings.aerialBlendSeconds, settings.offGroundBlendSeconds, settings.landingLeadSeconds,
         settings.landingRecoverySeconds, settings.diveLoopBlendSeconds, settings.leapTakeoffStart,
         settings.leapTakeoffEnd, settings.leapFlipEnd, settings.leapFlatEnd, settings.leapTuckEnd,
         settings.leapEnd, settings.diveCrouchEnd, settings.diveTransitionEnd})
@@ -655,7 +694,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     if (!m_initialized)
     {
         m_active = chooseIdle(); m_mode = CharacterAnimationMode::Idle;
-        sample(m_active, 0, m_local); m_from = m_local; m_target = m_local;
+        sample(m_active, 0, m_local, m_mode); m_from = m_local; m_target = m_local; m_transitionPose = m_local;
         m_blendAge = settings.blendSeconds; m_initialized = true;
         m_lastLandingSequence = state.landingSequence;
         if (state.grounded) m_lastJumpSequence = state.jumpSequence;
@@ -678,6 +717,21 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     const bool airborne = !state.grounded && !isHanging;
     const bool jumpEdge = state.jumpSequence != m_lastJumpSequence;
     const bool justLanded = state.grounded && (m_wasAirborne || state.landingSequence != m_lastLandingSequence);
+    const float offGroundSeconds = (std::max)(settings.offGroundBlendSeconds, 0.0f);
+    const bool briefGroundLoss = justLanded && !jumpEdge && m_offGroundActive &&
+        m_offGroundAge < offGroundSeconds - .00001f;
+    if (jumpEdge || !airborne || m_offGroundAge >= offGroundSeconds)
+        m_offGroundActive = false;
+    const bool startedOffGround = airborne && !m_wasAirborne && m_wasGrounded && !jumpEdge && offGroundSeconds > 0;
+    if (startedOffGround)
+    {
+        // A terrain crest is not an intentional jump. Keep evaluating the
+        // running cycle while smoothly introducing the already-playing fall.
+        m_offGroundActive = true; m_offGroundAge = 0;
+        m_offGroundClip = m_active; m_offGroundMode = m_mode; m_offGroundTime = m_time;
+        m_offGroundFrom = m_from;
+        m_offGroundSourceBlendAge = m_blendAge; m_offGroundSourceBlendDuration = m_blendDuration;
+    }
     const bool brakeEdge = state.braking && !m_wasBraking;
     const bool crossingToWalk = m_previousSpeed > settings.walkToRunSpeed + .25f &&
         speed <= settings.walkToRunSpeed + .25f && speed < m_previousSpeed;
@@ -696,8 +750,16 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
             globals(m_local, m_global); describe(m_active, m_time, speed);
             m_previousSpeed = speed; m_wasBraking = state.braking; m_idleSeconds = 0;
             m_wasAirborne = true; m_lastJumpSequence = state.jumpSequence;
+            m_wasGrounded = false; m_offGroundActive = false;
             m_lastLandingSequence = state.landingSequence;
             return true;
+        }
+        if (startedOffGround)
+        {
+            // The outer half-second fade already handles departure from the
+            // ground; start the fall clock now instead of applying a second
+            // frozen-pose transition underneath it.
+            m_from = m_target; m_blendAge = m_blendDuration;
         }
     }
     else if (isHanging)
@@ -705,12 +767,12 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
         if (available(ClipId::Hang) && m_mode != CharacterAnimationMode::Hanging)
             switchTo(CharacterAnimationMode::Hanging, ClipId::Hang);
         if (available(ClipId::Hang))
-        { m_time = wrap(m_time + dt, clip(m_active).duration); sample(m_active, m_time, m_target); }
+        { m_time = wrap(m_time + dt, clip(m_active).duration); sample(m_active, m_time, m_target, m_mode); }
         else m_target = m_local;
     }
     else
     {
-        if (justLanded && (available(ClipId::DiveStart) || available(ClipId::Leap)))
+        if (justLanded && !briefGroundLoss && (available(ClipId::DiveStart) || available(ClipId::Leap)))
         {
             beginAerial(CharacterAnimationMode::Landing,
                 available(ClipId::DiveStart) ? ClipId::DiveStart : ClipId::Leap,
@@ -726,7 +788,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
             m_landingAge += dt;
             m_time = (std::min)(m_time + dt, authorTime(m_active,
                 m_active == ClipId::DiveStart ? settings.diveCrouchEnd : settings.leapEnd));
-            sample(m_active, m_time, m_target);
+            sample(m_active, m_time, m_target, m_mode);
             if (m_landingAge >= (std::max)(settings.landingRecoverySeconds, .06f))
             {
                 if (moving)
@@ -739,13 +801,13 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                         mode == CharacterAnimationMode::Run ? ClipId::Run : ClipId::Sprint;
                     switchTo(mode, id, false);
                     ClipId dominant = id; double sampleTime = 0;
-                    evaluateGait(speed, 0, dominant, sampleTime);
+                    evaluateGait(speed, 0, dominant, sampleTime, m_mode);
                     m_active = dominant; m_time = sampleTime;
                 }
                 else
                 {
                     switchTo(CharacterAnimationMode::Idle, chooseIdle());
-                    sample(m_active, 0, m_target);
+                    sample(m_active, 0, m_target, m_mode);
                 }
             }
         }
@@ -771,7 +833,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                 if (m_mode == CharacterAnimationMode::SlideHold && m_slideRecoverRequested)
                     m_mode = CharacterAnimationMode::SlideRecovery;
                 else if (m_mode == CharacterAnimationMode::SlideRecovery) m_time = (std::min)(m_time + dt, end);
-                sample(ClipId::Slide, m_time, m_target);
+                sample(ClipId::Slide, m_time, m_target, m_mode);
                 if (m_mode == CharacterAnimationMode::SlideRecovery && m_time >= end - 1e-8)
                 {
                     // Publish the recovery endpoint before the next state's blend.
@@ -788,7 +850,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                 const bool stopped = !moving && m_slowAge >= .20f;
                 if (m_time >= clip(m_active).duration || accelerateAgain || stopped || state.backward)
                     switchTo(CharacterAnimationMode::Idle, chooseIdle());
-                sample(m_active, m_time, m_target);
+                sample(m_active, m_time, m_target, m_mode);
             }
             else if (moving)
             {
@@ -802,7 +864,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                     switchTo(mode, id, false);
                 }
                 ClipId dominant = m_active; double sampleTime = 0;
-                evaluateGait(speed, dt, dominant, sampleTime);
+                evaluateGait(speed, dt, dominant, sampleTime, m_mode);
                 m_active = dominant; m_time = sampleTime;
                 m_idleSeconds = 0; m_nextLook = (std::max)(settings.idleLookDelay, 1.0f);
             }
@@ -820,13 +882,22 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
                     switchTo(CharacterAnimationMode::Idle, chooseIdle());
                     if (wasLook) m_nextLook = m_idleSeconds + (std::max)(settings.idleLookDelay, 1.0f) + randomUnit() * 12;
                 }
-                sample(m_active, m_time, m_target);
+                sample(m_active, m_time, m_target, m_mode);
             }
         }
     }
     m_blendAge += dt;
-    const float amount = smooth(0, (std::max)(m_blendDuration, .001f), m_blendAge);
-    mixPoses(m_from, m_target, amount, m_local);
+    float amount = smooth(0, (std::max)(m_blendDuration, .001f), m_blendAge);
+    mixPoses(m_from, m_target, amount, m_transitionPose);
+    if (airborne && m_offGroundActive)
+    {
+        const float sourceDt = (std::min)(dt, (std::max)(offGroundSeconds - m_offGroundAge, 0.0f));
+        evaluateOffGroundSource(speed, sourceDt);
+        m_offGroundAge += sourceDt;
+        amount = smooth(0, (std::max)(offGroundSeconds, .001f), m_offGroundAge);
+        mixPoses(m_offGroundPose, m_transitionPose, amount, m_local);
+    }
+    else m_local = m_transitionPose;
     globals(m_local, m_global);
     describe(m_active, m_time, speed);
     m_diagnostics.blendWeight = amount;
@@ -838,6 +909,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     }
     m_previousSpeed = speed; m_wasBraking = state.braking;
     m_wasAirborne = airborne; m_lastJumpSequence = state.jumpSequence;
+    m_wasGrounded = state.grounded && !isHanging;
     m_lastLandingSequence = state.landingSequence;
     return true;
 }

@@ -35,9 +35,9 @@
 #include <glm/gtx/quaternion.hpp>
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
-    movementEnabled, maximumRunSpeed, accelerationSeconds, speedFovIncrease, cameraOrbitResponse, facingResponse,
+    movementEnabled, maximumRunSpeed, accelerationSeconds, jumpHeight, speedFovIncrease, cameraOrbitResponse, facingResponse,
     sprintContactFrames, sprintReferenceFps, sprintReferenceFirstFrame,
-    sprintContactMultiplier, sprintContactStartSpeed, sprintFlightSlowdown, idleBlendMultiplier, measuredSprintContacts,
+    sprintContactMultiplier, sprintContactStartSpeed, sprintFlightMultiplier, idleBlendMultiplier, offGroundBlendSeconds, measuredSprintContacts,
     aerialReferenceFps, aerialReferenceFirstFrame, landingLeadSeconds, landingRecoverySeconds,
     useEnvironmentWind, modelFile, height, spawnPosition, cameraDistance, cameraYaw,
     cameraPitch, cameraTargetHeight, cameraFov, wind, windStrength, hairMovementWindInfluence, waistHeight,
@@ -401,6 +401,7 @@ void EnduranceCharacterComponent::start()
             motion->settings.radius = .22f * height / 1.70f;
             motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
             motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
+            motion->settings.jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
             motion->controller.settings = motion->settings;
             motion->controller.reset({spawnPosition[0], spawnPosition[1], spawnPosition[2]});
             motion->previous = motion->published = motion->controller.state();
@@ -811,6 +812,7 @@ void EnduranceCharacterComponent::update()
         m->motion->enabled = movementEnabled;
         m->motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
         m->motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
+        m->motion->settings.jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
         m->motion->cameraOffset = requestedRotation * glm::vec3(0.0f, 0.0f, cameraDistance);
         m->motion->cameraRotation = requestedRotation;
         m->motion->cameraHeight = targetHeight;
@@ -881,8 +883,9 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     m->animation.settings.sprintReferenceFirstFrame = sprintReferenceFirstFrame;
     m->animation.settings.fastContactMultiplier = sprintContactMultiplier;
     m->animation.settings.fastContactStartSpeed = sprintContactStartSpeed;
-    m->animation.settings.fastFlightSlowdown = sprintFlightSlowdown;
+    m->animation.settings.fastFlightMultiplier = sprintFlightMultiplier;
     m->animation.settings.idleBlendMultiplier = idleBlendMultiplier;
+    m->animation.settings.offGroundBlendSeconds = offGroundBlendSeconds;
     m->animation.settings.aerialReferenceFps = aerialReferenceFps;
     m->animation.settings.aerialReferenceFirstFrame = aerialReferenceFirstFrame;
     m->animation.settings.landingLeadSeconds = landingLeadSeconds;
@@ -985,6 +988,7 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::Checkbox("Movement and hybrid animation", &movementEnabled);
     ImGui::DragFloat("Flat running speed (m/s)", &maximumRunSpeed, .5f, 1.0f, 100.0f);
     ImGui::DragFloat("Acceleration time (s)", &accelerationSeconds, .1f, .1f, 60.0f);
+    ImGui::DragFloat("Jump height (m)", &jumpHeight, .25f, 0.0f, 100.0f);
     ImGui::DragFloat3("Fallback wind (m/s)", wind.data(), .1f, -50.0f, 50.0f);
     ImGui::SliderFloat("Wind strength", &windStrength, 0.0f, 4.0f);
     ImGui::SliderFloat("Hair travel wind influence", &hairMovementWindInfluence, 0.0f, 1.0f);
@@ -1007,7 +1011,7 @@ void EnduranceCharacterComponent::onGUI()
         ImGui::DragFloat("Reference FPS (0 = exported FPS)", &sprintReferenceFps, 1.0f, 0.0f, 240.0f);
         ImGui::DragFloat("First reference frame", &sprintReferenceFirstFrame, 1.0f, 0.0f, 10000.0f);
         ImGui::SliderFloat("Maximum contact speed multiplier", &sprintContactMultiplier, 1.0f, 4.0f);
-        ImGui::SliderFloat("Maximum flight slowdown factor", &sprintFlightSlowdown, 1.0f, 3.0f);
+        ImGui::SliderFloat("Maximum flight speed multiplier", &sprintFlightMultiplier, 1.0f, 2.0f);
         ImGui::DragFloat("Contact acceleration starts (m/s)", &sprintContactStartSpeed, .5f, 0.0f, 100.0f);
         ImGui::Checkbox("Measure contacts if reference range differs", &measuredSprintContacts);
         if (m->registered)
@@ -1020,6 +1024,7 @@ void EnduranceCharacterComponent::onGUI()
     }
     if (ImGui::TreeNode("Jump and fall timing"))
     {
+        ImGui::SliderFloat("Ground-loss transition duration (s)", &offGroundBlendSeconds, 0.0f, 2.0f);
         ImGui::DragFloat("Aerial reference FPS", &aerialReferenceFps, 1.0f, 1.0f, 240.0f);
         ImGui::DragFloat("First aerial reference frame", &aerialReferenceFirstFrame, 1.0f, -10000.0f, 10000.0f);
         ImGui::SliderFloat("Landing preparation lead (s)", &landingLeadSeconds, .1f, 1.0f);
@@ -1070,6 +1075,7 @@ void EnduranceCharacterComponent::load(std::string data)
     beltParticles = std::clamp(beltParticles, 64u, 2400u);
     maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
     accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
+    jumpHeight = safe(jumpHeight, 20.0f, 0.0f, 100.0f);
     speedFovIncrease = safe(speedFovIncrease, 8.0f, 0.0f, 30.0f);
     cameraOrbitResponse = safe(cameraOrbitResponse, 10.0f, 1.0f, 40.0f);
     facingResponse = safe(facingResponse, 12.0f, 1.0f, 40.0f);
@@ -1077,8 +1083,9 @@ void EnduranceCharacterComponent::load(std::string data)
     sprintReferenceFirstFrame = safe(sprintReferenceFirstFrame, 0.0f, -10000.0f, 10000.0f);
     sprintContactMultiplier = safe(sprintContactMultiplier, 2.8f, 1.0f, 4.0f);
     sprintContactStartSpeed = safe(sprintContactStartSpeed, 25.0f, 0.0f, 100.0f);
-    sprintFlightSlowdown = safe(sprintFlightSlowdown, 1.5f, 1.0f, 3.0f);
+    sprintFlightMultiplier = safe(sprintFlightMultiplier, 1.10f, 1.0f, 2.0f);
     idleBlendMultiplier = safe(idleBlendMultiplier, 2.5f, 1.0f, 5.0f);
+    offGroundBlendSeconds = safe(offGroundBlendSeconds, .5f, 0.0f, 2.0f);
     aerialReferenceFps = safe(aerialReferenceFps, 60.0f, 1.0f, 240.0f);
     aerialReferenceFirstFrame = safe(aerialReferenceFirstFrame, 0.0f, -10000.0f, 10000.0f);
     landingLeadSeconds = safe(landingLeadSeconds, .65f, .1f, 1.0f);
