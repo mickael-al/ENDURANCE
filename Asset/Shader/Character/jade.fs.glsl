@@ -2,7 +2,7 @@
 #include "../Atmosphere/lighting.glsl"
 #include "../Shadow/spot_surface.glsl"
 
-// Dense dielectric stone, not a transparent surface. Use the existing forward
+// Opaque dense stone with the material's dielectric/metallic response. Use the existing forward
 // skinned vertex shader (bone buffers 6/7), depth writes and alpha=1. The alpha
 // test matches shadow.fs.glsl, including the separately authored face layers.
 #ifndef GE_CHARACTER_SCATTER
@@ -76,6 +76,7 @@ layout(location = 1) in vec3 Color;
 layout(location = 2) in vec3 WorldPos;
 layout(location = 3) in mat3 TBN;
 layout(location = 6) flat in int imaterial;
+layout(location = 7) in vec3 ViewPos;
 layout(location = 0) out vec4 o_FragColor;
 
 const mat4 biasMat = mat4(
@@ -86,31 +87,50 @@ const mat4 biasMat = mat4(
 
 vec3 safeNormalize(vec3 value, vec3 fallback)
 {
-    float squared = dot(value, value);
-    return squared > 1e-16 ? value * inversesqrt(squared) : fallback;
+    if (any(isnan(value)) || any(isinf(value))) return fallback;
+    float scale = max(max(abs(value.x), abs(value.y)), abs(value.z));
+    if (!(scale > 1e-20)) return fallback;
+    value /= scale;
+    return value * inversesqrt(dot(value, value));
 }
 
-vec3 fresnel(float cosine)
+mat3 materialFrame(vec3 smoothNormal)
+{
+    // Interpolation/skinning need not leave an orthonormal tangent frame. A
+    // degenerate tangent must not contaminate the normal even at strength=0.
+    vec3 axis = abs(smoothNormal.y) < 0.999 ? vec3(0, 1, 0) : vec3(1, 0, 0);
+    vec3 fallbackTangent = safeNormalize(cross(axis, smoothNormal), vec3(1, 0, 0));
+    vec3 tangent = safeNormalize(TBN[0] - smoothNormal * dot(TBN[0], smoothNormal), fallbackTangent);
+    vec3 bitangent = cross(smoothNormal, tangent);
+    if (dot(bitangent, TBN[1]) < 0.0) bitangent = -bitangent;
+    return mat3(tangent, bitangent, smoothNormal);
+}
+
+vec3 fresnel(float cosine, vec3 f0)
 {
     float f = 1.0 - clamp(cosine, 0.0, 1.0);
     float f2 = f * f;
-    return DIELECTRIC_F0 + (1.0 - DIELECTRIC_F0) * (f2 * f2 * f);
+    return f0 + (1.0 - f0) * (f2 * f2 * f);
 }
 
 // The broad diffuse lobe approximates short-distance multiple scattering in
 // dense stone. Its spherical integral equals the Lambert lobe's: it redistributes
 // incoming energy, rather than adding an unlit rim or emissive fake translucency.
-vec3 directBRDF(vec3 albedo, vec3 N, vec3 V, vec3 L, float roughness, float specularWeight)
+vec3 directBRDF(vec3 albedo, vec3 f0, float metallic, vec3 N, vec3 V, vec3 L,
+                float roughness, float specularWeight)
 {
     float nDotL = dot(N, L);
     float nDotV = max(dot(N, V), 0.001);
     vec3 H = safeNormalize(V + L, N);
-    float nDotH = max(dot(N, H), 0.0);
-    vec3 F = fresnel(max(dot(H, V), 0.0));
+    float nDotH = clamp(dot(N, H), 0.0, 1.0);
+    vec3 F = fresnel(max(dot(H, V), 0.0), f0);
     float alpha = roughness * roughness;
     float alpha2 = alpha * alpha;
-    float denominator = nDotH * nDotH * (alpha2 - 1.0) + 1.0;
-    float distribution = alpha2 / max(PI * denominator * denominator, 1e-7);
+    // This form preserves alpha2 at the highlight centre. A large denominator
+    // floor would silently flatten low roughness again (notably the .08 iris).
+    float nh2 = nDotH * nDotH;
+    float denominator = (1.0 - nh2) + alpha2 * nh2;
+    float distribution = alpha2 / max(PI * denominator * denominator, 1e-12);
     float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     float nl = max(nDotL, 0.0);
     float geometry = (nDotV / (nDotV * (1.0 - k) + k))
@@ -119,7 +139,8 @@ vec3 directBRDF(vec3 albedo, vec3 N, vec3 V, vec3 L, float roughness, float spec
     const float wrap = 0.45;
     float broadDiffuse = max(nDotL + wrap, 0.0) / ((1.0 + wrap) * (1.0 + wrap));
     float diffuse = mix(nl, broadDiffuse, clamp(float(GE_CHARACTER_SCATTER), 0.0, 1.0));
-    return (1.0 - F) * albedo * (diffuse / PI) + specular * nl * specularWeight;
+    return (1.0 - F) * (1.0 - metallic) * albedo * (diffuse / PI)
+         + specular * nl * specularWeight;
 }
 
 float pointShadow(vec3 N, vec3 L, int firstLayer)
@@ -177,7 +198,10 @@ float directionalShadow(int lightIndex, float viewDepth, vec3 worldDx, vec3 worl
 void main()
 {
     // Derivatives precede alpha discard and light branches (quad correctness).
-    vec3 worldDx = dFdx(WorldPos), worldDy = dFdy(WorldPos);
+    // Differentiate before restoring the world origin. Small character
+    // triangles must retain their plane even far from world-space zero.
+    vec3 worldDx = mat3(ubc.invView) * dFdx(ViewPos);
+    vec3 worldDy = mat3(ubc.invView) * dFdy(ViewPos);
     vec3 error = 4.0 * 1.1920928955078125e-7 * abs(WorldPos);
     vec4 sampleColor = texture(albedoTexture, fragTexCoord);
     if (sampleColor.a < 0.5) discard;
@@ -186,18 +210,26 @@ void main()
     // Engine textures are uploaded as linear-format RGBA8, so match the existing
     // lighting pass's one-and-only gamma decode. Never decode normal/roughness.
     vec3 albedo = pow(clamp(sampleColor.rgb * material.albedo.rgb, 0.0, 1.0), vec3(ubd.gamma));
+    vec3 geometricNormal = safeNormalize(cross(worldDx, worldDy), vec3(0.0, 1.0, 0.0));
+    if (!gl_FrontFacing) geometricNormal = -geometricNormal;
+    vec3 smoothNormal = safeNormalize(TBN[2], geometricNormal);
+    if (dot(geometricNormal, smoothNormal) < 0.0) geometricNormal = -geometricNormal;
     vec3 tangentNormal = mix(vec3(0.0, 0.0, 1.0), texture(normalTexture, fragTexCoord).rgb * 2.0 - 1.0,
                             clamp(material.normal, 0.0, 1.0));
-    vec3 smoothNormal = safeNormalize(TBN[2], vec3(0.0, 1.0, 0.0));
-    vec3 N = safeNormalize(TBN * tangentNormal, smoothNormal);
-    vec3 geometricNormal = safeNormalize(cross(worldDx, worldDy), smoothNormal);
-    if (dot(geometricNormal, N) < 0.0) geometricNormal = -geometricNormal;
-    N = safeNormalize(mix(N, geometricNormal, clamp(float(GE_CHARACTER_FACETS), 0.0, 0.3)), N);
+    tangentNormal = safeNormalize(tangentNormal, vec3(0.0, 0.0, 1.0));
+    vec3 N = safeNormalize(materialFrame(smoothNormal) * tangentNormal, smoothNormal);
+    N = safeNormalize(mix(N, geometricNormal, clamp(float(GE_CHARACTER_FACETS), 0.0, 1.0)), N);
     if (!gl_FrontFacing) N = -N;
-    vec3 V = safeNormalize(ubc.camPos - WorldPos, N);
-    float roughness = clamp(material.roughness * texture(roughnessTexture, fragTexCoord).r, 0.16, 0.95);
-    float ao = clamp(material.ao * texture(oclusionTexture, fragTexCoord).r, 0.0, 1.0);
-    float viewDepth = (ubc.view * vec4(WorldPos, 1.0)).z;
+    vec3 V = safeNormalize(mat3(ubc.invView) * -ViewPos, N);
+    float metallic = clamp(material.metallic * texture(metallicTexture, fragTexCoord).r, 0.0, 1.0);
+    vec3 f0 = mix(DIELECTRIC_F0, albedo, metallic);
+    // Only the numerical GGX singularity is bounded; authored glossy values
+    // such as .08 remain distinct from .16 and the rough endpoint remains 1.
+    float roughness = clamp(material.roughness * texture(roughnessTexture, fragTexCoord).r, 0.045, 1.0);
+    vec2 aoEmission = texture(oclusionTexture, fragTexCoord).rg;
+    float ao = clamp(material.ao * aoEmission.r, 0.0, 1.0);
+    vec3 emission = albedo * max(material.emit * aoEmission.g, 0.0);
+    float viewDepth = ViewPos.z;
     vec3 direct = vec3(0.0);
 
     for (int i = 0; i < ubd.maxLight; ++i)
@@ -234,18 +266,15 @@ void main()
             shadow = mix(ubd.ambiant, 1.0, shadow);
         }
         else continue;
-        direct += directBRDF(albedo, N, V, L, roughness, geAtmosphereDirectSpecular(i))
+        direct += directBRDF(albedo, f0, metallic, N, V, L, roughness, geAtmosphereDirectSpecular(i))
                 * max(radiance, vec3(0.0)) * shadow;
     }
 
-    float nDotV = max(dot(N, V), 0.0);
-    float grazing = 1.0 - clamp(nDotV, 0.0, 1.0);
-    vec3 F = DIELECTRIC_F0 + (max(vec3(1.0 - roughness), DIELECTRIC_F0) - DIELECTRIC_F0)
-           * grazing * grazing * grazing * grazing * grazing;
+    float nDotV = clamp(dot(N, V), 0.0, 1.0);
     vec3 irradiance = geAtmosphereIbl(texture(irradianceMap, N).rgb);
     // A bounded fraction of the opposite hemisphere's irradiance approximates
     // the diffuse volume; no environment/background refraction is required.
-    if (float(GE_CHARACTER_SCATTER) > 0.0)
+    if (float(GE_CHARACTER_SCATTER) > 0.0 && metallic < 1.0)
     {
         vec3 opposite = geAtmosphereIbl(texture(irradianceMap, -N).rgb);
         irradiance = mix(irradiance, opposite, clamp(float(GE_CHARACTER_SCATTER), 0.0, 1.0) * 0.15);
@@ -253,8 +282,12 @@ void main()
     vec3 reflected = reflect(-V, N);
     vec3 environment = geAtmosphereIbl(textureLod(prefilterMap, reflected, roughness * 4.0).rgb);
     vec2 brdf = texture(brdfLUT, vec2(nDotV, roughness)).rg;
-    vec3 ambient = ((1.0 - F) * irradiance * albedo * max(ubd.ambiant, 0.0)
-                  + environment * (F * brdf.x + brdf.y)) * ao;
-    vec3 color = max(ambient + direct, vec3(0.0));
+    // The split-sum LUT already integrates Schlick Fresnel as F0*A+B. Applying
+    // a second view Fresnel here would count its grazing reflection twice.
+    vec3 reflectedEnergy = clamp(f0 * brdf.x + brdf.y, 0.0, 1.0);
+    vec3 diffuseEnergy = (1.0 - reflectedEnergy) * (1.0 - metallic);
+    vec3 ambient = (diffuseEnergy * irradiance * albedo * max(ubd.ambiant, 0.0)
+                  + environment * reflectedEnergy) * ao;
+    vec3 color = max(ambient + direct + emission, vec3(0.0));
     o_FragColor = vec4(geAtmComposite(color, WorldPos, gl_FragCoord.xy * uAtmosphereInvResolution), 1.0);
 }

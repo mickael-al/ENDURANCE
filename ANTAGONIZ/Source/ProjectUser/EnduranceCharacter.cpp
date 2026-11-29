@@ -300,7 +300,9 @@ void EnduranceCharacterComponent::start()
         const char* jadeFs = "../Asset/Shader/Character/jade.fs.glsl";
         const char* skinnedForward = "../Asset/Shader/forward_transparency_skinned.vs.glsl";
         m->jade = pipeline(jadeFs, skinnedForward, true);
-        m->face = pipeline(jadeFs, skinnedForward, true, "#define GE_CHARACTER_FACETS 0.0\n");
+        // Skin uses the same authored crystal controls as hair; only eye/detail
+        // surfaces disable facets and scattering to keep their features legible.
+        m->face = pipeline(jadeFs, skinnedForward, true);
         m->eyes = pipeline(jadeFs, skinnedForward, true, "#define GE_CHARACTER_FACETS 0.0\n#define GE_CHARACTER_SCATTER 0.0\n");
         m->fabric = pipeline("../Asset/Shader/Character/fabric.fs.glsl", "../Asset/Shader/opaque_skinned.vs.glsl", false);
         m->cloth = pipeline("../Asset/Shader/Character/fabric.fs.glsl", "../Asset/Shader/opaque_cloth.vs.glsl", false);

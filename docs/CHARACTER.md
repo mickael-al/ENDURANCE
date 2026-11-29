@@ -46,13 +46,53 @@ vêtements sont résolues vers `dress`, `belt`, `pants` et `ring` ; les autres
 utilisent le nom de fichier des références FBX, sans dépendre du chemin Windows
 de l'auteur.
 
-Le jade dense est opaque : Fresnel/GGX diélectrique, reflets IBL, ombres et
-diffusion interne approchée dans le pipeline forward existant. Pas de réfraction
+Le jade dense est opaque : Fresnel/GGX avec réponse diélectrique ou métallique,
+reflets IBL, ombres et diffusion interne approchée dans le pipeline forward
+existant. Pas de réfraction
 plein écran ni de rendu supplémentaire de transmission. Les textures du visage
 et leurs découpes alpha restent utilisées. Les détails des yeux ne projettent
 pas d'ombres sur les couches du visage. Les tissus utilisent le pipeline différé
 avec normal maps et rugosité élevée. Le shader jade ne contribue actuellement
 pas au G-buffer utilisé par le SSAO.
+
+### Réglages des matériaux
+
+Les valeurs par partie sont définies dans la boucle de création des matériaux
+(`EnduranceCharacter.cpp`, appels `setMetallic`, `setRoughness`, `setNormal`,
+`setEmission` et `setColor`). Elles sont multipliées par les textures associées.
+Les vêtements lisent aussi metallic et roughness ; leur aspect mat vient des
+valeurs choisies en C++, pas d'une limite cachée du shader.
+
+Dans `Asset/Shader/Character/jade.fs.glsl` :
+
+- `GE_CHARACTER_FACETS` (0–1) rapproche la normale d'éclairage de celle des
+  triangles ; il s'applique aux cheveux et à la peau, visage compris.
+- `GE_CHARACTER_SCATTER` (0–1) répartit plus largement l'éclairage diffus pour
+  évoquer une pierre dense. Il ne crée pas de transparence ni de réfraction.
+- `metallic = 0` conserve cette diffusion diélectrique ; `metallic = 1` produit
+  une surface métallique sans diffusion, donc modifier SCATTER n'a alors pas
+  d'effet. Les valeurs intermédiaires mélangent ces deux réponses.
+- La rugosité reste utilisable de 0,045 à 1 (borne basse numérique du GGX) :
+  la valeur 0,08 des iris n'est plus ramenée à 0,16.
+
+Les facettes sont calculées par dérivées de la position relative à la caméra,
+puis leur normale est remise dans le repère monde. Le vecteur de vue suit aussi
+ce chemin. Différencier directement les positions mondiales interpolées en
+float produisait un grain très fin dans les reflets en gros plan à grande
+altitude, même sans ombres. La position relative à la caméra est construite avant
+d'ajouter
+la grande translation du monde ; aucun filtre plein écran ni passe supplémentaire
+n'est ajouté. Le shader conserve les positions monde pour les lumières et
+l'atmosphère, ainsi que les biais d'ombre existants.
+
+Les yeux et petites couches de détails du visage désactivent volontairement les
+facettes et la diffusion pour préserver leur lisibilité. L'émission jade s'ajoute
+à l'éclairage ; le tissu conserve le mode émissif du pipeline différé du moteur.
+
+**Rechargement :** après une modification GLSL, faire **Stop puis Play** pour
+recréer les pipelines ; il n'y a pas de rechargement automatique pendant Play.
+Après une modification C++, reconstruire puis relancer l'exécutable. Le cache
+shader prend en compte les sources, leurs includes et les defines de variante.
 
 La caméra réserve sa première cascade d'ombres aux 16 premiers mètres afin de
 conserver des ombres détaillées sur le personnage, tout en gardant une portée
@@ -139,6 +179,7 @@ bash Tests/run-cloth-async.sh
 bash Tests/run-memory-pool.sh
 bash Tests/run-shadow-cascade-splits.sh
 EGL_PLATFORM=surfaceless python3 Tests/Character/check_shaders.py
+EGL_PLATFORM=surfaceless python3 Tests/Character/check_world_precision.py
 ```
 
 `Tests/Character/run_engine_smoke.py` lie une scène de test aux objets compilés
@@ -152,3 +193,10 @@ de performance sur la machine du joueur.
 L'option `--atmosphere` ajoute le composant de ciel réel et attend une capture IBL
 publiée avant les images. Les options `--no-cloth`, `--no-shadows` et
 `--no-normal-maps` permettent d'isoler un problème de drapé ou d'éclairage.
+
+`--closeup` fige la pose et la caméra pour comparer ombres et normal maps ;
+`--caster-probe` isole ensuite les parties peau et cheveux qui projettent des
+ombres. `--closeup --closeup-back --translation-probe` compare la même vue arrière
+à Y=0 et Y=4096, sans ombres, avec les facettes du shader puis sans facettes.
+La régression EGL `check_world_precision.py` teste également l'invariance à cette
+translation avec les véritables vertex/fragment shaders, sans dépendre du moteur.
