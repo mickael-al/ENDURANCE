@@ -54,7 +54,8 @@ public:
         glm::vec3 position,
         glm::quat rotation,
         glm::vec3 scale,
-        std::shared_ptr<void> resourceOwner = nullptr);
+        std::shared_ptr<void> resourceOwner = nullptr,
+        SurfaceKind kind = SurfaceKind::Generic);
     void ReleaseStaticMeshCollider(StaticMeshCollider* pBody);
     void AddRigidbody(RigidBody* body,int group = 1,int mask = -1);
     void ReleaseRigidbody(RigidBody * pBody);

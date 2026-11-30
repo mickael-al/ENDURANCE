@@ -20,7 +20,8 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compile_smoke(build: Path, temporary: Path, movement: bool = False) -> Path:
+def compile_smoke(build: Path, temporary: Path, movement: bool = False, footsteps: bool = False,
+                  trail: bool = False, entry: str | None = None) -> Path:
     commands = subprocess.check_output(
         ["ninja", "-C", str(build), "-t", "commands", "ANTAGONIZ"], text=True
     ).splitlines()
@@ -38,7 +39,7 @@ def compile_smoke(build: Path, temporary: Path, movement: bool = False) -> Path:
             clean.append(argument)
     obj = temporary / "smoke.cpp.o"
     clean[clean.index("-o") + 1] = str(obj)
-    entry = "movement_smoke.cpp" if movement else "engine_smoke.cpp"
+    entry = entry or ("speed_trail_smoke.cpp" if trail else "footstep_smoke.cpp" if footsteps else "movement_smoke.cpp" if movement else "engine_smoke.cpp")
     clean[clean.index(source)] = str(ROOT / "Tests/Character" / entry)
     subprocess.run(clean, cwd=build, check=True)
     link_line = next(line for line in reversed(commands) if "Source/Main.cpp.o" in line and " -o " in line)
@@ -121,6 +122,29 @@ def check_garment_silhouette(output: Path, report: dict) -> None:
         report["bounded_garment_frames"] = checked
 
 
+
+def translation_shading_report(output: Path) -> dict:
+    """Measure identical unshadowed views, excluding silhouettes/background.
+
+    Values are display RGB levels (0..255), useful for comparing a deliberately
+    broken baseline with the corrected shader; exact GPU checks live separately.
+    """
+    from PIL import Image, ImageChops, ImageFilter, ImageStat
+    result = {}
+    for suffix in ("04", "0"):
+        origin = Image.open(output / f"origin_facets_{suffix}.png").convert("RGB")
+        altitude = Image.open(output / f"altitude_4096_facets_{suffix}.png").convert("RGB")
+        background = Image.new("RGB", origin.size, origin.getpixel((0, origin.height - 1)))
+        masks = [ImageChops.difference(frame, background).convert("L").point(lambda v: 255 if v > 8 else 0)
+                 for frame in (origin, altitude)]
+        mask = ImageChops.multiply(*masks).filter(ImageFilter.MinFilter(9))
+        difference = ImageStat.Stat(ImageChops.difference(origin, altitude), mask)
+        result[f"facets_{suffix}"] = {"mean_absolute_rgb_levels": sum(difference.mean) / 3,
+            "rms_rgb_levels": (sum(v*v for v in difference.rms) / 3) ** .5,
+            "compared_pixels": difference.count[0]}
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", required=True, type=Path)
@@ -131,24 +155,38 @@ def main():
     parser.add_argument("--no-shadows", action="store_true", help="Diagnostic unshadowed lighting comparison")
     parser.add_argument("--no-normal-maps", action="store_true", help="Diagnostic geometry-normal comparison")
     parser.add_argument("--atmosphere", action="store_true", help="Run the existing game atmosphere at low quality, without terrain/clouds/moon")
+    parser.add_argument("--closeup", action="store_true", help="Freeze a face closeup and compare shadows/normal maps on the same geometry")
+    parser.add_argument("--caster-probe", action="store_true", help="With --closeup, isolate skin and hair shadow casters")
+    parser.add_argument("--translation-probe", action="store_true", help="With --closeup, compare altitude 4096m with FACETS .4 and 0, no shadows")
+    parser.add_argument("--closeup-back", action="store_true", help="With --closeup, inspect hair from above and behind")
     parser.add_argument("--movement", action="store_true", help="Run the movement, contacts and attachment scenario against real Bullet geometry")
     parser.add_argument("--terrain", action="store_true", help="Include bounded production terrain streaming in the movement scene")
-    parser.add_argument("--start-phase", choices=("all", "grapple", "hands"), default="all",
-                        help="Debug a later movement section; final validation uses all")
+    parser.add_argument("--start-phase", choices=("all", "hands", "air", "turnaround", "steering", "footsteps", "trail"), default="all",
+                        help="Select a bounded scenario; steering validates fast turns and airborne corrections")
     options = parser.parse_args()
+    if options.start_phase in ("footsteps", "trail") and (not options.movement or options.terrain):
+        parser.error("Footstep/trail scenarios require --movement and use their own bounded Bullet terrain fixture")
     if options.terrain and not options.movement:
         parser.error("--terrain requires --movement")
+    if options.closeup and (options.movement or options.no_shadows or options.no_normal_maps):
+        parser.error("--closeup performs its own controlled shadow/normal-map comparisons")
+    if (options.caster_probe or options.closeup_back or options.translation_probe) and not options.closeup:
+        parser.error("--caster-probe, --closeup-back and --translation-probe require --closeup")
+    if options.caster_probe and options.translation_probe:
+        parser.error("--caster-probe and --translation-probe are separate controlled scenarios")
     build, output = options.build_dir.resolve(), options.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment.setdefault("ALSOFT_DRIVERS", "null")
     environment["ENDURANCE_SMOKE_START_PHASE"] = options.start_phase
-    for name in ("NO_CLOTH", "NO_SHADOWS", "NO_NORMAL_MAPS", "ATMOSPHERE", "TERRAIN", "MOVEMENT"):
+    if options.start_phase == "trail":
+        options.atmosphere = True  # Night-only effect needs the real celestial source.
+    for name in ("NO_CLOTH", "NO_SHADOWS", "NO_NORMAL_MAPS", "ATMOSPHERE", "TERRAIN", "MOVEMENT", "CLOSEUP", "CASTER_PROBE", "CLOSEUP_BACK", "TRANSLATION_PROBE"):
         if getattr(options, name.lower()):
             environment[f"ENDURANCE_SMOKE_{name}"] = "1"
     server, server_log = None, None
     with tempfile.TemporaryDirectory(prefix="character-engine-smoke-") as directory:
-        binary = compile_smoke(build, Path(directory), options.movement)
+        binary = compile_smoke(build, Path(directory), options.movement, options.start_phase == "footsteps", options.start_phase == "trail")
         try:
             if options.xvfb:
                 server, server_log = start_display(options.xvfb.resolve(), environment, output)
@@ -167,6 +205,9 @@ def main():
         from PIL import Image
         for image in output.glob("*.ppm"):
             Image.open(image).save(image.with_suffix(".png"))
+        if options.translation_probe:
+            report["translation_comparison"] = translation_shading_report(output)
+            (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     except ImportError:
         pass
     if options.movement:

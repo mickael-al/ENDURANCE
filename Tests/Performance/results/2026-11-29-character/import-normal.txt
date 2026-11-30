@@ -1,0 +1,11 @@
+Command: python3 -u Tests/benchmark-character-import.py --baseline-ref 4c7a34e --runs 3
+Compiler options: -std=c++17 -O2 -ffunction-sections -fdata-sections -fno-fast-math -DGLEW_NO_GLU -DGLFW_INCLUDE_NONE
+baseline: geometry_ms=1279.824 animation_ms=7956.508 total_ms=9236.332 meshes=15 bones=128 clips=17 poses=412288
+current: geometry_ms=1187.299 animation_ms=1341.071 total_ms=2528.370 meshes=15 bones=128 clips=17 poses=412288
+current: geometry_ms=1509.942 animation_ms=1104.184 total_ms=2614.126 meshes=15 bones=128 clips=17 poses=412288
+baseline: geometry_ms=1223.444 animation_ms=7609.382 total_ms=8832.827 meshes=15 bones=128 clips=17 poses=412288
+baseline: geometry_ms=1277.771 animation_ms=7984.841 total_ms=9262.612 meshes=15 bones=128 clips=17 poses=412288
+current: geometry_ms=1269.789 animation_ms=1130.967 total_ms=2400.756 meshes=15 bones=128 clips=17 poses=412288
+baseline median: geometry_ms=1277.771 animation_ms=7956.508 total_ms=9236.332
+current median: geometry_ms=1269.789 animation_ms=1130.967 total_ms=2528.370
+Exact comparison passed: all clip names, timing, source curves and sampled pose fields.

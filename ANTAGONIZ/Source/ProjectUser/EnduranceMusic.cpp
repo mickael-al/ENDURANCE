@@ -7,9 +7,11 @@
 #include "EnduranceMusicDirector.hpp"
 #include "AudioManager.hpp"
 #include "Camera.hpp"
+#include "Atmosphere.hpp"
 #include "Engine.hpp"
 #include "PointeurClass.hpp"
 #include "ProceduralTerrainBiomes.hpp"
+#include "RenderingEngine.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -19,7 +21,8 @@
 REGISTER(Behaviour, EnduranceMusicComponent, enabled, musicRoot, catalogFile, volume,
     biomeHoldSeconds, minimumPlaySeconds, fadeInSeconds, fadeOutSeconds,
     silenceMinSeconds, silenceMaxSeconds, recentCompositions,
-    ambienceEnabled, ambienceVolume, ambienceDetailVolume, weatherVolume, ambienceTransitionSeconds);
+    ambienceEnabled, ambienceVolume, ambienceDetailVolume, weatherVolume, ambienceTransitionSeconds,
+    ambienceWindVolume);
 
 namespace
 {
@@ -169,6 +172,7 @@ void EnduranceMusicComponent::sanitizeSettings()
     ambienceVolume = bounded(ambienceVolume, 0.55f, 0.0f, 1.0f);
     ambienceDetailVolume = bounded(ambienceDetailVolume, 0.45f, 0.0f, 1.0f);
     weatherVolume = bounded(weatherVolume, 0.85f, 0.0f, 1.0f);
+    ambienceWindVolume = bounded(ambienceWindVolume, 0.70f, 0.0f, 1.0f);
     ambienceTransitionSeconds = bounded(ambienceTransitionSeconds, 4.0f, 0.05f, 30.0f);
     biomeHoldSeconds = bounded(biomeHoldSeconds, 12.0f, 0.0f, 120.0f);
     minimumPlaySeconds = bounded(minimumPlaySeconds, 30.0f, 0.0f, 600.0f);
@@ -204,6 +208,10 @@ void EnduranceMusicComponent::update()
         else
         {
             EnduranceAmbience::Weather weather;
+            if (m->pc->renderingEngine)
+                if (const auto* atmosphere = m->pc->renderingEngine->getAtmosphere())
+                    weather.daylight = glm::smoothstep(-.10452846f, .10452846f,
+                        glm::dot(atmosphere->sunDirection(), glm::vec3(0, 1, 0)));
             if (const auto* effects = EnduranceBiomeEffectsComponent::active())
             {
                 using EnduranceEnvironment::EffectId;
@@ -220,6 +228,7 @@ void EnduranceMusicComponent::update()
             settings.volume = ambienceVolume;
             settings.detailVolume = ambienceDetailVolume;
             settings.weatherVolume = weatherVolume;
+            settings.windVolume = ambienceWindVolume;
             settings.biomeHoldSeconds = biomeHoldSeconds;
             settings.transitionSeconds = ambienceTransitionSeconds;
             m->ambience->update(dt, m->sampledBiome, weather, settings);

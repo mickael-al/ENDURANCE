@@ -1,536 +1,150 @@
 {
-  "production_fingerprint": "4a37c4aedaf6c5be153f5f819e42c2f02ee17d0514808c4688e3ea8096971a5d",
-  "production_files": 714,
-  "sources_unchanged": true,
-  "course": {
-    "aim_fov": 48.268062591552734,
-    "brake_speed": 1.10067880153656,
+  "schema_version": 2,
+  "date": "2026-11-29",
+  "scope": "Current hybrid locomotion: normal turnaround, wider foot support and irregular generated terrain",
+  "validated_worktree_parent": "d954654308f4fcc9062224175c920e0cc2d5caa7",
+  "build": "CMake/Ninja Debug, Linux; production engine, Bullet, authored FBX and shaders",
+  "ground_settings": {
+    "capsule_radius_m": 0.22,
+    "ground_support_margin_m": 0.08,
+    "ground_snap_m": 0.28,
+    "ground_reacquire_m": 0.06,
+    "grounded_separation_speed_m_s": 2.5,
+    "airborne_separation_speed_m_s": 0.35
+  },
+  "environment": {
+    "renderer": "Mesa llvmpipe (LLVM 19.1.7)",
+    "gl_version_override": "4.6",
+    "glsl_version_override": "460",
+    "production_shaders_downgraded": false,
+    "player_gpu_performance_measured": false
+  },
+  "checks_passed": [
+    "Production Debug build",
+    "Character locomotion in normal and fast-math builds, including 30/60/120 Hz braking, turnaround and support regressions",
+    "Character animation and hybrid pose in normal and fast-math builds",
+    "Real Bullet motion-query suite in normal and fast-math builds: wall obstruction, support margins, slopes, jumps, ceilings and fast triangulated terrain",
+    "Complete engine movement course with brake release, turnaround and normal authored locomotion",
+    "Generated uneven terrain traversal and restart",
+    "Python fixture syntax and git diff --check"
+  ],
+  "standard": {
+    "authored_landing": true,
+    "brake_speed": 0.0,
     "camera_delayed_query_safe": true,
-    "cloth_particles": 799,
+    "camera_relative_continue": true,
+    "cloth_particles": 201,
     "completed": true,
-    "grapple_release_speed": 21.396621704101562,
     "hair_bones": 53,
+    "held_brake_stays_idle": true,
     "idle_fov": 55.0,
-    "jump_apex": 1.5109988451004028,
-    "landing_impact": 7.349967002868652,
+    "jump_apex": 19.97041130065918,
+    "jump_flight_seconds": 2.9833334870636463,
+    "landing_anticipated": true,
+    "landing_impact": 26.79074478149414,
     "landing_sequence": 1,
-    "maximum_limb_length_error": 5.269050598144531e-05,
-    "maximum_observed_plant_drift": 5.5542830523336306e-05,
-    "maximum_speed": 40.000240325927734,
+    "long_fall_dive_loop": true,
+    "maximum_horizontal_plant_drift": 6.518557347590104e-05,
+    "maximum_limb_length_error": 7.742643356323242e-05,
+    "maximum_plant_vertical_settling": 0.05500221252441406,
+    "maximum_speed": 79.20042419433594,
     "meshes": 15,
+    "moving_landing_blend_complete_seconds": 0.13333334028720856,
+    "moving_landing_immediate_gait": true,
+    "moving_landing_speed": 2.8939876556396484,
     "one_hand_contact": true,
-    "physics_seconds": 39.13333537429571,
+    "physics_seconds": 46.55000242777169,
     "physics_task_lifecycle": true,
-    "platform_carried_x": 1.2576391696929932,
+    "platform_carried_x": 1.3637501001358032,
     "procedural_pose_preserves_playback": true,
-    "ready_cloth_outputs": 2,
-    "render_frames": 350,
+    "ready_cloth_outputs": 1,
+    "render_frames": 445,
     "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
     "restart_passed": true,
-    "run_distance": 318.25543212890625,
-    "run_speed": 40.00006866455078,
+    "run_distance": 380.8009948730469,
+    "run_speed": 40.00004196166992,
+    "sampled_clips": [
+      "Armature|Bar_Hang_Idle",
+      "Armature|Dive_Down_and_Land_0",
+      "Armature|Dive_Down_and_Land_1",
+      "Armature|Idle_6",
+      "Armature|Idle_7",
+      "Armature|Lean_Forward_Sprint_inplace",
+      "Armature|Leap_of_Faith",
+      "Armature|Quick_Walk",
+      "Armature|Run_to_Walk_Transition_inplace",
+      "Armature|Running",
+      "Armature|slide_stop"
+    ],
     "scenario_start": "all",
-    "scope": "actual engine, real Bullet course, production procedural locomotion and pose",
-    "slope_height": 2.7918756008148193,
-    "slope_normal_y": 0.9659253358840942,
-    "sprint_fov": 69.99451446533203,
+    "scope": "actual engine, real Bullet course, production hybrid locomotion and authored clips",
+    "slope_height": 2.6240618228912354,
+    "slope_normal_y": 0.9659246802330017,
+    "sprint_fov": 62.99909210205078,
+    "sprint_lean_degrees": 4.9966912269592285,
+    "turnaround_facing_dot": -1.0,
+    "turnaround_normal_locomotion": true,
+    "turnaround_speed": 8.075919151306152,
     "two_hand_contact": true,
-    "wall_max_x": 14.739768981933594,
+    "wall_max_x": 14.739506721496582,
     "bounded_garment_frames": 30,
-    "captured_motion_frames": 197,
-    "cloth_render_frames": {
-      "idle": {
-        "frames": 7,
-        "dress": 3,
-        "belt": 3
-      },
-      "accelerate": {
-        "frames": 153,
-        "dress": 11,
-        "belt": 8
-      },
-      "brake": {
-        "frames": 32,
-        "dress": 0,
-        "belt": 0
-      },
-      "jump_land": {
-        "frames": 18,
-        "dress": 0,
-        "belt": 0
-      },
-      "wall_glance": {
-        "frames": 29,
-        "dress": 0,
-        "belt": 0
-      },
-      "camera_obstruction": {
-        "frames": 8,
-        "dress": 0,
-        "belt": 0
-      },
-      "slope": {
-        "frames": 34,
-        "dress": 0,
-        "belt": 0
-      },
-      "grapple_boost_release": {
-        "frames": 24,
-        "dress": 2,
-        "belt": 2
-      },
-      "moving_platform": {
-        "frames": 16,
-        "dress": 0,
-        "belt": 0
-      },
-      "two_hands": {
-        "frames": 7,
-        "dress": 0,
-        "belt": 0
-      },
-      "one_hand_mover": {
-        "frames": 9,
-        "dress": 0,
-        "belt": 0
-      },
-      "restart": {
-        "frames": 13,
-        "dress": 4,
-        "belt": 4
-      }
-    }
+    "captured_motion_frames": 240
   },
   "terrain": {
-    "cloth_particles": 799,
+    "cloth_particles": 201,
     "completed": true,
     "hair_bones": 53,
-    "maximum_limb_length_error": 8.940696716308594e-07,
-    "maximum_observed_plant_drift": 4.915689828521863e-07,
-    "maximum_speed": 5.866659641265869,
+    "maximum_horizontal_plant_drift": 8.95736156962812e-05,
+    "maximum_limb_length_error": 1.9371509552001953e-06,
+    "maximum_plant_vertical_settling": 0.017648406326770782,
+    "maximum_speed": 12.045692443847656,
     "meshes": 15,
-    "physics_seconds": 3.6666668578982353,
+    "physics_seconds": 3.9333335384726524,
     "physics_task_lifecycle": true,
     "procedural_pose_preserves_playback": true,
-    "ready_cloth_outputs": 0,
-    "render_frames": 63,
+    "ready_cloth_outputs": 1,
+    "render_frames": 71,
     "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
     "restart_passed": true,
+    "sampled_clips": [
+      "Armature|Idle_6",
+      "Armature|Idle_7",
+      "Armature|Quick_Walk",
+      "Armature|Running"
+    ],
     "scenario_start": "all",
     "scope": "actual engine, bounded generated terrain and character",
-    "terrain_collision_chunks": 4,
+    "terrain_collision_chunks": 2,
     "terrain_collision_ready": true,
-    "terrain_distance": 6.091846466064453,
-    "terrain_footfalls": 4,
-    "captured_motion_frames": 17,
-    "cloth_render_frames": {
-      "idle": {
-        "frames": 17,
-        "dress": 0,
-        "belt": 0
-      },
-      "terrain_walk": {
-        "frames": 33,
-        "dress": 0,
-        "belt": 0
-      },
-      "restart": {
-        "frames": 13,
-        "dress": 0,
-        "belt": 0
-      }
-    }
+    "terrain_distance": 16.705039978027344,
+    "terrain_footfalls": 9,
+    "terrain_grounded_fraction": 1.0,
+    "terrain_height_amplitude": 0.6000000238418579,
+    "terrain_height_frequency": 0.07999999821186066,
+    "terrain_height_variation": 0.28169524669647217,
+    "terrain_maximum_airborne_seconds": 0.0,
+    "terrain_ready_samples": 37,
+    "captured_motion_frames": 19
   },
-  "date": "2026-11-28",
-  "build": "CMake/Ninja Debug, Linux; actual engine linked with production Bullet and shaders",
-  "environment": {
-    "renderer": "Mesa llvmpipe LLVM 19.1.7",
-    "terrain_gl_version_override": "4.6",
-    "terrain_glsl_version_override": "460",
-    "production_shaders_downgraded": false,
-    "windows_rtx_3070_performance_measured": false
+  "observed_regressions": {
+    "ground_continuity": {
+      "fixture": "Generated 1 m mesh, amplitude 0.6 m, frequency 0.08; approximately 16.7 m route",
+      "before_grounded_separation_speed_m_s": 2.0,
+      "before_grounded_samples": 35,
+      "before_ready_samples": 37,
+      "before_maximum_sampled_airborne_seconds": 0.0833333358168602,
+      "after_grounded_separation_speed_m_s": 2.5,
+      "after_grounded_samples": 37,
+      "after_ready_samples": 37,
+      "after_maximum_sampled_airborne_seconds": 0.0
+    },
+    "turnaround": "Held opposing input brakes to idle; release and a fresh opposite press turn the actor and select normal forward locomotion. No backward clip or mode is used."
   },
   "limitations": [
-    "Software rendering is about 100 ms/frame. During fast movement, stale or geometrically incoherent cloth samples deliberately fall back to skinning. This run validates stability and safe fallback, not cloth fluidity on the target GPU.",
-    "Generated terrain integration uses a bounded test configuration, not the full 40 km scene visibility radius."
+    "Generated terrain is a bounded integration fixture, not the full scene visibility radius.",
+    "Terrain contact counts are distinct published physics snapshots sampled by the render fixture, not a trace of every physics substep.",
+    "Moving landing blend completion time is the next observed completed sample; the configured blend is 0.06 s.",
+    "Software rendering validates integration and finite geometry, not target-GPU performance."
   ],
-  "checks_passed": [
-    "Tests/run-character-locomotion.sh (normal and fast math)",
-    "Tests/run-character-locomotion-pose.sh (actual FBX; 30/60/120 Hz)",
-    "Tests/run-character-motion-query.sh (real Bullet; normal and fast math)",
-    "Tests/run-command-queue-lifetime.sh (normal, fast math, ASan+UBSan)",
-    "Tests/run-cloth-async.sh (legacy/shared pool; fast-math presentation guard)",
-    "Tests/run-character-cloth-presentation.sh (actual FBX; idle, running at 60/120 Hz, 40/110 m/s, delayed snapshots and stale output guards)",
-    "Tests/Character/check_cloth_presentation.py (GPU cloth and shadow presentation)",
-    "Tests/Terrain/check_collision_demand.py",
-    "Tests/Terrain/check_scheduler.py (ready and delayed GPU)",
-    "Tests/Terrain/check_collision.py (real GPU/Bullet collider publication)",
-    "Complete engine movement course",
-    "Actual generated terrain walk and restart"
-  ],
-  "normal_cadence_cloth": {
-    "asset": "ENDURANCE/Ressources/Model/Character/Endurance.fbx",
-    "bones": 128,
-    "meshes": 15,
-    "proxy_particles": {
-      "dress": 598,
-      "belt": 201,
-      "total": 799
-    },
-    "trajectory": "1 s idle, 15 s acceleration from 0 to 40 m/s, 3 s at 40 m/s, 0.5 s boost from 40 to 110 m/s, 3 s at 110 m/s",
-    "physics_fixed_hz": 120,
-    "render_sample_hz": [
-      60,
-      120
-    ],
-    "pose": "actual LocomotionPose grounded running and production expanded trouser/body capsules",
-    "observed_proxy_velocity": [
-      {
-        "garment": "dress",
-        "hz": 60,
-        "phase": "idle",
-        "frames": 60,
-        "accepted": {
-          "fresh": 60,
-          "one_frame": 60,
-          "16_7ms": 60
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 60,
-        "phase": "accelerate0to40",
-        "frames": 900,
-        "accepted": {
-          "fresh": 898,
-          "one_frame": 895,
-          "16_7ms": 895
-        },
-        "acceptance_percent": {
-          "fresh": 99.778,
-          "one_frame": 99.444,
-          "16_7ms": 99.444
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 60,
-        "phase": "cruise40",
-        "frames": 180,
-        "accepted": {
-          "fresh": 180,
-          "one_frame": 180,
-          "16_7ms": 180
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 60,
-        "phase": "boost40to110",
-        "frames": 30,
-        "accepted": {
-          "fresh": 30,
-          "one_frame": 30,
-          "16_7ms": 30
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 60,
-        "phase": "cruise110",
-        "frames": 180,
-        "accepted": {
-          "fresh": 180,
-          "one_frame": 180,
-          "16_7ms": 180
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 120,
-        "phase": "idle",
-        "frames": 119,
-        "accepted": {
-          "fresh": 119,
-          "one_frame": 118,
-          "16_7ms": 117
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 99.16,
-          "16_7ms": 98.319
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 120,
-        "phase": "accelerate0to40",
-        "frames": 1800,
-        "accepted": {
-          "fresh": 1798,
-          "one_frame": 1794,
-          "16_7ms": 1769
-        },
-        "acceptance_percent": {
-          "fresh": 99.889,
-          "one_frame": 99.667,
-          "16_7ms": 98.278
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 120,
-        "phase": "cruise40",
-        "frames": 360,
-        "accepted": {
-          "fresh": 360,
-          "one_frame": 360,
-          "16_7ms": 357
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 99.167
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 120,
-        "phase": "boost40to110",
-        "frames": 60,
-        "accepted": {
-          "fresh": 60,
-          "one_frame": 60,
-          "16_7ms": 59
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 98.333
-        }
-      },
-      {
-        "garment": "dress",
-        "hz": 120,
-        "phase": "cruise110",
-        "frames": 360,
-        "accepted": {
-          "fresh": 360,
-          "one_frame": 360,
-          "16_7ms": 351
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 97.5
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 60,
-        "phase": "idle",
-        "frames": 60,
-        "accepted": {
-          "fresh": 60,
-          "one_frame": 60,
-          "16_7ms": 60
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 60,
-        "phase": "accelerate0to40",
-        "frames": 900,
-        "accepted": {
-          "fresh": 900,
-          "one_frame": 896,
-          "16_7ms": 896
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 99.556,
-          "16_7ms": 99.556
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 60,
-        "phase": "cruise40",
-        "frames": 180,
-        "accepted": {
-          "fresh": 180,
-          "one_frame": 180,
-          "16_7ms": 180
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 60,
-        "phase": "boost40to110",
-        "frames": 30,
-        "accepted": {
-          "fresh": 28,
-          "one_frame": 27,
-          "16_7ms": 27
-        },
-        "acceptance_percent": {
-          "fresh": 93.333,
-          "one_frame": 90.0,
-          "16_7ms": 90.0
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 60,
-        "phase": "cruise110",
-        "frames": 180,
-        "accepted": {
-          "fresh": 180,
-          "one_frame": 180,
-          "16_7ms": 180
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 120,
-        "phase": "idle",
-        "frames": 119,
-        "accepted": {
-          "fresh": 119,
-          "one_frame": 119,
-          "16_7ms": 119
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 100.0
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 120,
-        "phase": "accelerate0to40",
-        "frames": 1800,
-        "accepted": {
-          "fresh": 1800,
-          "one_frame": 1800,
-          "16_7ms": 1689
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 93.833
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 120,
-        "phase": "cruise40",
-        "frames": 360,
-        "accepted": {
-          "fresh": 360,
-          "one_frame": 360,
-          "16_7ms": 350
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 97.222
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 120,
-        "phase": "boost40to110",
-        "frames": 60,
-        "accepted": {
-          "fresh": 57,
-          "one_frame": 56,
-          "16_7ms": 56
-        },
-        "acceptance_percent": {
-          "fresh": 95.0,
-          "one_frame": 93.333,
-          "16_7ms": 93.333
-        }
-      },
-      {
-        "garment": "belt",
-        "hz": 120,
-        "phase": "cruise110",
-        "frames": 360,
-        "accepted": {
-          "fresh": 360,
-          "one_frame": 360,
-          "16_7ms": 352
-        },
-        "acceptance_percent": {
-          "fresh": 100.0,
-          "one_frame": 100.0,
-          "16_7ms": 97.778
-        }
-      }
-    ],
-    "production_changes": "Presentation only: measured proxy displacement over elapsed physical time, capped at 300 m/s; reset clears history. Solver kinetic velocity and separation-only contacts are unchanged.",
-    "asserted_regression": {
-      "command": "bash Tests/run-character-cloth-presentation.sh",
-      "exit_code": 0,
-      "log": "character-cloth-running-verified.log",
-      "minimum_acceptance_percent": {
-        "fresh": 95,
-        "fresh_during_boost": 90,
-        "one_frame": 95,
-        "one_frame_during_boost": 85,
-        "16_7ms": 90,
-        "16_7ms_during_boost": 85
-      }
-    }
-  },
-  "foot_contact_regression": {
-    "problem": "A prospective foot probe could leave the current terrain chunk before its planted foot, causing a 0.06469 m replant during initial acceleration.",
-    "fix": "Locked probes stay at the existing contact; moving-surface local anchors transport that point before the existing raycast. Only prospective targets rebase with the character.",
-    "before_maximum_observed_plant_drift_m": 0.06469,
-    "after_terrain_maximum_observed_plant_drift_m": 4.915689828521863e-07,
-    "new_tests": [
-      "Static terrain chunk boundary with ongoing planted contact",
-      "Narrow translating and rotating support",
-      "Actual FBX probes remain at contact until lift-off",
-      "Integrated stationary planted-contact drift stays below 0.01 m"
-    ]
-  }
+  "replaces_legacy_validation": "The previous file recorded the old fully procedural controller and dress cloth. Its historical results remain in Git history; all measurements here come from the current hybrid controller with dress skinning and belt simulation."
 }

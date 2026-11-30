@@ -48,17 +48,29 @@ void main()
     // DrawElementsInstanced uses a per-shape VBO/IBO, without baseVertex.
     // gl_VertexID therefore indexes this shape's original render vertices.
     ClothVertex deformed = cloth.vertex[gl_VertexID];
+#ifdef GE_CAMERA_RELATIVE
+    mat4 model = geRelative.model;
+#else
     mat4 model = objectData.ubo[offsetUbo + gl_InstanceID].ubo;
+#endif
     imaterial = objectData.ubo[offsetUbo + gl_InstanceID].mat_index;
     fragTexCoord = materialData.ubm[imaterial].offset
         + a_TexCoords * materialData.ubm[imaterial].tilling;
     mat4 currentSkin;
     vec4 worldPosition = geClothWorldPosition(deformed, model, currentSkin);
     WorldPos = worldPosition.xyz;
+#ifdef GE_CAMERA_RELATIVE
+    vec4 viewPosition = vec4(mat3(ubc.view) * worldPosition.xyz, worldPosition.w);
+#else
     vec4 viewPosition = ubc.view * worldPosition;
+#endif
     ViewPos = viewPosition.xyz;
     Color = vec3(1.0);
+#ifdef GE_CAMERA_RELATIVE
+    mat3 tangentMatrix = mat3(geClothRelativeSource(model));
+#else
     mat3 tangentMatrix = mat3(cloth.sourceWorld);
+#endif
     vec3 N = geClothUnit(transpose(inverse(tangentMatrix)) * deformed.normal.xyz, vec3(0.0, 1.0, 0.0));
     vec3 T = geClothUnit(tangentMatrix * deformed.tangent.xyz, vec3(1.0, 0.0, 0.0));
     float pin = geClothPinWeight(deformed);

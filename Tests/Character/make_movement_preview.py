@@ -29,9 +29,14 @@ def create_preview(output: Path, report: dict) -> None:
     # unavailable. Each tile is an actual capture, with its own sample time.
     try:
         from PIL import Image, ImageDraw
-        targets = [("accelerate", t) for t in (1.05, 1.25, 14.1, 14.35)] + [
-            ("jump_land", .8), ("grapple_boost_release", 1.2),
-            ("two_hands", .8), ("one_hand_mover", .8)]
+        targets = [("accelerate", t) for t in (1.05, 14.1)] + [
+            ("jump_land", 1.85), ("turnaround", 1.2),
+            ("long_fall", 1.4), ("long_fall", 2.8),
+            ("long_fall", 3.9), ("long_fall", 4.6)]
+        if report.get("scenario_start") == "steering":
+            targets = [("accelerate", 14.1), ("turn_left_40", .5), ("turn_left_40", 1.1),
+                ("turn_right_40", .5), ("turn_right_40", 1.1), ("air_steer_40", 1.),
+                ("air_steer_40", 1.6), ("air_steer_40", 3.2)]
         selected = []
         for phase, target in targets:
             candidates = [item for item in frames if item["phase"] == phase]
@@ -66,8 +71,15 @@ def create_preview(output: Path, report: dict) -> None:
                 duration = delta
         concat.extend([f"file '{file.name}'", f"duration {duration:.6f}"])
         speed = sum(value * value for value in frame["velocity"]) ** .5
-        contacts = ''.join('L' if side == 0 else 'R' for side, planted in enumerate(frame["planted"]) if planted) or "air"
-        label = f"{frame['phase']} | {frame['phase_time']:.2f}s | {speed:.1f} m/s | feet {contacts}"
+        animation = frame.get("animation", {})
+        weights = animation.get("contacts", [float(value) for value in frame["planted"]])
+        contacts = ''.join('L' if side == 0 else 'R' for side, weight in enumerate(weights)
+                           if frame["grounded"] and weight > .5) or "none"
+        clip = animation.get("clip", "").split('|')[-1]
+        label = (f"{frame['phase']} | {frame['phase_time']:.2f}s | {speed:.1f} m/s | "
+                 f"{clip} | clip contacts {contacts}")
+        if "facing_travel_angle_degrees" in frame:
+            label += f" | visible drift {frame['facing_travel_angle_degrees']:.1f} deg"
         subtitles.extend([str(index + 1), f"{timestamp(elapsed)} --> {timestamp(elapsed + duration)}", label, ""])
         elapsed += duration
     concat.append(concat[-2])  # Last frame is required to retain its duration.

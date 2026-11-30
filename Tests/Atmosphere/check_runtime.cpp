@@ -204,19 +204,29 @@ namespace
         auto previous=frame();
         require(glm::length(atmosphere.primarySpecularDirection()+sun.direction)<1e-5f,
             "Material highlight direction differs from the active sun");
+        require(glm::length(atmosphere.sunDirection()+glm::normalize(sun.direction))<1e-5f,
+            "CPU solar direction does not point toward the normalized daytime sun");
         const auto sunDirection = sun.direction;
-        sun.direction.y = -sun.direction.y;
+        sun.direction.y = -sun.direction.y; sun.direction *= 3.f;
         frame();
         require(atmosphere.primarySpecularDirection()==glm::vec3(0),
             "Sun below horizon still enables material glints");
+        require(glm::length(atmosphere.sunDirection()+glm::normalize(sun.direction))<1e-5f &&
+                atmosphere.sunDirection().y<0,
+            "CPU solar direction lost or inverted the below-horizon sun");
         sun.direction = sunDirection; frame();
         config.enabled=false;
+        require(atmosphere.sunDirection()==glm::vec3(0),
+            "Disabled atmosphere exposes a stale solar direction");
         require(glm::length(atmosphere.primarySpecularDirection()+sun.direction)<1e-5f,
             "Disabled atmosphere lost the ordinary directional source");
         sun.active=false;
         require(atmosphere.primarySpecularDirection()==glm::vec3(0),
             "Disabled light remains the material source");
-        sun.active=true; config.enabled=true; frame();
+        config.enabled=true; frame();
+        require(atmosphere.sunDirection()==glm::vec3(0),
+            "Missing sun retains a stale CPU solar direction");
+        sun.active=true; frame();
         require(previous.programVariantBuilds==15 && previous.residentProgramVariants==15,
                 "Startup compiled speculative atmosphere combinations instead of only active stages");
         camera.position.x+=1; config.fogDensity*=2; sun.colors*=.9f;
@@ -447,6 +457,9 @@ namespace
         GLuint output=0; glCreateBuffers(1,&output); glNamedBufferData(output,80,nullptr,GL_DYNAMIC_READ);
         const auto check=[&](bool solar,bool lunar) {
             atmosphere.prepare(&camera,0); atmosphere.computeVolumes(&camera);
+            const glm::vec3 expectedSun=sun.active?-glm::normalize(sun.direction):glm::vec3(0);
+            require(glm::length(atmosphere.sunDirection()-expectedSun)<1e-5f,
+                "CPU solar direction follows the moon or discards the night sun");
             const auto atlas=readTexture(textureAt(5,GL_TEXTURE_BINDING_2D),GL_TEXTURE_2D);
             float minimum[2]={1,1};
             for(std::size_t i=0;i<atlas.size();i+=4)

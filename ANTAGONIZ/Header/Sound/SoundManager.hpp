@@ -18,9 +18,11 @@ namespace Ge
 	{
 	public:
 		SoundBuffer * createBuffer(const char * filepath, bool forceMono = false,
-			bool retainAnalysisPcm = false, float loopBlendSeconds = 0.0f);
+			bool retainAnalysisPcm = false, float loopBlendSeconds = 0.0f,
+			float shortResonanceMix = 0.0f);
 		void releaseBuffer(SoundBuffer * sb);		
-		AudioSource* createSource(SoundBuffer* sb, std::string name = "AudioSource", bool music = false);
+		AudioSource* createSource(SoundBuffer* sb, std::string name = "AudioSource", bool music = false,
+			bool registerSceneObject = true);
 		void releaseSource(AudioSource* as);
 		void setListenerPosition(glm::vec3 position);
 		void setListenerVelocity(glm::vec3 velocity);

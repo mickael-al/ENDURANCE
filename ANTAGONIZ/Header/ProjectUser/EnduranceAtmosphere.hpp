@@ -63,6 +63,14 @@ public:
     std::string serialize() override;
     void load(std::string data) override;
     static EnduranceBiomeSample currentBiomeSample();
+    // Render-thread, CPU-only request/inspection. This separate asynchronous
+    // sample follows the player's ground position, never the orbiting camera.
+    // Requests coalesce to the newest point; at most 10 dispatches/second and
+    // another sample only after 1.5 m of travel or source invalidation.
+    static void requestFootstepBiomeSample(glm::vec2 worldXZ);
+    static EnduranceBiomeSample currentFootstepBiomeSample();
+    // Cancel the target and reject results still in flight (stop/teleport).
+    static void clearFootstepBiomeSample();
     // CPU-only render-thread input. Send {} when effects stop. Does not mutate
     // scene atmosphere settings or invalidate LUTs, sky captures or fog atlases.
     static void setEnvironmentMedium(const EnduranceEnvironmentMediumState& state);

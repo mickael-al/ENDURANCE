@@ -1,0 +1,43 @@
+{
+  "atmosphere_enabled": false,
+  "automatic_pose_resumed": true,
+  "base_pose_override_persisted": true,
+  "capture": "production forward HDR target, exposure 1 / gamma 2.2 preview",
+  "captures": {
+    "back": {
+      "bounds": [
+        295,
+        149,
+        480,
+        649
+      ],
+      "finite_hdr": true,
+      "foreground_fraction": 0.06521110981702805
+    },
+    "front": {
+      "bounds": [
+        329,
+        125,
+        488,
+        645
+      ],
+      "finite_hdr": true,
+      "foreground_fraction": 0.059223610907793045
+    }
+  },
+  "cloth_enabled": true,
+  "cloth_particles": 201,
+  "frames": 76,
+  "hair_bones": 53,
+  "imported_body_height": 1.5970134735107422,
+  "meshes": 15,
+  "normal_maps_enabled": true,
+  "opengl": "4.6 (Compatibility Profile) Mesa 25.0.7-2+deb13u1",
+  "procedural_pose_preserves_playback": true,
+  "ready_cloth": 1,
+  "renderer": "llvmpipe (LLVM 19.1.7, 256 bits)",
+  "restart_passed": true,
+  "scope": "actual engine, isolated character scene, no terrain",
+  "shadows_enabled": true,
+  "target_height_m": 1.7000000476837158
+}

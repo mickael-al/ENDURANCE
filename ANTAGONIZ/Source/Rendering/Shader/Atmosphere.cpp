@@ -1066,6 +1066,11 @@ const AtmosphereStats& Atmosphere::stats() const { return m->statistics; }
 const std::string& Atmosphere::error() const { return m->failure; }
 bool Atmosphere::active() const { return m->config.enabled && m->ready && (m->hasEnvironment || m->liveSkyReady); }
 
+glm::vec3 Atmosphere::sunDirection() const
+{
+    return active() && m->gpu.sunDirection.w > .5f ? glm::vec3(m->gpu.sunDirection) : glm::vec3(0);
+}
+
 glm::vec3 Atmosphere::primarySpecularDirection() const
 {
     if (active())

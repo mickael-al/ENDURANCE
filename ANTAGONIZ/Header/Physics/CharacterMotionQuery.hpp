@@ -17,6 +17,9 @@ namespace Ge
         glm::vec3 localNormal{0.0f, 1.0f, 0.0f};
     };
 
+    // Provenance crosses the physics/render boundary as a value, never a Bullet pointer.
+    enum class SurfaceKind : std::uint8_t { Generic, ProceduralTerrain };
+
     struct SurfaceHit
     {
         float fraction = 1.0f;
@@ -25,6 +28,7 @@ namespace Ge
         glm::vec3 surfaceVelocity{0.0f};
         glm::mat4 localToWorld{1.0f};
         SurfaceAnchor anchor;
+        SurfaceKind kind = SurfaceKind::Generic;
     };
 
     // Only valid inside the physics-thread task. Values crossing threads are
@@ -37,6 +41,19 @@ namespace Ge
         virtual bool raycast(const glm::vec3& from, const glm::vec3& to, SurfaceHit& hit) = 0;
         virtual bool sweepCapsule(const glm::vec3& feetFrom, const glm::vec3& feetTo,
             float radius, float totalHeight, SurfaceHit& hit) = 0;
+        // A support probe ignores surfaces too steep to stand on. Adapters
+        // should filter candidates before choosing the closest hit so a wall
+        // cannot hide a walkable floor behind it. The fallback supports simple
+        // analytic queries with a single candidate. A height of 2 * radius is
+        // a sphere at the feet, without enlarging the actor's collision body.
+        virtual bool sweepGroundSupport(const glm::vec3& feetFrom, const glm::vec3& feetTo,
+            float radius, float totalHeight, float minimumNormalY, SurfaceHit& hit)
+        {
+            if (sweepCapsule(feetFrom, feetTo, radius, totalHeight, hit) &&
+                hit.normal.y >= minimumNormalY) return true;
+            hit = SurfaceHit{};
+            return false;
+        }
         // Returns true when correction is nonzero. A clear capsule returns false
         // and zero correction; the caller may recover before sweeping motion.
         virtual bool recoverCapsule(const glm::vec3& feet, float radius,

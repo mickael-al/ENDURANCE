@@ -1,0 +1,22 @@
+$ bash Tests/run-character-import.sh
+Character import: 15 meshes, 128 shared bones, material paths, finite skinning and remapping passed.
+$ bash Tests/run-character-animation-import.sh
+WARNING: Walk_Backward_inplace has constant source curves (maximum range 0.000000000); re-export needed.
+Walk_Backward_inplace: 53 samples at 60 fps, 0.867s
+Lean_Forward_Sprint_inplace: 35 samples at 60 fps, 0.567s
+Rope_Hang_Idle: 155 samples at 60 fps, 2.567s
+Running: 39 samples at 60 fps, 0.633s
+Idle_6: 443 samples at 60 fps, 7.367s
+Long_Breathe_and_Look_Around: 677 samples at 60 fps, 11.267s
+Idle_7: 525 samples at 60 fps, 8.733s
+Run_to_Walk_Transition_inplace: 137 samples at 60 fps, 2.267s
+T-Pose: 1 samples at 60 fps, 0.000s
+Quick_Walk: 181 samples at 60 fps, 3.000s
+Bar_Hang_Idle: 281 samples at 60 fps, 4.667s
+Arise: 111 samples at 60 fps, 1.833s
+slide_stop: 91 samples at 60 fps, 1.500s
+Dive_Down_and_Land_0: 97 samples at 60 fps, 1.600s
+Dive_Down_and_Land_1: 45 samples at 60 fps, 0.733s
+Leap_of_Faith: 189 samples at 60 fps, 3.133s
+Run_and_Leap_inplace: 161 samples at 60 fps, 2.667s
+Character animation import passed: all clips, frame timing, original rig and authored motion.

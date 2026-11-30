@@ -1,0 +1,9 @@
+Reference=4c7a34e math=-fno-fast-math
+Real FBX bones=128, median of 7 alternating paired runs, 14400 updates/run
+scenario,before_us,after_us,speedup,max_source_error,max_world_error,max_diagnostic_error
+idle,8.488722,4.27097,1.98754,0,0,0
+moving_slope,9.269398,5.236238,1.77024,0,0,0
+sprint_8_degrees,8.35818,5.271812,1.585447,4.577637e-05,5.960464e-07,3.576279e-07
+landing_8_degrees,8.432596,5.278302,1.597596,4.577637e-05,5.960464e-07,2.533197e-07
+head_look,12.25679,7.721096,1.587441,0,0,0
+sprint_landing_look,9.644182,6.915633,1.394548,4.577637e-05,5.960464e-07,3.576279e-07

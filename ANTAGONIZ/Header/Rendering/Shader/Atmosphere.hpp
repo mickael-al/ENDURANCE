@@ -138,6 +138,10 @@ namespace Ge
         const AtmosphereStats& stats() const;
         const std::string& error() const;
         bool active() const;
+        // Normalized direction towards the sun, including below the horizon.
+        // Last prepared frame's CPU snapshot; zero if inactive or no sun.
+        // Independent of radiance and of the moon; no GPU readback.
+        glm::vec3 sunDirection() const;
         // Direction towards the visible sun for material-side specular detail.
         // Zero at night/no source; first active directional when atmosphere is off.
         // CPU state only: no texture bindings, GL readback or extra lighting pass.

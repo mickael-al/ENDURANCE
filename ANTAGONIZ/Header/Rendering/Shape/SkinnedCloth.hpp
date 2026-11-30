@@ -107,12 +107,12 @@ namespace Ge
     };
 
     // SSBO 6 begins with this header, then one vertex per original draw vertex.
-    // Geometry retains its sampled local frame; free cloth must not inherit a
-    // newer actor transform while its CPU simulation is still in flight.
+    // World-space cloth retains its sampled frame. Actor-local cloth instead
+    // transports completed geometry with the current actor's rigid frame.
     struct ClothRenderHeader
     {
         glm::mat4 sourceWorld{1.0f};
-        // x: bounded extrapolation age in seconds; y: world velocity limit.
+        // x: bounded extrapolation age; y: world velocity limit; z: actor-local.
         glm::vec4 presentation{0.0f, 300.0f, 0.0f, 0.0f};
     };
 
@@ -171,6 +171,16 @@ namespace Ge
         // Fast actors know when they teleport. Disable the displacement/turn
         // heuristic and use reset()/forceReset for actual discontinuities.
         void setAutomaticTeleportReset(bool enabled) { m_automaticTeleportReset = enabled; }
+        // Opt-in for accessories carried by fast actors. Dynamics run in the
+        // actor's local frame in metres; wind is relative air expressed in
+        // world axes. Ordinary actor motion never injects particle velocity.
+        // This render-thread request invalidates the previous frame/epoch.
+        void setActorLocalSimulation(bool enabled);
+        // Optional companion to actor-local simulation: capsules AND planes
+        // passed to update() are already in the actor's rigid frame, in metres.
+        // This avoids lossy local->world->local conversions at large positions.
+        // Wind remains in world axes. The default retains world-space inputs.
+        void setActorLocalColliders(bool enabled);
         bool asyncEnabled() const;
         bool outputReady() const { return m_outputReady; }
         std::uint64_t currentEpoch() const { return m_epoch; }
@@ -245,5 +255,8 @@ namespace Ge
         bool m_outputReady = false;
         bool m_active = true;
         bool m_automaticTeleportReset = true;
+        bool m_actorLocalSimulation = false;
+        bool m_actorLocalColliders = false;
+        glm::vec3 m_worldGravity{0.0f, -9.81f, 0.0f};
     };
 }

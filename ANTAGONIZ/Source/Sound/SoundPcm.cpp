@@ -3,11 +3,99 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cmath>
 #include <cstring>
 #include <limits>
 
 namespace Ge
 {
+    void processSoundShortResonance(std::int8_t* data, std::uint64_t size,
+        std::uint32_t sampleRate, unsigned channels, unsigned bits, float mix)
+    {
+        std::uint32_t floatBits;
+        std::memcpy(&floatBits, &mix, sizeof(floatBits));
+        if ((floatBits & 0x7f800000u) == 0x7f800000u || mix <= 0.0f ||
+            !data || sampleRate < 8000 || sampleRate > 384000 ||
+            (channels != 1 && channels != 2) || (bits != 8 && bits != 16) ||
+            size > (std::numeric_limits<std::size_t>::max)()) return;
+        const std::size_t sampleBytes = bits / 8u;
+        const std::size_t frameBytes = channels * sampleBytes;
+        if (size == 0 || size % frameBytes) return;
+        const std::size_t frames = static_cast<std::size_t>(size / frameBytes);
+        mix = (std::min)(mix, 1.0f);
+
+        // Three non-harmonic, constant-peak band-pass modes give a small mineral
+        // coloration rather than an echo or a second voice. Their DC response
+        // is zero and their poles are inside the unit circle at every supported
+        // sample rate. All coefficients are prepared once, not per sample.
+        struct Band
+        {
+            float b0 = 0, a1 = 0, a2 = 0;
+            std::array<float, 2> x1{}, x2{}, y1{}, y2{};
+        };
+        std::array<Band, 3> bands;
+        constexpr std::array<float, 3> frequencies{{1150.0f, 2410.0f, 3970.0f}};
+        constexpr std::array<float, 3> quality{{12.0f, 18.0f, 24.0f}};
+        constexpr std::array<float, 3> weights{{.45f, .35f, .20f}};
+        constexpr float twoPi = 6.2831853071795864769f;
+        for (std::size_t i = 0; i < bands.size(); ++i)
+        {
+            const float frequency = (std::min)(frequencies[i], sampleRate * .40f);
+            const float omega = twoPi * frequency / static_cast<float>(sampleRate);
+            const float alpha = std::sin(omega) / (2.0f * quality[i]);
+            const float divisor = 1.0f / (1.0f + alpha);
+            bands[i].b0 = alpha * divisor;
+            bands[i].a1 = -2.0f * std::cos(omega) * divisor;
+            bands[i].a2 = (1.0f - alpha) * divisor;
+        }
+
+        auto* bytes = reinterpret_cast<std::uint8_t*>(data);
+        const float wetFadeFrames = static_cast<float>((std::min)(frames,
+            static_cast<std::size_t>(sampleRate / 200u))); // Last 5 ms, wet only.
+        for (std::size_t frame = 0; frame < frames; ++frame)
+        {
+            const float wetEnvelope = (std::min)(1.0f,
+                static_cast<float>(frames - 1 - frame) / wetFadeFrames);
+            for (unsigned channel = 0; channel < channels; ++channel)
+            {
+                const std::size_t offset = frame * frameBytes + channel * sampleBytes;
+                float dry;
+                if (bits == 8) dry = (static_cast<int>(bytes[offset]) - 128) / 128.0f;
+                else
+                {
+                    const unsigned word = bytes[offset] | (static_cast<unsigned>(bytes[offset + 1]) << 8);
+                    dry = static_cast<float>(word < 32768u ? static_cast<int>(word) :
+                        static_cast<int>(word) - 65536) / 32768.0f;
+                }
+                float wet = 0.0f;
+                for (std::size_t i = 0; i < bands.size(); ++i)
+                {
+                    auto& band = bands[i];
+                    float output = band.b0 * (dry - band.x2[channel]) -
+                        band.a1 * band.y1[channel] - band.a2 * band.y2[channel];
+                    // Bound denormal tails without depending on the worker's
+                    // floating-point mode. This is far below PCM16 resolution.
+                    if (std::abs(output) < 1e-20f) output = 0.0f;
+                    band.x2[channel] = band.x1[channel]; band.x1[channel] = dry;
+                    band.y2[channel] = band.y1[channel]; band.y1[channel] = output;
+                    wet += output * weights[i];
+                }
+                const float mixed = dry * (1.0f - mix) + wet * (mix * wetEnvelope);
+                const float scale = bits == 8 ? 128.0f : 32768.0f;
+                const float value = mixed * scale;
+                const int quantized = static_cast<int>(std::clamp(
+                    value + (value < 0 ? -.5f : .5f), -scale, scale - 1.0f));
+                if (bits == 8) bytes[offset] = static_cast<std::uint8_t>(quantized + 128);
+                else
+                {
+                    const auto word = static_cast<std::uint16_t>(static_cast<std::int16_t>(quantized));
+                    bytes[offset] = static_cast<std::uint8_t>(word & 255u);
+                    bytes[offset + 1] = static_cast<std::uint8_t>(word >> 8);
+                }
+            }
+        }
+    }
+
     std::uint64_t blendSoundLoopSeam(std::int8_t* data, std::uint64_t size,
         std::uint32_t sampleRate, unsigned channels, unsigned bits, float seconds)
     {

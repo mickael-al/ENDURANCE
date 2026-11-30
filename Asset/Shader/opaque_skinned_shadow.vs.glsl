@@ -1,4 +1,5 @@
 #version 450
+#include "Geometry/camera_relative.glsl"
 
 struct StructShadow
 {
@@ -92,9 +93,17 @@ void main()
 	finalMatrix += bc.bm[bcd.off + idMatrix.y] * weightMatrix.y;
 	finalMatrix += bc.bm[bcd.off + idMatrix.z] * weightMatrix.z;
 	finalMatrix += bc.bm[bcd.off + idMatrix.w] * weightMatrix.w;
-	finalMatrix = ubo.ubo[offsetUbo + gl_InstanceID].ubo * finalMatrix;	
+#ifdef GE_CAMERA_RELATIVE
+    finalMatrix = geRelative.model * finalMatrix;
+#else
+	finalMatrix = ubo.ubo[offsetUbo + gl_InstanceID].ubo * finalMatrix;
+#endif
 
 	int imaterial = ubo.ubo[offsetUbo + gl_InstanceID].mat_index;
 	fragTexCoord = ubm.ubm[imaterial].offset + a_TexCoords * ubm.ubm[imaterial].tilling;
+#ifdef GE_CAMERA_RELATIVE
+    gl_Position = geRelativeShadowMatrix(offsetShadow) * (finalMatrix * vec4(a_Position, 1.0));
+#else
 	gl_Position = ubs.s[offsetShadow].projview * finalMatrix * vec4(a_Position, 1.0);
+#endif
 }

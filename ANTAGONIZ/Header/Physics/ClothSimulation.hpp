@@ -159,6 +159,9 @@ public:
     // Non-finite/non-positive inputs are ignored; supported range is 30-480 Hz.
     void setFixedSeconds(float seconds);
     float fixedSeconds() const { return m_settings.fixedSeconds; }
+    // Owner-thread change of the simulation-frame gravity; does not reset
+    // positions, velocities, material constraints or the fixed-step clock.
+    void setGravity(const glm::vec3& gravity);
 
     const std::vector<glm::vec3>& positions() const { return m_positions; }
     const std::vector<glm::vec3>& velocities() const { return m_velocities; }

@@ -14,6 +14,14 @@ namespace Ge
         std::uint32_t sampleRate, unsigned channels, unsigned bitsPerSample,
         float seconds);
 
+    // Optional short, band-limited resonances mixed with the dry signal.
+    // Performed once on the loading worker, before uploading the device buffer.
+    // Zero is bit-identical; mono/stereo channels remain independent. Supports
+    // decoded little-endian unsigned PCM8 / signed PCM16. Size stays unchanged.
+    void processSoundShortResonance(std::int8_t* data, std::uint64_t size,
+        std::uint32_t sampleRate, unsigned channels, unsigned bitsPerSample,
+        float mix);
+
     // Optional analysis data, independent of the OpenAL playback buffer.
     // Mono signed PCM, at most 24 kHz: at most 2.88 MB per minute of music.
     // The source rate is divided by an integer, preserving its playback clock.

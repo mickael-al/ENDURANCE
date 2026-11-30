@@ -126,6 +126,8 @@ namespace Ge
 		}
 		Camera* currentCamera = m_gdm->current_camera;
 		if (currentCamera == nullptr) return;
+		const auto* pc = Engine::getPtrClassAddr();
+		auto* lightManager = pc ? pc->lightManager : nullptr;
 
 		if (m_ubl.status == 0)
 		{
@@ -147,7 +149,6 @@ namespace Ge
 			const glm::dvec3 direction = glm::normalize(glm::dvec3(lightDirection));
 			const glm::dvec3 right = glm::normalize(glm::cross(direction, glm::dvec3(lightUp)));
 			const glm::dvec3 up = glm::cross(right, direction);
-			const auto* pc = Engine::getPtrClassAddr();
 			const auto* casterBounds = m_ubl.status == 0 && pc && pc->lightManager
 				? &pc->lightManager->getShadowCasterBounds() : nullptr;
 			glm::dvec3 rayOrigins[4], raysPerDepth[4];
@@ -229,7 +230,9 @@ namespace Ge
 					volume.radius, -volume.radius, 0.0, 2.0 * volume.radius + margin);
 
 				m_shadowMatrix[i].splitDepth = (nearClip + splitDist * clipRange) * -1.0f;
-				m_shadowMatrix[i].projview = glm::mat4(lightOrthoMatrix * lightViewMatrix);
+				const auto preciseMatrix = lightOrthoMatrix * lightViewMatrix;
+				m_shadowMatrix[i].projview = glm::mat4(preciseMatrix);
+				if (lightManager) lightManager->updatePreciseShadowMatrix(m_ubl.shadowId + i, preciseMatrix);
 				lastSplitDist = cascadeSplits[i];
 			}
 		}
@@ -246,7 +249,9 @@ namespace Ge
 			const float farPlane = (std::max)(currentCamera->getFar(), nearPlane + 1.0f);
 			const auto projection = glm::perspective(glm::radians(double(m_ubl.spotAngle)), 1.0, double(nearPlane), double(farPlane));
 			const auto position = glm::dvec3(m_ubl.position);
-			m_shadowMatrix[0].projview = glm::mat4(projection * glm::lookAt(position, position + glm::dvec3(direction), glm::dvec3(up)));
+			const auto preciseMatrix = projection * glm::lookAt(position, position + glm::dvec3(direction), glm::dvec3(up));
+			m_shadowMatrix[0].projview = glm::mat4(preciseMatrix);
+			if (lightManager) lightManager->updatePreciseShadowMatrix(m_ubl.shadowId, preciseMatrix);
 			m_shadowMatrix[0].pos = m_ubl.position;
 			m_shadowMatrix[0].splitDepth = 0.0f;
 		}
@@ -277,6 +282,18 @@ namespace Ge
 				glm::mat4 lightPerMatrix = glm::perspective(glm::radians(90.0f), 1.0f, currentCamera->getNear(), currentCamera->getFar());
 				m_shadowMatrix[i].projview = lightPerMatrix * glm::lookAt(m_ubl.position, m_ubl.position+directions[i], ups[i]);
 				m_shadowMatrix[i].pos = m_ubl.position;
+			}
+			// Keep the historical float loop above untouched for legacy casters.
+			// A separate double loop also preserves its compiler vectorization.
+			// The opt-in path cancels large translations before casting to float.
+			if (lightManager)
+			{
+				const auto projection = glm::perspective(glm::radians(90.0), 1.0,
+					double(currentCamera->getNear()), double(currentCamera->getFar()));
+				const auto position = glm::dvec3(m_ubl.position);
+				for (uint32_t i = 0; i < SHADOW_MAP_CUBE_COUNT; i++)
+					lightManager->updatePreciseShadowMatrix(m_ubl.shadowId + i,
+						projection * glm::lookAt(position, position + glm::dvec3(directions[i]), glm::dvec3(ups[i])));
 			}
 		}
 

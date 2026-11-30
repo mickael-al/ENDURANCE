@@ -78,7 +78,58 @@ namespace
                     ", expected "+std::to_string(expected[i]));
     }
 
-    void run(const std::filesystem::path& root)
+    struct ClimateCalls
+    {
+        std::vector<glm::vec2> positions;
+        unsigned nonzeroWaits=0;
+        bool holdPolls=false;
+    };
+    ClimateCalls* climateCalls=nullptr;
+    PFNGLDISPATCHCOMPUTEPROC originalDispatch=nullptr;
+    PFNGLCLIENTWAITSYNCPROC originalClientWait=nullptr;
+    void GLAPIENTRY observeDispatch(GLuint x,GLuint y,GLuint z)
+    {
+        GLint program=0;
+        glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+        const auto location=glGetUniformLocation(program,"uPaletteCameraXZ");
+        if(location>=0 && climateCalls)
+        {
+            glm::vec2 point;
+            glGetUniformfv(program,location,&point.x);
+            climateCalls->positions.push_back(point);
+        }
+        originalDispatch(x,y,z);
+    }
+    GLenum GLAPIENTRY observeClientWait(GLsync fence,GLbitfield flags,GLuint64 timeout)
+    {
+        if(timeout && climateCalls) ++climateCalls->nonzeroWaits;
+        if(climateCalls && climateCalls->holdPolls) return GL_TIMEOUT_EXPIRED;
+        return originalClientWait(fence,flags,timeout);
+    }
+    struct ClimateHooks
+    {
+        ClimateCalls calls;
+        ClimateHooks()
+        {
+            climateCalls=&calls;
+            originalDispatch=__glewDispatchCompute; __glewDispatchCompute=observeDispatch;
+            originalClientWait=__glewClientWaitSync; __glewClientWaitSync=observeClientWait;
+        }
+        ~ClimateHooks()
+        {
+            __glewDispatchCompute=originalDispatch;
+            __glewClientWaitSync=originalClientWait;
+            climateCalls=nullptr;
+        }
+    };
+    bool samePalette(const Ge::AtmospherePalette& a,const Ge::AtmospherePalette& b)
+    {
+        return a.horizon==b.horizon && a.middle==b.middle && a.zenith==b.zenith &&
+            a.middleElevation==b.middleElevation && a.gradientPower==b.gradientPower &&
+            a.strength==b.strength && a.exposure==b.exposure;
+    }
+
+    void run(const std::filesystem::path& root,bool footstepsOnly)
     {
         std::filesystem::current_path(root/"ENDURANCE");
         Ge::LightManager lights;
@@ -218,7 +269,195 @@ namespace
             return sampleVolume();
         };
 
+        const auto checkFootstepSampling=[&]()
+        {
+            using Component=EnduranceAtmosphereComponent;
+            const auto originalWind=component.fogWind;
+            const bool originalFog=config.localFog;
+            component.fogWind={{0,0,0}}; config.localFog=false;
+            // Finishing prior work is test instrumentation. All production
+            // result polls observed below must keep a zero CPU timeout.
+            unsigned stablePaletteFrames=0;
+            auto priorPalette=atmosphere.displayedPalette();
+            for(unsigned attempt=0;attempt<100;++attempt)
+            {
+                glFinish(); prepare(.1f);
+                const auto currentPalette=atmosphere.displayedPalette();
+                stablePaletteFrames=samePalette(priorPalette,currentPalette) ? stablePaletteFrames+1 : 0;
+                priorPalette=currentPalette;
+                if(stablePaletteFrames>=8 && Component::currentBiomeSample().valid &&
+                    !atmosphere.stats().environmentCaptureActive) break;
+            }
+            require(stablePaletteFrames>=8,"Camera palette did not settle before independent local queries");
+            const auto cameraSample=Component::currentBiomeSample();
+            require(cameraSample.valid && cameraSample.biome==14,"Camera climate baseline was not published");
+            const auto skyPalette=atmosphere.displayedPalette();
+            const auto skyStats=atmosphere.stats();
+            ClimateHooks hooks;
+            const auto drain=[&]() { glFinish(); prepare(0); };
+            const auto fetch=[&](glm::vec2 point)
+            {
+                Component::requestFootstepBiomeSample(point);
+                prepare(.101f);
+                for(unsigned attempt=0;attempt<20;++attempt)
+                {
+                    drain();
+                    const auto value=Component::currentFootstepBiomeSample();
+                    if(value.valid && value.worldXZ==point) return value;
+                }
+                throw std::runtime_error("Footstep biome request never published its exact requested position");
+            };
+            const auto assertCameraUnchanged=[&]()
+            {
+                const auto actual=Component::currentBiomeSample();
+                require(actual.valid && actual.revision==cameraSample.revision &&
+                    actual.biome==cameraSample.biome && actual.worldXZ==cameraSample.worldXZ,
+                    "A footstep result replaced the independent camera biome snapshot");
+                require(samePalette(atmosphere.displayedPalette(),skyPalette),
+                    "A footstep request changed the displayed sky palette");
+                const auto stats=atmosphere.stats();
+                require(stats.skyUpdates==skyStats.skyUpdates &&
+                    stats.environmentUpdates==skyStats.environmentUpdates &&
+                    stats.environmentCapturesStarted==skyStats.environmentCapturesStarted &&
+                    stats.requestedEnvironmentRevision==skyStats.requestedEnvironmentRevision,
+                    "Player-position climate sampling rebuilt sky/IBL work");
+            };
+
+            const glm::vec2 point(1234.f,-5678.f);
+            const auto beforeRequest=hooks.calls.positions.size();
+            Component::requestFootstepBiomeSample(point);
+            require(hooks.calls.positions.size()==beforeRequest,
+                    "The CPU footstep request performed immediate GPU work");
+            require(!Component::currentFootstepBiomeSample().valid,
+                    "A pending footstep request silently substituted the camera sample");
+            const auto first=fetch(point);
+            require(first.biome==14 && first.weight>.999f && first.worldXZ!=cameraSample.worldXZ,
+                    "Local climate does not match the real terrain override at the requested point");
+            require(hooks.calls.positions.size()==beforeRequest+1 && hooks.calls.positions.back()==point,
+                    "The local climate dispatch did not evaluate the requested world coordinates");
+            assertCameraUnchanged();
+
+            const auto stationary=hooks.calls.positions.size();
+            for(unsigned i=0;i<30;++i)
+            { Component::requestFootstepBiomeSample(point); prepare(.1f); drain(); }
+            require(hooks.calls.positions.size()==stationary &&
+                Component::currentFootstepBiomeSample().revision==first.revision,
+                "An unchanged player position repeatedly dispatched climate samples");
+            Component::requestFootstepBiomeSample(point+glm::vec2(.5f,.5f)); prepare(.2f); drain();
+            require(hooks.calls.positions.size()==stationary,
+                    "Sub-threshold movement restarted the player climate query");
+            const auto moved=fetch(point+glm::vec2(2.f,0));
+            require(moved.revision>first.revision,"A changed footstep query retained an old sample revision");
+
+            const auto beforeBurst=hooks.calls.positions.size();
+            glm::vec2 latest;
+            for(unsigned i=1;i<=60;++i)
+            {
+                latest=point+glm::vec2(2.f+2.f*i,4.f);
+                Component::requestFootstepBiomeSample(latest);
+                prepare(.01f); drain();
+            }
+            const auto burstDispatches=hooks.calls.positions.size()-beforeBurst;
+            require(burstDispatches>=4 && burstDispatches<=7,
+                    "Rapid player movement escaped the bounded ten-hertz climate budget");
+            fetch(latest);
+            const auto beforeBusy=hooks.calls.positions.size();
+            hooks.calls.holdPolls=true;
+            for(unsigned i=0;i<10;++i)
+            {
+                latest=point+glm::vec2(1000.f+10.f*i,200.f);
+                Component::requestFootstepBiomeSample(latest);
+                prepare(.101f);
+            }
+            require(hooks.calls.positions.size()==beforeBusy+2,
+                    "Delayed GPU results exceeded the two bounded local request slots");
+            hooks.calls.holdPolls=false;
+            drain(); drain();
+            require(Component::currentFootstepBiomeSample().valid &&
+                Component::currentFootstepBiomeSample().worldXZ==latest &&
+                hooks.calls.positions.size()==beforeBusy+3,
+                "A busy local queue failed to coalesce to its latest requested point");
+            assertCameraUnchanged();
+            require(std::none_of(hooks.calls.positions.begin(),hooks.calls.positions.end(),
+                    [&](const glm::vec2& p) { return p==cameraSample.worldXZ; }),
+                    "Local requests unexpectedly restarted camera climate sampling");
+            std::cout<<"PASS footstep climate: exact independent world point, CPU-only request, stationary cache and bounded/coalesced ten-hertz dispatches\n"<<std::flush;
+
+            const glm::vec2 pending=point+glm::vec2(500,0);
+            Component::requestFootstepBiomeSample(pending); prepare(.101f);
+            Component::clearFootstepBiomeSample();
+            require(!Component::currentFootstepBiomeSample().valid,"Clear retained the local biome");
+            const auto afterClear=hooks.calls.positions.size();
+            drain(); prepare(.5f); drain();
+            require(!Component::currentFootstepBiomeSample().valid && hooks.calls.positions.size()==afterClear,
+                    "A cleared in-flight result republished itself or resubmitted work");
+            // Same position still needs a new generation after clear.
+            fetch(pending);
+            require(hooks.calls.positions.size()==afterClear+1,
+                    "Clear followed by the same position reused a cancelled generation");
+            Component::requestFootstepBiomeSample(pending+glm::vec2(3,0)); prepare(.101f);
+            Component::clearFootstepBiomeSample();
+            const auto replacement=pending+glm::vec2(50,50);
+            fetch(replacement);
+            drain();
+            require(Component::currentFootstepBiomeSample().worldXZ==replacement,
+                    "An older in-flight result overwrote a replacement local request");
+            Component::requestFootstepBiomeSample({std::numeric_limits<float>::quiet_NaN(),0});
+            require(!Component::currentFootstepBiomeSample().valid,"Non-finite local query retained a valid sample");
+            const auto afterInvalid=hooks.calls.positions.size();
+            prepare(.5f); drain();
+            require(hooks.calls.positions.size()==afterInvalid,"Non-finite local query reached the GPU");
+            assertCameraUnchanged();
+            std::cout<<"PASS footstep climate cancellation: clear, repeated point, stale in-flight generation and non-finite input\n"<<std::flush;
+
+            fetch(point);
+            terrain.initialized=false; prepare(0);
+            require(!Component::currentFootstepBiomeSample().valid && !Component::currentBiomeSample().valid,
+                    "Removing terrain retained a local/camera biome from the old source");
+            drain();
+            require(!Component::currentFootstepBiomeSample().valid,
+                    "Removed terrain republished a pending local biome");
+            terrain.initialized=true;
+            fetch(point);
+            // Changing the actual generator invalidates pending results and
+            // evaluates the new source even at the same player position.
+            Component::requestFootstepBiomeSample(point+glm::vec2(20,20)); prepare(.101f);
+            terrain.config.field.biomeOverride=21;
+            prepare(0);
+            require(!Component::currentFootstepBiomeSample().valid,
+                    "A terrain climate edit retained the old local biome");
+            const auto changedSource=fetch(point);
+            require(changedSource.biome==21,"The local query ignored a changed terrain source");
+            const auto beforeReload=changedSource.revision;
+            Component::requestFootstepBiomeSample(point+glm::vec2(40,40)); prepare(.101f);
+            component.load(component.serialize());
+            prepare(0);
+            require(!Component::currentFootstepBiomeSample().valid,
+                    "Reloading atmosphere data retained an old local query result");
+            const auto reloaded=fetch(point);
+            require(reloaded.biome==21 && reloaded.revision>beforeReload,
+                    "Reloaded climate did not publish a fresh local result");
+            require(hooks.calls.nonzeroWaits==0,"Production climate polling performed a nonzero CPU wait");
+            Component::clearFootstepBiomeSample();
+            terrain.config.field.biomeOverride=14;
+            component.fogWind=originalWind; config.localFog=originalFog;
+            prepare(0); drain();
+            std::cout<<"PASS footstep climate lifecycle: terrain removal/reappearance, source edit, reload and zero-timeout polling\n"<<std::flush;
+        };
+
         awaitEnvironment();
+        if(footstepsOnly)
+        {
+            checkFootstepSampling();
+            component.stop();
+            require(!EnduranceAtmosphereComponent::currentFootstepBiomeSample().valid,
+                    "Component stop retained the local biome publication");
+            require(pipeline.getCustomRenderer().size()==1,"Footstep test stop leaked its renderer callback");
+            atmosphere.release();
+            Ge::Engine::services=nullptr; Ge::Editor::current=nullptr;
+            checkGL("footstep climate release");
+            return;
+        }
         const auto initial=frame(0);
         expectOffset(initial,{{0,0,0}},"initial wind phase");
         const auto moving=frame(4);
@@ -343,6 +582,7 @@ namespace
             "Cleared weather did not return exactly to the previous medium");
         std::cout<<"PASS native weather medium: live shader binding, one existing fog dispatch, no LUT/IBL/atlas/texture cost, persisted state unchanged and exact clear\n"<<std::flush;
 
+        checkFootstepSampling();
         const auto bytesBeforeMoon=atmosphere.stats().gpuTextureBytes;
         const auto modelPath=component.moonModelFile;
         component.moonModelFile.clear(); // Explicitly retain and verify the legacy fallback.
@@ -376,7 +616,7 @@ namespace
     }
 }
 
-extern "C" __attribute__((visibility("default"))) int game_atmosphere_runtime_tests(const char* root)
+extern "C" __attribute__((visibility("default"))) int game_atmosphere_runtime_tests(const char* root,bool footstepsOnly)
 {
     try
     {
@@ -385,7 +625,7 @@ extern "C" __attribute__((visibility("default"))) int game_atmosphere_runtime_te
         require(status==GLEW_OK || status==GLEW_ERROR_NO_GLX_DISPLAY,"GLEW initialization failed");
         while(glGetError()!=GL_NO_ERROR) {}
         require(GLEW_VERSION_4_5 && glCreateTextures,"Game atmosphere requires OpenGL 4.5 DSA");
-        run(root);
+        run(root,footstepsOnly);
         return 0;
     }
     catch(const std::exception& error)

@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -42,6 +43,108 @@ void fixture(Test test)
 
 int main()
 {
+    // Transient events never initiate decoding, and a missed event during an
+    // explicit preload remains silent when that preload eventually completes.
+    fixture([](AudioManager& audio, auto& sounds) {
+        audio.registerSound("step", { "step.wav" });
+        assert(!audio.isReady("step"));
+        assert(!audio.playReady("step"));
+        assert(sounds.loads("step.wav") == 0);
+        sounds.block("step.wav");
+        audio.preload("step");
+        sounds.waitForLoad("step.wav");
+        for (int i = 0; i < 30; ++i)
+        {
+            audio.preload("step");
+            assert(!audio.playReady("step"));
+            audio.update();
+        }
+        assert(sounds.loads("step.wav") == 1);
+        sounds.unblock("step.wav");
+        waitFor([&] { return audio.isReady("step"); });
+        for (int i = 0; i < 30; ++i) audio.update();
+        assert(sounds.plays("step.wav") == 0);
+        assert(audio.playbackStatus("step").state == AudioPlaybackState::STOPPED);
+        assert(audio.playReady("step", AudioPlayType::ONCE, SoundType::SFX, 0, 0.3f));
+        assert(sounds.plays("step.wav") == 1);
+        assert(std::abs(sounds.gain("step.wav") - 0.3f) < 0.001f);
+        audio.stop("step");
+        sounds.paused = true;
+        assert(!audio.playReady("step"));
+        sounds.paused = false;
+        for (int i = 0; i < 30; ++i) audio.update();
+        assert(sounds.plays("step.wav") == 1); // No deferred event after unpause.
+    });
+
+    // Loading while paused is allowed, but preload completion never starts a
+    // source. Pitch set before decode is retained, independently of variations.
+    fixture([](AudioManager& audio, auto& sounds) {
+        sounds.paused = true;
+        audio.registerSound("voice", { "voice.wav" }, 0.12f);
+        audio.setPitch("voice", 0.97f);
+        audio.preload("voice");
+        waitFor([&] { return audio.isReady("voice"); });
+        assert(std::abs(sounds.resonance("voice.wav") - 0.12f) < 0.001f);
+        assert(!audio.playReady("voice"));
+        sounds.paused = false;
+        audio.update();
+        assert(sounds.plays("voice.wav") == 0);
+        assert(audio.playReady("voice"));
+        assert(std::abs(sounds.pitch("voice.wav") - 0.97f) < 0.001f);
+        audio.setPitch("voice", 1.03f);
+        assert(audio.playReady("voice"));
+        assert(std::abs(sounds.pitch("voice.wav") - 1.03f) < 0.001f);
+        audio.setPitch("voice", std::numeric_limits<float>::quiet_NaN());
+        assert(sounds.pitch("voice.wav") == 1.0f);
+        audio.releaseSound("voice");
+        audio.registerSound("voice", { "newvoice.wav" });
+        audio.play("voice", AudioPlayType::ONCE, SoundType::SFX);
+        waitForPlaying(audio, "voice");
+        assert(sounds.pitch("newvoice.wav") == 1.0f);
+        assert(sounds.resonance("newvoice.wav") == 0.0f);
+    });
+
+    // Releasing an in-flight silent preload prevents publication and frees all
+    // buffers. Reusing the key cannot revive either the old data or old pitch.
+    fixture([](AudioManager& audio, auto& sounds) {
+        sounds.block("preload.wav");
+        audio.registerSound("step", { "preload.wav" });
+        audio.preload("step");
+        sounds.waitForLoad("preload.wav");
+        audio.releaseSound("step");
+        sounds.unblock("preload.wav");
+        audio.stopThread();
+        assert(!audio.isReady("step"));
+        assert(sounds.bufferCount() == 0);
+        assert(sounds.sourceCount() == 0);
+    });
+
+    // A missing file is tried once even if the caller checks/preloads every
+    // frame. Explicit registration allows a deliberate retry after correction.
+    fixture([](AudioManager& audio, auto& sounds) {
+        audio.registerSound("missing", { "missing.wav" });
+        audio.preload("missing");
+        sounds.waitForLoad("missing.wav");
+        waitFor([&] { return audio.playbackStatus("missing").state == AudioPlaybackState::STOPPED; });
+        for (int i = 0; i < 100; ++i)
+        {
+            audio.preload("missing");
+            audio.play("missing");
+            assert(!audio.playReady("missing"));
+            audio.update();
+        }
+        // A sentinel load establishes that the worker has drained prior work.
+        audio.registerSound("sentinel", { "sentinel.wav" });
+        audio.preload("sentinel");
+        waitFor([&] { return audio.isReady("sentinel"); });
+        assert(sounds.loads("missing.wav") == 1);
+        audio.registerSound("missing", { "fixed.wav" });
+        audio.preload("missing");
+        waitFor([&] { return audio.isReady("missing"); });
+        assert(sounds.loads("fixed.wav") == 1);
+        assert(sounds.plays("fixed.wav") == 0);
+    });
+
     // Stop during a blocked WAV decode must prevent late publication/playback.
     for (bool fade : { false, true }) fixture([&](AudioManager& audio, auto& sounds) {
         sounds.block("slow.wav");

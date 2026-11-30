@@ -11,7 +11,8 @@ namespace Ge
 	class AudioSource : public GObject
 	{
 	public:
-		AudioSource(SoundBuffer* sb, std::string name = "AudioSource", bool music = false);
+		AudioSource(SoundBuffer* sb, std::string name = "AudioSource", bool music = false,
+			bool registerSceneObject = true);
 		void play();
 		void pause();
 		void stop();

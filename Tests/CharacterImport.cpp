@@ -62,9 +62,14 @@ void checkSkinning(const FBXSkinnedData& data, const Skeleton& skeleton)
             const glm::vec3 source(skeleton.bindTransform * glm::vec4(vertex.pos, 1.f));
             minimum = glm::min(minimum, source); maximum = glm::max(maximum, source);
         }
-    // The exported mesh objects have different local scales and origins. All
-    // parts must reconstruct into the same centimeter, Y-up source space.
-    require(std::abs(minimum.y) < .01f && maximum.y > 166.f && maximum.y < 168.f,
+    // Blender can export a different uniform armature scale. Check the shared
+    // Y-up shape in its root units rather than hard-coding the previous export's
+    // centimetre bounds (the animation pack now has a three-times larger root).
+    const auto root = skeleton.nameToID.find("Root");
+    require(root != skeleton.nameToID.end(), "The character's root was lost");
+    const float rootScale = glm::length(glm::vec3(skeleton.bones[root->second].bindPose[1]));
+    require(rootScale > 0.0f && std::abs(minimum.y / rootScale) < .0001f &&
+        maximum.y / rootScale > 1.66f && maximum.y / rootScale < 1.68f,
         "FBX mesh-to-skeleton conversion changed the character's height/origin");
 }
 }

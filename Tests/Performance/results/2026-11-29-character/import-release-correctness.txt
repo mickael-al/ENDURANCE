@@ -1,0 +1,9 @@
+lto-wrapper: warning: using serial compilation of 4 LTRANS jobs
+lto-wrapper: note: see the ‘-flto’ option documentation for more information
+lto-wrapper: warning: using serial compilation of 3 LTRANS jobs
+lto-wrapper: note: see the ‘-flto’ option documentation for more information
+baseline: geometry_ms=1327.340 animation_ms=7840.603 total_ms=9167.943 meshes=15 bones=128 clips=17 poses=412672
+current: geometry_ms=1388.690 animation_ms=984.180 total_ms=2372.870 meshes=15 bones=128 clips=17 poses=412672
+baseline median: geometry_ms=1327.340 animation_ms=7840.603 total_ms=9167.943
+current median: geometry_ms=1388.690 animation_ms=984.180 total_ms=2372.870
+Exact comparison passed: all clip names, timing, source curves and sampled pose fields.

@@ -3,6 +3,7 @@
 
 #include "ThreadQueue.hpp"
 #include <unordered_map>
+#include <unordered_set>
 #include "PointeurClass.hpp"
 #include <atomic>
 #include <cstdint>
@@ -59,6 +60,8 @@ struct AudioRequest
     float volume = 1.0f;
     std::uint64_t loadId = 0;
     float loopBlendSeconds = 0.0f;
+    bool startOnLoad = true;
+    float shortResonanceMix = 0.0f;
 };
 
 struct AudioTrack
@@ -92,8 +95,17 @@ class AudioManager
 public:
     AudioManager();
     ~AudioManager();    
-    void registerSound(const std::string& key, const std::vector<std::string>& paths);
+    void registerSound(const std::string& key, const std::vector<std::string>& paths, float shortResonanceMix = 0.0f);
     void play(const std::string& key, AudioPlayType pType = AudioPlayType::ONCE, SoundType sType = SoundType::MUSIC, unsigned int nb_multi = 0, float volume = 1.0f, float loopBlendSeconds = 0.0f);
+    // Decode on the existing worker without starting playback. Failures are
+    // remembered until releaseSound/registerSound, avoiding per-frame retries.
+    void preload(const std::string& key, SoundType sType = SoundType::SFX, float loopBlendSeconds = 0.0f);
+    bool isReady(const std::string& key) const;
+    // Immediate events only: returns false without loading/queuing playback if
+    // not ready or globally paused. A missed footstep never plays late.
+    bool playReady(const std::string& key, AudioPlayType pType = AudioPlayType::ONCE,
+        SoundType sType = SoundType::SFX, unsigned int nb_multi = 0, float volume = 1.0f);
+    void setPitch(const std::string& key, float pitch);
     void stop(const std::string& key);
     void stopFade(const std::string& key, float duration);
     // Cancels any pending load and unregisters/releases the source and its PCM buffers.
@@ -115,6 +127,10 @@ public:
     bool musicState();
     AudioPlaybackStatus playbackStatus(const std::string& key) const;
 private:
+    bool playInternal(const std::string& key, AudioPlayType pType, SoundType sType,
+        unsigned int nb_multi, float volume, float loopBlendSeconds, bool allowLoad);
+    void queueLoad(const std::string& key, AudioPlayType pType, SoundType sType,
+        unsigned int nb_multi, float volume, float loopBlendSeconds, bool startOnLoad); // Requires m_dataMutex.
     void threadFunc();
     void loadSound(const AudioRequest& request);
     bool isCurrentLoad(const AudioRequest& request) const; // Requires m_dataMutex.
@@ -125,9 +141,16 @@ private:
     void updateNormal(AudioTrack& sound);
 private:
     const ptrClass* m_pc;
-    std::unordered_map<std::string, std::vector<std::string>> m_registry;
+    struct Registration
+    {
+        std::vector<std::string> paths;
+        float shortResonanceMix = 0.0f;
+    };
+    std::unordered_map<std::string, Registration> m_registry;
     std::unordered_map<std::string, std::unique_ptr<AudioTrack>> m_sounds;
     std::unordered_map<std::string, std::uint64_t> m_pendingLoads;
+    std::unordered_set<std::string> m_failedLoads;
+    std::unordered_map<std::string, float> m_pitchConfigurations;
     std::uint64_t m_nextLoadId = 0;
 
     struct SpatialConfiguration

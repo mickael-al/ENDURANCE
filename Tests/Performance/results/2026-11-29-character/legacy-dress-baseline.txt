@@ -1,0 +1,5 @@
+Reference: 4c7a34e (isolated baseline source overlay)
+PASS dress proxy=598 contact allowance=0.136408m, stabilized at rest, stale/impulsive output rejected
+RUN dress 60Hz idle frames=60 fresh=60 one-frame=60 16.7ms=60
+RUN dress 60Hz accelerate0to40 frames=900 fresh=489 one-frame=470 16.7ms=470
+Fresh running garment repeatedly failed presentation coherence

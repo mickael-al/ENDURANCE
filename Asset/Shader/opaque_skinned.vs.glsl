@@ -1,4 +1,5 @@
 #version 450
+#include "Geometry/camera_relative.glsl"
 
 layout(std430, binding = 0) buffer UniformBufferCamera
 {
@@ -58,11 +59,11 @@ layout(std430, binding = 5) buffer BoneCharacterData
 
 uniform int offsetUbo;
 
-in vec3 a_Position;
-in vec3 a_Normal;
-in vec3 a_Tangents;
-in vec3 a_Color;
-in vec2 a_TexCoords;
+layout(location = 0) in vec3 a_Position;
+layout(location = 1) in vec3 a_Normal;
+layout(location = 2) in vec3 a_Tangents;
+layout(location = 3) in vec3 a_Color;
+layout(location = 4) in vec2 a_TexCoords;
 
 layout(location = 0) out vec2 fragTexCoord;
 layout(location = 1) out vec3 Color;
@@ -101,11 +102,16 @@ void main()
 	finalMatrix += bc.bm[bcd.off + idMatrix.y] * weightMatrix.y;
 	finalMatrix += bc.bm[bcd.off + idMatrix.z] * weightMatrix.z;
 	finalMatrix += bc.bm[bcd.off + idMatrix.w] * weightMatrix.w;
-	finalMatrix = ubo.ubo[offsetUbo + gl_InstanceID].ubo * finalMatrix;	
+#ifdef GE_CAMERA_RELATIVE
+    vec4 wp = geRelative.modelView * (finalMatrix * vec4(a_Position, 1.0));
+    finalMatrix = geRelative.model * finalMatrix;
+#else
+	finalMatrix = ubo.ubo[offsetUbo + gl_InstanceID].ubo * finalMatrix;
+    vec4 wp = ubc.view * finalMatrix * vec4(a_Position, 1.0);
+#endif
 
 	imaterial = ubo.ubo[offsetUbo + gl_InstanceID].mat_index;
 	fragTexCoord = ubm.ubm[imaterial].offset + a_TexCoords * ubm.ubm[imaterial].tilling;
-	vec4 wp = ubc.view * finalMatrix * vec4(a_Position, 1.0);
 	ViewPos = vec3(wp);
 	Color = vec3(1.0);
 	mat3 tangentMatrix = mat3(finalMatrix);

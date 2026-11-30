@@ -68,8 +68,10 @@ namespace
 
     struct SolidSweep final : btCollisionWorld::ClosestConvexResultCallback
     {
-        SolidSweep(const btVector3& from, const btVector3& to, const btCollisionObject* skip)
-            : ClosestConvexResultCallback(from, to), ignored(skip), displacement(to - from) {}
+        SolidSweep(const btVector3& from, const btVector3& to, const btCollisionObject* skip,
+            float supportNormalY = -1.f)
+            : ClosestConvexResultCallback(from, to), ignored(skip), displacement(to - from),
+              minimumNormalY(supportNormalY) {}
         bool needsCollision(btBroadphaseProxy* proxy) const override
         {
             return ClosestConvexResultCallback::needsCollision(proxy) &&
@@ -82,10 +84,12 @@ namespace
             // Starting on a floor/wall must allow motion parallel to or away
             // from it. Penetration recovery is a separate query.
             if (normal.dot(displacement) >= -1.e-7f) return m_closestHitFraction;
+            if (minimumNormalY >= 0.f && normal.y() < minimumNormalY) return m_closestHitFraction;
             return ClosestConvexResultCallback::addSingleResult(result, normalInWorld);
         }
         const btCollisionObject* ignored;
         btVector3 displacement;
+        float minimumNormalY;
     };
 
     struct CapsuleContacts final : btCollisionWorld::ContactResultCallback
@@ -124,6 +128,7 @@ namespace Ge
         {
             std::uint64_t id = 0, epoch = 0;
             int worldIndex = -1;
+            SurfaceKind kind = SurfaceKind::Generic;
             btTransform previous = btTransform::getIdentity();
             btVector3 linear{0, 0, 0}, angular{0, 0, 0};
         };
@@ -179,6 +184,7 @@ namespace Ge
             hit.surfaceVelocity = velocity(object, entry, point);
             hit.localToWorld = glmTransform(transform);
             hit.anchor.id = entry.id;
+            hit.kind = entry.kind;
             hit.anchor.localPoint = glmVector(transform.inverse() * point);
             hit.anchor.localNormal = glmVector(transform.getBasis().transpose() * bt(hit.normal));
         }
@@ -188,11 +194,11 @@ namespace Ge
         : m_state(std::make_unique<State>(world)) { beginStep(0.f); }
     BulletCharacterSurfaceQuery::~BulletCharacterSurfaceQuery() = default;
 
-    void BulletCharacterSurfaceQuery::onObjectAdded(const btCollisionObject* object)
+    void BulletCharacterSurfaceQuery::onObjectAdded(const btCollisionObject* object, SurfaceKind kind)
     {
         if (object == nullptr) return;
         m_state->remove(object);
-        m_state->add(object);
+        m_state->add(object).kind = kind;
     }
     void BulletCharacterSurfaceQuery::onObjectRemoved(const btCollisionObject* object)
     {
@@ -251,6 +257,23 @@ namespace Ge
         btCapsuleShape shape(radius, totalHeight - 2.f * radius);
         const auto from = capsuleTransform(feetFrom, totalHeight), to = capsuleTransform(feetTo, totalHeight);
         SolidSweep callback(from.getOrigin(), to.getOrigin(), m_state->ignored);
+        m_state->world.convexSweepTest(&shape, from, to, callback, 0.f);
+        if (!callback.hasHit()) return false;
+        m_state->fill(callback.m_hitCollisionObject, callback.m_closestHitFraction,
+            callback.m_hitPointWorld, callback.m_hitNormalWorld, hit);
+        return true;
+    }
+
+    bool BulletCharacterSurfaceQuery::sweepGroundSupport(const glm::vec3& feetFrom, const glm::vec3& feetTo,
+        float radius, float totalHeight, float minimumNormalY, SurfaceHit& hit)
+    {
+        hit = SurfaceHit{};
+        if (!finite(feetFrom) || !finite(feetTo) || !capsuleDimensions(radius, totalHeight) ||
+            !finite(minimumNormalY) || minimumNormalY < 0.f || minimumNormalY > 1.f ||
+            glm::dot(feetTo - feetFrom, feetTo - feetFrom) < 1.e-14f) return false;
+        btCapsuleShape shape(radius, totalHeight - 2.f * radius);
+        const auto from = capsuleTransform(feetFrom, totalHeight), to = capsuleTransform(feetTo, totalHeight);
+        SolidSweep callback(from.getOrigin(), to.getOrigin(), m_state->ignored, minimumNormalY);
         m_state->world.convexSweepTest(&shape, from, to, callback, 0.f);
         if (!callback.hasHit()) return false;
         m_state->fill(callback.m_hitCollisionObject, callback.m_closestHitFraction,

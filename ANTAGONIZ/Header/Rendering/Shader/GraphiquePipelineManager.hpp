@@ -30,6 +30,11 @@ namespace Ge
 		void destroyPipeline(GraphiquePipeline * pipeline);
 		// Both programs are built during initialize(), never during a frame.
 		GraphiquePipeline* getDeferredLightingPipeline(bool ssaoEnabled) const;
+        // Opt-in render frames prepare both variants during asset/startup work.
+        // Setting the current view's buffer later never compiles a shader.
+        bool prepareCameraRelativeLighting();
+        void setCameraRelativeLightingBuffer(unsigned buffer);
+        unsigned cameraRelativeLightingBuffer() const { return m_cameraRelativeLightingBuffer; }
 		std::vector<GraphiquePipeline *> & GetPipelines();
 		std::vector<CustomRenderer*> & getCustomRenderer();
 		void addCustomRenderer(CustomRenderer * c);
@@ -39,6 +44,9 @@ namespace Ge
 		// Shares the default pipeline's ShaderPair; owned separately from user
 		// pipelines so release() cannot restore it later without its defines.
 		GraphiquePipeline* m_deferredWithoutSsao = nullptr;
+        GraphiquePipeline* m_relativeDeferredWithSsao = nullptr;
+        GraphiquePipeline* m_relativeDeferredWithoutSsao = nullptr;
+        unsigned m_cameraRelativeLightingBuffer = 0;
 		std::vector<ShaderPair*> m_fileNameShaders;
 		std::vector<GraphiquePipeline*> m_graphiquePipeline;//TODO Use ** to release shader without remove first *
 		std::vector<CustomRenderer*> m_customRenderers;

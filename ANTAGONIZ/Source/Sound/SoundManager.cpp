@@ -40,7 +40,7 @@ namespace Ge
 	}
 
 	SoundBuffer * SoundManager::createBuffer(const char* filepath, bool forceMono,
-		bool retainAnalysisPcm, float loopBlendSeconds)
+		bool retainAnalysisPcm, float loopBlendSeconds, float shortResonanceMix)
 	{
 		if (filepath == nullptr || filepath[0] == '\0')
 		{
@@ -65,6 +65,12 @@ namespace Ge
 		{
 			Debug::Error("SoundBuffer nullptr");
 			return nullptr;
+		}
+		if (shortResonanceMix > 0.0f)
+		{
+			const unsigned channels = format == AL_FORMAT_MONO8 || format == AL_FORMAT_MONO16 ? 1u : 2u;
+			const unsigned bits = format == AL_FORMAT_MONO8 || format == AL_FORMAT_STEREO8 ? 8u : 16u;
+			processSoundShortResonance(buffer, size, frequency, channels, bits, shortResonanceMix);
 		}
 
 		// Optional loop seam conditioning is done before the device lock, on the
@@ -102,7 +108,7 @@ namespace Ge
 		}
 	}
 
-	AudioSource* SoundManager::createSource(SoundBuffer* sb, std::string name, bool music)
+	AudioSource* SoundManager::createSource(SoundBuffer* sb, std::string name, bool music, bool registerSceneObject)
 	{
 		if (sb == nullptr)
 		{
@@ -115,7 +121,7 @@ namespace Ge
 			Debug::Warn("SoundManager::createSource(): audio context is unavailable");
 			return nullptr;
 		}
-		AudioSource* audio = m_poolAudio.newObject(sb, name, music);
+		AudioSource* audio = m_poolAudio.newObject(sb, name, music, registerSceneObject);
 		audio->setBusGain(music ? m_musicVolume : m_sfxVolume);
 		m_audios.push_back(audio);
 		return audio;

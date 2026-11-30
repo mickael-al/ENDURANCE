@@ -69,6 +69,7 @@ void LightManager::release()
 		m_lights.pop_back();
 		delete light;
 	}
+	m_preciseShadowMatrices.clear();
 	m_gdm->str_dataMisc.lightCount = 0;
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 	glDeleteBuffers(1, &m_ssbo);
@@ -137,6 +138,9 @@ void LightManager::updateStorageShadow()
 			countTotal += m_lights[i]->getStatus() == 0 ? SHADOW_MAP_CASCADE_COUNT : (m_lights[i]->getStatus() == 1 ? SHADOW_MAP_CUBE_COUNT : SHADOW_MAP_SPOT_COUNT);
 		}
 	}
+	// Layer indices can move after a light is removed or disabled. Invalidate
+	// every entry until updateStorage() republishes the corresponding matrix.
+	m_preciseShadowMatrices.assign(static_cast<std::size_t>(countTotal), PreciseShadowMatrix{});
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, m_ssboShadow);
 	glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(ShadowMatrix) * countTotal, nullptr, GL_DYNAMIC_DRAW);
 	// Mapping active lights refreshes their transform and then their shadow matrices.
@@ -305,6 +309,25 @@ bool LightManager::getShadowMatrix(unsigned int shadowIndex, glm::mat4& matrix) 
 		}
 	}
 	return false;
+}
+
+void LightManager::updatePreciseShadowMatrix(unsigned layer, const glm::dmat4& worldToShadow)
+{
+	if (layer >= m_preciseShadowMatrices.size()) return;
+	auto& snapshot = m_preciseShadowMatrices[layer];
+	snapshot.worldToShadow = worldToShadow;
+	snapshot.valid = true;
+}
+
+bool LightManager::getRelativeShadowMatrix(unsigned layer, const glm::dvec3& origin, glm::mat4& out) const
+{
+	if (layer >= m_preciseShadowMatrices.size() || !m_preciseShadowMatrices[layer].valid) return false;
+	const auto& matrix = m_preciseShadowMatrices[layer].worldToShadow;
+	// Equivalent to matrix * translate(origin), with one matrix/vector product
+	// instead of a general matrix multiplication. No allocation or light scan.
+	out = glm::mat4(matrix);
+	out[3] = glm::vec4(matrix * glm::dvec4(origin, 1.0));
+	return true;
 }
 
 SpotLight * LightManager::createSpotLight(glm::vec3 position, glm::vec3 color, glm::vec3 euler, float angle, std::string name)
