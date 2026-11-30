@@ -52,6 +52,8 @@ struct TrailScene final : SmokeScene
         require(legacy.error().empty() && legacy.speedTrail,"Existing scenes failed to enable default trail");
         report["settings_round_trip_and_legacy_defaults"]=true;
         SmokeScene::load();
+        // The trail is nocturnal; retain an actual sun, below the horizon.
+        lights.front()->setEulerAngles({38.0f,-40.0f,0.0f});
         for(auto* light:lights) light->setshadow(false);
         character.cameraYaw=0; character.cameraPitch=-12;
         character.cameraDistance=8; character.cameraTargetHeight=1.30f;

@@ -178,6 +178,8 @@ def main():
     environment = os.environ.copy()
     environment.setdefault("ALSOFT_DRIVERS", "null")
     environment["ENDURANCE_SMOKE_START_PHASE"] = options.start_phase
+    if options.start_phase == "trail":
+        options.atmosphere = True  # Night-only effect needs the real celestial source.
     for name in ("NO_CLOTH", "NO_SHADOWS", "NO_NORMAL_MAPS", "ATMOSPHERE", "TERRAIN", "MOVEMENT", "CLOSEUP", "CASTER_PROBE", "CLOSEUP_BACK", "TRANSLATION_PROBE"):
         if getattr(options, name.lower()):
             environment[f"ENDURANCE_SMOKE_{name}"] = "1"

@@ -25,6 +25,16 @@ namespace
     constexpr double PhasePeriod = 64.0*6.283185307179586476925286766559;
     constexpr char ShaderRoot[] = "../ENDURANCE/Ressources/Shader/Character/";
 
+    float nightVisibility(const Ge::Atmosphere* atmosphere)
+    {
+        if (!atmosphere) return 0.0f;
+        // Fade only below the horizon: off at 0 degrees, full at -6 degrees.
+        // A missing sun returns zero direction and cannot enable the effect.
+        constexpr float TwilightSine = .10452846f; // sin(6 degrees)
+        return glm::smoothstep(0.0f, TwilightSine,
+            -glm::dot(atmosphere->sunDirection(), glm::vec3(0, 1, 0)));
+    }
+
     float safeRange(float value, float low, float high, float fallback)
     {
         // std::isfinite may be folded away by the engine's fast-math build.
@@ -222,13 +232,17 @@ bool EnduranceSpeedTrail::initialize(const ptrClass* engine)
 void EnduranceSpeedTrail::update(const EnduranceCharacter::SpeedTrailInput& input, float dt)
 {
     if (!m->pipeline) return;
+    const float night = nightVisibility(m->engine->renderingEngine->getAtmosphere());
+    // Daylight removes even an existing tail before sampling/uploading. Keep
+    // the allocated resources for the next night, with no active callback.
+    if (night <= 0.0f) { m->clear(); return; }
     m->history.settings.lifetime = safeRange(settings.lifetime, .1f, 2.0f, .60f);
     m->history.settings.maxLength = safeRange(settings.maxLength, 1.0f, 60.0f, 8.0f);
     // Keep the original 80 spatial intervals when shortening the wake:
     // 24m / .30m becomes 8m / .10m, with the same bounded draw budget.
     m->history.settings.sampleSpacing = m->history.settings.maxLength / 80.0f;
     m->parameters = glm::vec4(m->history.settings.lifetime, m->history.settings.maxLength,
-        safeRange(settings.width, .003f, .12f, .014f), safeRange(settings.intensity, 0.0f, 8.0f, .5f));
+        safeRange(settings.width, .003f, .12f, .014f), safeRange(settings.intensity, 0.0f, 8.0f, .5f) * night);
     // Independent from the history clock's precision rebasing. Every shader
     // time frequency repeats at PhasePeriod, so long sessions have no phase pop.
     m->phaseSeconds = std::fmod(m->phaseSeconds + safeRange(dt, 0.0f, 10.0f, 0.0f), PhasePeriod);

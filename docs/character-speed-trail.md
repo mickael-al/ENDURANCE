@@ -22,12 +22,22 @@ de 0,25 s réinitialise ce lissage.
 
 ## Déclenchement et réglages
 
+Les filaments apparaissent uniquement la nuit. Le rendu lit la direction
+normalisée **vers le soleil** du dernier état CPU préparé par l'atmosphère,
+puis calcule `-dot(directionSoleil, verticale)`. Leur intensité passe doucement
+de zéro à pleine puissance lorsque le soleil descend de l'horizon à −6°.
+À l'horizon ou au-dessus, l'historique est effacé et le callback retiré avant
+tout upload ou draw. Sans atmosphère active ou sans soleil identifié, l'effet
+reste éteint ; la lune ne remplace jamais le soleil dans ce calcul.
+
 L'émission utilise `smoothstep(0.95 * maximumRunSpeed, maximumRunSpeed, speed)`.
 Avec 40 m/s, elle est nulle à 38, à mi-intensité à 39 et maximale à 40 m/s.
 Les vitesses supérieures restent à pleine intensité. La vitesse est relative
 au support : être immobile sur une plateforme mobile ne produit pas l'effet.
 Le vol rapide conserve l'effet ; l'attente des collisions et la suspension
 par les mains suspendent l'émission.
+Le fondu nocturne multiplie l'intensité de rendu sans modifier le réglage
+sauvegardé ni les conditions de vitesse.
 
 Ralentir ne supprime pas les points déjà créés : ils restent dans le monde et
 disparaissent progressivement selon leur âge et leur distance le long du
@@ -122,9 +132,12 @@ et fondu d'intersection, trajectoire indépendante de la caméra, vues dans
 l'axe et précision à grande distance. Avec l'historique figé, il vérifie aussi
 la déformation réelle des fils en 0,25 s, les racines immobiles, l'indépendance
 vis-à-vis de la caméra et la continuité du rebouclage temporel.
+Il couvre aussi jour → crépuscule → nuit → jour, l'absence de soleil, le fondu
+nocturne et l'absence de callback/upload/draw en journée, même à 40 m/s.
 Le scénario moteur vérifie l'intégration
 au vrai personnage/Bullet, le sprint à 40 m/s, les virages, le freinage, les
 réglages sérialisés, les téléportations et Stop/Start.
+Il active l'atmosphère et place le soleil sous l'horizon pour tester l'effet.
 
 Les captures du scénario moteur sont prises dans la cible HDR avant bloom,
 avec un éclairage de test et sans terrain procédural. Les vérifications de

@@ -1,9 +1,12 @@
 #pragma once
 #include "glcore.hpp"
+#include <glm/vec3.hpp>
 namespace Ge {
 class Atmosphere {
 public:
     unsigned buffer=0,volume=0;
+    glm::vec3 toSun{0,-1,0};
+    glm::vec3 sunDirection() const { return toSun; }
     // A service double deliberately changes all state the real medium binder
     // owns. Rendering/sampling correctness is tested by check_particle_gpu.py.
     void bindParticleMedium(unsigned program,int location) {

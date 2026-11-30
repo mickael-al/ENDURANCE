@@ -252,6 +252,13 @@ void run() {
     const auto dormantUploads=uploads;
     for(float speed: {0.f,25.f,37.99f,38.f}) for(unsigned i=0;i<6;++i) { update(speed,{double(i)*.1,0,-20});render(); }
     require(drawCount==0 && uploads==dormantUploads && f.renderer.callbacks.empty(),"Dormant trail performs callback/upload/draw work");
+    for(const glm::vec3 sun: {glm::vec3(0,1,0),glm::vec3(1,0,0),glm::vec3(0)}) {
+        f.renderer.atmosphere.toSun=sun;
+        for(unsigned i=0;i<12;++i) {update(40.f,{double(i)/3,0,-20});render();}
+        require(drawCount==0 && uploads==dormantUploads && f.renderer.callbacks.empty() && !trail.stats().pointCount,
+            "Daylight/horizon/missing sun enables trail work at maximum speed");
+    }
+    f.renderer.atmosphere.toSun={0,-1,0};
     for(unsigned i=0;i<60;++i) update(39.f,{double(i)*39/120-10,0,-20});
     render();require(drawCount && f.renderer.callbacks.size()==1,"Last-five-percent speed band failed to activate trail");
     const GLuint buffer=drawnBuffer;
@@ -262,6 +269,19 @@ void run() {
     straight();require(drawnBuffer==buffer,"Trail replaced fixed GPU storage");
     const Image full;
     require(full.energy>0 && full.green>full.red*2 && full.green>full.blue*1.2,"Trail does not produce green emissive light");
+    constexpr float halfTwilight=.10452846f*.5f;
+    f.renderer.atmosphere.toSun={std::sqrt(1-halfTwilight*halfTwilight),-halfTwilight,0};
+    straight();
+    require(std::abs(drawnSettings[3]-.25f)<.0001f && Image().energy>full.energy*.49 && Image().energy<full.energy*.51,
+        "Sun angle does not smoothly fade the whole trail at twilight");
+    require(trail.settings.intensity==.5f,"Night fade mutated the authored glow setting");
+    const auto nightUploads=uploads,nightDraws=drawCount;
+    f.renderer.atmosphere.toSun={0,1,0};
+    update(40.f,{89.*40/120-20,0,-20});render();
+    require(f.renderer.callbacks.empty() && !trail.stats().pointCount && uploads==nightUploads && drawCount==nightDraws,
+        "Sunrise retains an old tail or performs a daytime upload/draw");
+    f.renderer.atmosphere.toSun={0,-1,0}; straight();
+    require(drawnBuffer==buffer && std::abs(drawnSettings[3]-.5f)<.0001f,"Nightfall failed to reuse resources and restore authored glow");
     const auto shortPoints=records.size(); const auto shortVertices=drawnVertices;
     require(shortPoints>=79 && shortPoints<=82,"Short trail lost its spatial sampling density");
     trail.settings.maxLength=24; straight();
@@ -323,7 +343,7 @@ void run() {
     if(glIsProgram(program)) {GLint deleted=0;glGetProgramiv(program,GL_DELETE_STATUS,&deleted);require(deleted,"Trail program not deleted");}
     require(trail.initialize(&f.pointers),"Trail reinitialization failed");
     require(f.renderer.callbacks.empty(),"Reinitialization restored stale trail");trail.release();checkGL("trail cleanup");
-    std::cout<<"PASS speed trail: dormant zero work; 38-40 m/s ramp; bounded draw/storage; tail fade; "
+    std::cout<<"PASS speed trail: dormant/daylight zero work; twilight fade; 38-40 m/s ramp; bounded draw/storage; tail fade; "
         "teleport/clear; GL state/depth-write protocol; occlusion/soft depth; HDR green; cleanup\n";
 }
 }
