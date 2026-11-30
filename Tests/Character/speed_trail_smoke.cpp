@@ -45,7 +45,7 @@ struct TrailScene final : SmokeScene
         EnduranceCharacterComponent restored;
         restored.load(character.serialize());
         require(restored.error().empty() && restored.speedTrail && restored.speedTrailLifetime==.60f &&
-            restored.speedTrailLength==24 && restored.speedTrailIntensity==1.0f &&
+            restored.speedTrailLength==8 && restored.speedTrailIntensity==.5f &&
             restored.speedTrailWidth==.014f,"Trail settings failed to round-trip");
         EnduranceCharacterComponent legacy;
         legacy.load("{\"enabled\":true,\"movementEnabled\":true}");

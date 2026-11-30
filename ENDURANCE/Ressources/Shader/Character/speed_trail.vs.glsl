@@ -62,18 +62,20 @@ void main()
     float progress=max(age/max(uTrailSettings.x*lengthScale,.001),
         behind/max(uTrailSettings.y*lengthScale,.001));
     float tail=1.0-smoothstep(.04,1.0,progress);
-    float phase=age*(22.0+seed*8.0)+strand*2.39996323;
-    float unfurl=smoothstep(0.0,.16,age);
+    // Compress the authored waves with the trail, retaining their detail.
+    // Expiry still uses the real age above, independently of this art clock.
+    float motionAge=age*24.0/max(uTrailSettings.y,1.0);
+    float phase=motionAge*(22.0+seed*8.0)+strand*2.39996323;
+    float unfurl=smoothstep(0.0,.16,motionAge);
     float angle=strand*2.39996323;
-    // All newborn strands fit inside the head. Spread only along the wake,
-    // so the depth-tested head conceals the origin even from a side view.
-    float spread=smoothstep(.05,.90,behind);
-    float lateral=cos(angle)*mix(.018,.10+.09*seed,spread);
-    float vertical=sin(angle)*mix(.014,.08+.06*fract(seed*3.17),spread);
+    // Distinct origins distributed inside the cranium, without a pinched
+    // funnel. The animated opaque head conceals their actual starts.
+    float lateral=cos(angle)*(.065+.02*seed);
+    float vertical=sin(angle)*(.045+.02*fract(seed*3.17));
     // World-space, time-coherent motion: no per-frame random samples, no
     // absolute-world-coordinate noise, and no wandering at the attached head.
-    lateral+=spread*unfurl*((.08+.07*seed)*sin(phase+uTrailTime*.125)+.035*sin(phase*1.7-uTrailTime*.25));
-    vertical+=spread*unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*.125);
+    lateral+=unfurl*((.08+.07*seed)*sin(phase+uTrailTime*.125)+.035*sin(phase*1.7-uTrailTime*.25));
+    vertical+=unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*.125);
     local+=right*lateral+up*vertical;
     vec3 relative=local+(uTrailAnchor-ubc.camPos);
     vec3 widthAxis=cross(tangent,-relative);

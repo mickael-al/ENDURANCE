@@ -122,7 +122,7 @@ struct EnduranceSpeedTrail::Impl
     std::array<GpuPoint, EnduranceCharacter::SpeedTrailHistory::MaxPoints> upload{};
     glm::dvec3 anchor{};
     double phaseSeconds = 0.0;
-    glm::vec4 parameters{.60f, 24.0f, .014f, 1.0f};
+    glm::vec4 parameters{.60f, 8.0f, .014f, .5f};
     Stats statistics;
     std::string error;
 
@@ -223,9 +223,12 @@ void EnduranceSpeedTrail::update(const EnduranceCharacter::SpeedTrailInput& inpu
 {
     if (!m->pipeline) return;
     m->history.settings.lifetime = safeRange(settings.lifetime, .1f, 2.0f, .60f);
-    m->history.settings.maxLength = safeRange(settings.maxLength, 1.0f, 60.0f, 24.0f);
+    m->history.settings.maxLength = safeRange(settings.maxLength, 1.0f, 60.0f, 8.0f);
+    // Keep the original 80 spatial intervals when shortening the wake:
+    // 24m / .30m becomes 8m / .10m, with the same bounded draw budget.
+    m->history.settings.sampleSpacing = m->history.settings.maxLength / 80.0f;
     m->parameters = glm::vec4(m->history.settings.lifetime, m->history.settings.maxLength,
-        safeRange(settings.width, .003f, .12f, .014f), safeRange(settings.intensity, 0.0f, 8.0f, 1.0f));
+        safeRange(settings.width, .003f, .12f, .014f), safeRange(settings.intensity, 0.0f, 8.0f, .5f));
     // Independent from the history clock's precision rebasing. Every shader
     // time frequency repeats at PhasePeriod, so long sessions have no phase pop.
     m->phaseSeconds = std::fmod(m->phaseSeconds + safeRange(dt, 0.0f, 10.0f, 0.0f), PhasePeriod);

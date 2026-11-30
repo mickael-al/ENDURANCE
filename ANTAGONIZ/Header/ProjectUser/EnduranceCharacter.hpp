@@ -59,8 +59,8 @@ public:
     float footstepDensity = 1.0f;
     int footstepBiomeOverride = -1; // -1 samples the terrain; other values preview a biome recipe.
     bool speedTrail = true;
-    float speedTrailLifetime = .60f, speedTrailLength = 24.0f;
-    float speedTrailWidth = .014f, speedTrailIntensity = 1.0f;
+    float speedTrailLifetime = .60f, speedTrailLength = 8.0f;
+    float speedTrailWidth = .014f, speedTrailIntensity = .5f;
     float maximumRunSpeed = 40.0f, accelerationSeconds = 15.0f;
     float jumpHeight = 20.0f;
     float airTurnRateDegrees = 45.0f, airTurnAcceleration = 18.0f;

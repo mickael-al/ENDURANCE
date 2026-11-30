@@ -262,7 +262,14 @@ void run() {
     straight();require(drawnBuffer==buffer,"Trail replaced fixed GPU storage");
     const Image full;
     require(full.energy>0 && full.green>full.red*2 && full.green>full.blue*1.2,"Trail does not produce green emissive light");
-    require(full.peak>1,"Trail has no HDR green core for bloom");
+    const auto shortPoints=records.size(); const auto shortVertices=drawnVertices;
+    require(shortPoints>=79 && shortPoints<=82,"Short trail lost its spatial sampling density");
+    trail.settings.maxLength=24; straight();
+    require(std::abs(int(records.size())-int(shortPoints))<=1 && std::abs(drawnVertices-shortVertices)<=12,
+        "Shortening the trail removed geometry instead of concentrating it");
+    trail.settings.maxLength=8; trail.settings.intensity=8; straight();
+    require(Image().peak>1,"Trail shader clamps HDR radiance");
+    trail.settings.intensity=.5f; straight();
     render(true);require(Image().energy>0,"Trail fails when earlier transparency already disabled depth writes");
     f.opaqueDepth(-.01f);render();require(Image().energy==0,"Trail renders through opaque foreground");
     f.opaqueDepth(-.01f,-2.f);render();require(Image().energy>0,"Sky marker incorrectly occludes trail");

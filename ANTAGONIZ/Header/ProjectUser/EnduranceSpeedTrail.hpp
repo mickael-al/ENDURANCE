@@ -16,9 +16,9 @@ public:
     struct Settings
     {
         float lifetime = .60f;
-        float maxLength = 24.0f;
+        float maxLength = 8.0f;
         float width = .014f;
-        float intensity = 1.0f;
+        float intensity = .5f;
     } settings;
     struct Stats
     {

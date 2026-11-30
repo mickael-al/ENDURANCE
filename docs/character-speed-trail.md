@@ -28,9 +28,9 @@ utilisent les valeurs par défaut sans modification du fichier de scène.
 | --- | ---: | ---: |
 | `speedTrail` | activé | booléen |
 | `speedTrailLifetime` | 0,60 s | 0,1–2 s |
-| `speedTrailLength` | 24 m | 1–60 m |
+| `speedTrailLength` | 8 m | 1–60 m |
 | `speedTrailWidth` | 0,014 m | 0,003–0,12 m |
-| `speedTrailIntensity` | 1,0 | 0–8 |
+| `speedTrailIntensity` | 0,5 | 0–8 |
 
 La longueur visible dépend à la fois de la durée de vie et de la distance
 parcourue ; les quatorze fils secondaires sont plus courts. La largeur règle le
@@ -41,8 +41,10 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
 
 - `EnduranceSpeedTrailHistory` conserve au plus 128 points dans un tableau
   circulaire. L'échantillonnage se fait en distance, avec un dernier point
-  attaché au personnage entre les échantillons. Le pas s'adapte si la longueur
-  demandée dépasse la capacité à 30 cm. Aucune allocation dans la mise à jour
+  attaché au personnage entre les échantillons. Le rendu conserve environ 80
+  intervalles sur la longueur demandée : 10 cm pour 8 m, contre 30 cm pour
+  l'ancienne longueur de 24 m. Les subdivisions des courbes sont conservées et
+  leurs ondulations sont comprimées sur la nouvelle distance. Aucune allocation dans la mise à jour
   de cet historique ; le travail d'insertion reste borné même à grande vitesse.
 - `EnduranceSpeedTrail` prépare une fois un buffer GPU de 8 192 octets et un
   pipeline mis en cache. Il utilise le callback de transparence existant.
@@ -61,8 +63,8 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
   existante. Il n'ajoute ni lumière dynamique, ni passe de bloom, ni simulation.
 - Le composant échantillonne le centre intérieur du crâne après animation/IK,
   avec un décalage local calculé une fois depuis la pose de référence. Les
-  racines sont regroupées dans une zone d'environ 2 cm puis s'écartent derrière
-  le personnage ; le test de profondeur de la tête cache le début de l'émission.
+  racines sont réparties dans le volume du crâne, sans convergence ni ouverture
+  en entonnoir ; le test de profondeur de la tête cache le début de l'émission.
   Le repère des fils
   suit l'orientation du corps, afin qu'un mouvement de regard ne vrille pas
   toute la traînée. Historique et OpenGL appartiennent au thread de rendu ;
@@ -70,7 +72,7 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
 
 Le rendu est additif : diminuer `Trail glow` atténue directement sa contribution
 lumineuse, laissant mieux voir le décor à travers les fils. Le défaut passe de
-2,4 à 1,0 et la largeur est divisée par deux. Les valeurs explicitement
+1,0 à 0,5 ; les seize filaments gardent leur largeur fine de 0,014 m. Les valeurs explicitement
 sauvegardées dans une scène restent prioritaires sur ces nouveaux défauts.
 
 Une image de plus de 0,25 s interrompt l'historique plutôt que de créer un long

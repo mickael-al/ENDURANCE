@@ -1126,9 +1126,9 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
     {
         auto& trail = *m->speedTrail;
         trail.settings.lifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);
-        trail.settings.maxLength = safe(speedTrailLength, 24.0f, 1.0f, 60.0f);
+        trail.settings.maxLength = safe(speedTrailLength, 8.0f, 1.0f, 60.0f);
         trail.settings.width = safe(speedTrailWidth, .014f, .003f, .12f);
-        trail.settings.intensity = safe(speedTrailIntensity, 1.0f, 0.0f, 8.0f);
+        trail.settings.intensity = safe(speedTrailIntensity, .5f, 0.0f, 8.0f);
         SpeedTrailInput input;
         // Sample the final animated head, but keep a stable upright emission
         // frame. Head-look rotations must not twist the whole trail.
@@ -1302,9 +1302,9 @@ void EnduranceCharacterComponent::load(std::string data)
     footstepDensity = safe(footstepDensity, 1.0f, 0.0f, 1.0f);
     footstepBiomeOverride = std::clamp(footstepBiomeOverride, -1, int(ProceduralTerrain::BiomeCount) - 1);
     speedTrailLifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);
-    speedTrailLength = safe(speedTrailLength, 24.0f, 1.0f, 60.0f);
+    speedTrailLength = safe(speedTrailLength, 8.0f, 1.0f, 60.0f);
     speedTrailWidth = safe(speedTrailWidth, .014f, .003f, .12f);
-    speedTrailIntensity = safe(speedTrailIntensity, 1.0f, 0.0f, 8.0f);
+    speedTrailIntensity = safe(speedTrailIntensity, .5f, 0.0f, 8.0f);
     height = safe(height, 1.7f, .3f, 5.0f);
     for (float& p : spawnPosition) if (!finite(p)) p = 0.0f;
     for (float& w : wind) w = safe(w, 0.0f, -100.0f, 100.0f);
