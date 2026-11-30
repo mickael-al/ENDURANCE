@@ -57,12 +57,13 @@ def check_geometry(gl, api):
     gl.uniform(program, 'uTrailSettings', '4f', *settings)
     gl.uniform(program, 'uEnvironmentInvResolution', '2f', 1/960, 1/600)
 
-    def capture(eye=(0., 0., 0.), target=(0., 0., -24.), roll=0., shift=(0., 0., 0.)):
+    def capture(eye=(0., 0., 0.), target=(0., 0., -24.), roll=0., shift=(0., 0., 0.), clock=time):
         shifted_eye = tuple(x+y for x,y in zip(eye, shift))
         shifted_target = tuple(x+y for x,y in zip(target, shift))
         set_camera(fixture, shifted_eye, target=shifted_target, roll=roll)
         gl.bind(fixture.camera, 0); gl.bind(data, 6)
         gl.uniform(program, 'uTrailAnchor', '3f', *(x+y for x,y in zip(anchor, shift)))
+        gl.uniform(program, 'uTrailTime', '1f', clock)
         gl.glUseProgram(program)
         gl.glEnable(0x8C89)
         gl.glBeginTransformFeedback(0x0000)
@@ -74,6 +75,42 @@ def check_geometry(gl, api):
         return [values[i:i+10] for i in range(0, len(values), 10)]
 
     reference = capture()
+    # Freeze age/distance/history to represent the steady pattern behind a
+    # constant-speed runner. Time alone must visibly change its curvature.
+    later = capture(clock=time+.25)
+    interior = []
+    deformations = []
+    for instance in range(2):  # The two main, fully visible long filaments.
+        strand_indices = []
+        for span in range(point_count-1):
+            for step in range(4):  # One side per unique subdivision center.
+                fraction = step/4
+                behind = points[span*16+11]*(1-fraction)+points[(span+1)*16+11]*fraction
+                if .35 < behind < settings[1]*.55:
+                    strand_indices.append(instance*vertex_count+span*12+1+step*2)
+        assert strand_indices, 'No visible interior vertices to check temporal motion'
+        strand_changes = [tuple(later[i][j]-reference[i][j] for j in range(3)) for i in strand_indices]
+        average = tuple(sum(p[j] for p in strand_changes)/len(strand_changes) for j in range(3))
+        deformations.append(math.sqrt(sum(sum((p[j]-average[j])**2 for j in range(3)) for p in strand_changes)/len(strand_changes)))
+        interior.extend(strand_indices)
+    changes = [tuple(later[i][j]-reference[i][j] for j in range(3)) for i in interior]
+    motion = math.sqrt(sum(sum(v*v for v in p) for p in changes)/len(changes))
+    deformation = min(deformations)
+    assert motion > .02 and deformation > .012, 'Trail curves remain fixed or only translate as a rigid shape'
+    assert max(math.dist(p[:3],q[:3]) for p,q in zip(reference,later)) < .5, 'Temporal deformation is unbounded'
+    assert points[(point_count-1)*16+3] == 0, 'Captured head endpoint must be newborn'
+    for instance in range(instances):
+        head = (instance+1)*vertex_count-1
+        assert math.dist(reference[head][:3],later[head][:3]) < 1e-5, 'Animated trail origin wanders inside the head'
+    later_orbit = capture(eye=(12.,8.,5.),target=(0.,0.,-24.),roll=1.2,clock=time+.25)
+    assert max(math.dist(p[:3],q[:3]) for p,q in zip(later,later_orbit)) < 1e-5, 'Temporal deformation depends on camera orbit'
+    period = 64*2*math.pi  # Matches the renderer's bounded animation clock.
+    at_zero, at_period = capture(clock=0), capture(clock=period)
+    assert max(math.dist(p[:3],q[:3]) for p,q in zip(at_zero,at_period)) < 2e-4, 'Trail clock wrapping changes the wave phase'
+    negative, wrapped = capture(clock=-1/120), capture(clock=period-1/120)
+    assert max(math.dist(p[:3],q[:3]) for p,q in zip(negative,wrapped)) < 2e-4, 'Trail phase is discontinuous near clock wrap'
+    before_wrap, after_wrap = capture(clock=period-.001), capture(clock=.001)
+    assert max(math.dist(p[:3],q[:3]) for p,q in zip(before_wrap,after_wrap)) < .01, 'Trail animation pops when its clock wraps'
     for eye, target, roll in (((0.,0.,0.), (0.,0.,-24.), 1.2),
                               ((12.,8.,5.), (0.,0.,-24.), 0.),
                               ((-24.,0.,-24.), (0.,0.,-24.), 0.),
@@ -99,6 +136,7 @@ def check_geometry(gl, api):
     gl.glBindBufferBase(0x8C8E, 0, 0); gl.glBindFramebuffer(0x8D40, 0)
     gl.check('speed trail transform feedback')
     print('PASS trail geometry: actual curved history; world-fixed centerlines under orbit/roll; finite end-on views; local large-world precision; bounded width', flush=True)
+    print(f'PASS temporal curvature: {motion:.4f} m RMS motion / {deformation:.4f} m shape change in .25s; fixed roots; continuous clock wrap', flush=True)
 
 
 def main():

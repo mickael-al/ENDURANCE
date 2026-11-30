@@ -298,6 +298,85 @@ void allocationAndLongSession()
     const glm::dvec3 frozen = history.point(0).position;
     require(frozen.x > 199960, "Long-session history lost world position precision");
 }
+
+void emitterSmoothingAndBounds()
+{
+    SpeedTrailEmitter emitter;
+    const glm::vec3 base(0, 1.5f, 0);
+    require(glm::length(emitter.update(base, .01f) - base) == 0, "Emitter first sample did not snap to head");
+    double rawEnergy = 0, filteredEnergy = 0;
+    const auto before = allocations;
+    for (unsigned i = 1; i <= 240; ++i)
+    {
+        glm::vec3 raw = base;
+        raw.x = .012f * std::sin(float(i) * 6.28318530718f * 12.f / 120.f);
+        const auto filtered = emitter.update(raw, 1.f / 120);
+        require(glm::length(filtered - raw) <= .020001f, "Emitter escaped its head attachment bound");
+        if (i > 120)
+        {
+            rawEnergy += double(raw.x) * raw.x;
+            filteredEnergy += double(filtered.x) * filtered.x;
+        }
+    }
+    require(filteredEnergy < rawEnergy * .20, "Emitter failed to attenuate rapid head jitter");
+    for (unsigned i = 0; i < 1000; ++i)
+    {
+        const glm::vec3 raw = base + glm::vec3(i % 2 ? .4f : -.4f, .05f, -.1f);
+        require(glm::length(emitter.update(raw, 1.f / 120) - raw) <= .020001f,
+            "Abrupt head poses pulled the emitter outside its 2 cm bound");
+    }
+    require(allocations == before, "Emitter update allocated heap memory");
+
+    for (unsigned frequency : {15u, 30u, 60u, 120u})
+    {
+        emitter.reset(); emitter.update(base, 0);
+        glm::vec3 filtered;
+        const glm::vec3 target = base + glm::vec3(.01f, 0, 0);
+        for (unsigned frame = 0; frame < frequency / 5; ++frame)
+            filtered = emitter.update(target, 1.f / frequency);
+        require(near(filtered.x, .01 * (1 - std::exp(-4.0)), 1.0e-6),
+            "Emitter response changed with frame rate");
+    }
+}
+
+void emitterPauseResetAndInvalidInputs()
+{
+    SpeedTrailEmitter emitter;
+    const glm::vec3 base(0, 1.5f, 0), nearby(.01f, 1.5f, 0), moved(.4f, 1.7f, -.2f);
+    emitter.update(base, .01f);
+    require(glm::length(emitter.update(nearby, 0) - base) == 0, "Paused emitter advanced its smoothing clock");
+    const auto paused = emitter.update(moved, 0);
+    require(glm::length(paused - moved) <= .020001f, "Paused pose change escaped the head attachment bound");
+    require(glm::length(emitter.update(moved, 0) - paused) < 1.0e-6f, "Paused emitter drifted with repeated calls");
+    emitter.reset();
+    require(glm::length(emitter.update(nearby, .01f) - nearby) == 0, "Emitter reset retained a previous attachment");
+
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float infinity = std::numeric_limits<float>::infinity();
+    for (float dt : {-.01f, .251f, infinity, nan})
+    {
+        emitter.reset(); emitter.update(base, .01f);
+        require(glm::length(emitter.update(moved, dt) - moved) == 0,
+            "Invalid time or hitch did not snap the emitter to its current head");
+    }
+    for (unsigned axis = 0; axis < 3; ++axis)
+        for (float invalid : {nan, infinity, -infinity})
+        {
+            emitter.update(base, .01f);
+            glm::vec3 raw = base; raw[axis] = invalid;
+            const auto cleared = emitter.update(raw, .01f);
+            require(finite(cleared.x) && finite(cleared.y) && finite(cleared.z) && glm::length(cleared) == 0,
+                "Invalid head position leaked nonfinite emitter state");
+            require(glm::length(emitter.update(moved, .01f) - moved) == 0,
+                "Invalid position failed to reset the emitter");
+        }
+    emitter.reset();
+    const float extreme = std::numeric_limits<float>::max();
+    emitter.update(glm::vec3(extreme), .01f);
+    const auto bounded = emitter.update(glm::vec3(-extreme), .01f);
+    require(finite(bounded.x) && finite(bounded.y) && finite(bounded.z),
+        "Extreme finite head positions overflowed the emitter");
+}
 }
 
 int main()
@@ -306,7 +385,8 @@ int main()
     {
         thresholds(); stopAndRestart(); worldTrajectoryAndFrames(); stationaryAndLiveHead();
         invalidInputsAndTeleport(); frameRateIndependenceAndBounds(); allocationAndLongSession();
-        std::cout << "Character speed-trail history tests passed\n";
+        emitterSmoothingAndBounds(); emitterPauseResetAndInvalidInputs();
+        std::cout << "Character speed-trail history and emitter tests passed\n";
     }
     catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }
 }

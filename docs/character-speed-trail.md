@@ -5,6 +5,21 @@ suivent le trajet parcouru, y compris les virages et les vols rapides. Les
 longueurs et les ondulations diffèrent entre les fils ; le cœur vert pâle et
 le halo émeraude alimentent le bloom HDR déjà présent dans le moteur.
 
+Les courbures évoluent aussi avec le temps, même à vitesse constante : une onde
+parcourt chaque filament et une onde secondaire circule en sens inverse. Les
+vitesses diffèrent légèrement entre les fils, avec des cycles d'environ 1,2 à
+2,3 secondes. Ces ondes ne déplacent pas les racines et l'amplitude reste
+discrète ; la longueur, la transparence et le nombre de points sont inchangés.
+
+L'émission amortit les petites secousses de l'animation avec un lerp exponentiel
+(`1 - exp(-20 * dt)`) dans le repère du corps. La translation et la rotation
+du personnage s'appliquent immédiatement, sans retard lié aux 40 m/s. Le
+décalage du point lissé est limité à 2 cm du centre réel de la tête : il ne peut
+pas rester derrière le personnage lors d'un virage ou d'un changement de pose.
+Le fondu initial et le test de profondeur de la tête sont conservés. Une
+téléportation, une désactivation, une reprise d'émission ou une image de plus
+de 0,25 s réinitialise ce lissage.
+
 ## Déclenchement et réglages
 
 L'émission utilise `smoothstep(0.95 * maximumRunSpeed, maximumRunSpeed, speed)`.
@@ -57,6 +72,9 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
   la caméra, un fondu en bout et des ondulations continues. La ligne centrale
   reste indépendante de l'orbite de caméra. Des coordonnées locales autour
   d'une origine grossière évitent les pertes de précision à grande altitude.
+  L'animation temporelle réutilise les deux sinus et le cosinus des ondulations,
+  sans simulation CPU supplémentaire. Ses fréquences sont des multiples de
+  1/64 pour que le rebouclage de l'horloge à `64 * 2π` soit continu.
 - Le rendu additionne la lumière, respecte le test de profondeur et le protocole
   de désactivation d'écriture de profondeur du moteur. Il utilise la profondeur
   opaque séparée pour adoucir les intersections et la transmission atmosphérique
@@ -67,7 +85,9 @@ dans `ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl`.
   en entonnoir ; le test de profondeur de la tête cache le début de l'émission.
   Le repère des fils
   suit l'orientation du corps, afin qu'un mouvement de regard ne vrille pas
-  toute la traînée. Historique et OpenGL appartiennent au thread de rendu ;
+  toute la traînée. Le lissage de la source conserve un seul vecteur local et
+  une interpolation par image ; les points déjà émis restent fixes.
+  Historique et OpenGL appartiennent au thread de rendu ;
   cette petite mise à jour n'ajoute pas de tâche ni de synchronisation CPU.
 
 Le rendu est additif : diminuer `Trail glow` atténue directement sa contribution
@@ -94,10 +114,15 @@ python3 Tests/Character/run_engine_smoke.py --build-dir build/character-debug \
 Les tests CPU couvrent les seuils, les arrêts/reprises, les virages, les données
 invalides, les hitches, les téléportations, les fréquences 15/30/60/120 Hz et
 50 000 mises à jour sans allocation. Ils tournent en normal et fast-math.
+Ils vérifient aussi l'atténuation des secousses de la source, la borne de 2 cm,
+le lissage à 15/30/60/120 Hz, les pauses et la réinitialisation sans allocation.
 Le test OpenGL exécute la classe et les shaders de production : budget fixe,
 état GL restauré, extinction complète, rampe de vitesse, cœur HDR, profondeur
 et fondu d'intersection, trajectoire indépendante de la caméra, vues dans
-l'axe et précision à grande distance. Le scénario moteur vérifie l'intégration
+l'axe et précision à grande distance. Avec l'historique figé, il vérifie aussi
+la déformation réelle des fils en 0,25 s, les racines immobiles, l'indépendance
+vis-à-vis de la caméra et la continuité du rebouclage temporel.
+Le scénario moteur vérifie l'intégration
 au vrai personnage/Bullet, le sprint à 40 m/s, les virages, le freinage, les
 réglages sérialisés, les téléportations et Stop/Start.
 

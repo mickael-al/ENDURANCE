@@ -14,6 +14,22 @@ struct SpeedTrailInput
     bool emit = true;
 };
 
+// Smooth only the animated offset in character-facing local metres. The caller
+// reapplies the current facing and world root so sprint travel never adds lag.
+class SpeedTrailEmitter
+{
+public:
+    // At most 2 cm from the current head sample. A pause preserves the filter
+    // but still enforces that bound. Invalid time/hitches snap to the sample;
+    // invalid positions reset the filter and return a finite zero offset.
+    glm::vec3 update(const glm::vec3& localHeadMetres, float deltaSeconds);
+    void reset();
+
+private:
+    glm::vec3 m_offset{};
+    bool m_initialized = false;
+};
+
 // CPU-only world-space history, owned by one character. update() allocates no
 // memory and inserts at most MaxPoints samples, independent of speed/frame time.
 // A renderer fades each point by its age and distance behind newestDistance().

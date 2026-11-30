@@ -175,6 +175,7 @@ struct EnduranceCharacterComponent::Impl
     std::string error, warning;
     int head = -1;
     glm::vec3 speedTrailHeadOffset{0.0f};
+    EnduranceCharacter::SpeedTrailEmitter speedTrailEmitter;
     std::uint64_t epoch = 1;
     double seconds = 0.0, hairSeconds = 0.0;
     std::size_t hairBones = 0;
@@ -561,6 +562,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
     m->gripYawOffset = 0.0f;
     if (m->footsteps) m->footsteps->clear();
     if (m->speedTrail) m->speedTrail->clear();
+    m->speedTrailEmitter.reset();
     m->footstepScrapes.reset();
     if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
     m->footstepSampleRequested = false;
@@ -747,7 +749,11 @@ void EnduranceCharacterComponent::update()
             m->speedTrail->initialize(m->pc);
         }
     }
-    else if (m->speedTrail) m->speedTrail->clear();
+    else
+    {
+        if (m->speedTrail) m->speedTrail->clear();
+        m->speedTrailEmitter.reset();
+    }
     if (footstepParticles && movementEnabled)
     {
         if (!m->footsteps)
@@ -791,6 +797,7 @@ void EnduranceCharacterComponent::update()
             m->hasPoseProbes = false;
             if (m->footsteps) m->footsteps->clear();
             if (m->speedTrail) m->speedTrail->clear();
+            m->speedTrailEmitter.reset();
             m->footstepScrapes.reset();
             EnduranceAtmosphereComponent::clearFootstepBiomeSample();
             m->footstepSampleRequested = false;
@@ -1138,16 +1145,29 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         const glm::vec3 anchor = m->head >= 0 && std::size_t(m->head) < composed.size()
             ? glm::vec3(sourceToWorld * composed[m->head] * glm::vec4(m->speedTrailHeadOffset, 1))
             : m->displayedMotion.position + glm::vec3(0, m->normalization.heightMetres * .84f, 0);
-        input.position = glm::dvec3(anchor);
         // Relative velocity prevents a stationary rider from earning sprint
         // trails just because a platform moves. Fast flight keeps its trail.
         input.speed = glm::length(m->displayedMotion.relativeVelocity);
         input.maximumSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
         input.emit = !m->displayedMotion.spawnPending && !m->displayedMotion.waitingForCollision &&
             m->displayedMotion.mode != LocomotionMode::Hanging;
+        const float trailDt = safe(deltaSeconds, 0.0f, 0.0f, 10.0f);
+        // Dampen the animated offset in the current body-facing frame. Apply
+        // translation and heading immediately: world-space lerp would leave
+        // the source metres behind a 40 m/s runner, or outside a turning head.
+        // The helper also caps local lag to 2 cm around the actual head center.
+        const glm::vec3 root = m->root->getPosition();
+        const glm::vec3 localHead = glm::conjugate(facing) * (anchor - root);
+        // Keep invalid anchors for history validation; never turn them into a
+        // finite source at the feet. Inactive emission leaves the filter reset.
+        input.position = glm::dvec3(anchor);
+        if (!input.emit || input.speed <= .95f * input.maximumSpeed || !finite(localHead))
+            m->speedTrailEmitter.reset();
+        else
+            input.position = glm::dvec3(root) + glm::dvec3(facing * m->speedTrailEmitter.update(localHead, trailDt));
         // Age with render time even when collision streaming holds the body.
         // Unlike a solver, the history can safely consume a full long frame.
-        trail.update(input, safe(deltaSeconds, 0.0f, 0.0f, 10.0f));
+        trail.update(input, trailDt);
     }
     const auto& capsules = m->bodyColliders.update(composed, m->skeleton->getModelMatrix());
     for (auto& c : m->clothes)

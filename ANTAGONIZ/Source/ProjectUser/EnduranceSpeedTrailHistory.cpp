@@ -45,6 +45,36 @@ float strength(float speed, float maximumSpeed)
 }
 }
 
+void SpeedTrailEmitter::reset()
+{
+    m_offset = {};
+    m_initialized = false;
+}
+
+glm::vec3 SpeedTrailEmitter::update(const glm::vec3& localHeadMetres, float deltaSeconds)
+{
+    if (!finiteVector(localHeadMetres))
+    { reset(); return {}; }
+    if (!m_initialized || !finite(deltaSeconds) || deltaSeconds < 0.0f || deltaSeconds > .25f)
+    {
+        m_offset = localHeadMetres;
+        m_initialized = true;
+        return m_offset;
+    }
+
+    // Doubles keep differences/lengths finite even for extreme finite inputs.
+    const glm::dvec3 target(localHeadMetres);
+    const double alpha = 1.0 - std::exp(-20.0 * static_cast<double>(deltaSeconds));
+    glm::dvec3 filtered = glm::mix(glm::dvec3(m_offset), target, alpha);
+    const glm::dvec3 lag = filtered - target;
+    const double lagSquared = glm::dot(lag, lag);
+    constexpr double MaximumLag = .02;
+    if (lagSquared > MaximumLag * MaximumLag)
+        filtered = target + lag * (MaximumLag / std::sqrt(lagSquared));
+    m_offset = glm::vec3(filtered);
+    return m_offset;
+}
+
 void SpeedTrailHistory::clear()
 {
     m_first = m_count = 0;

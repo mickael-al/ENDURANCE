@@ -72,10 +72,14 @@ void main()
     // funnel. The animated opaque head conceals their actual starts.
     float lateral=cos(angle)*(.065+.02*seed);
     float vertical=sin(angle)*(.045+.02*fract(seed*3.17));
-    // World-space, time-coherent motion: no per-frame random samples, no
-    // absolute-world-coordinate noise, and no wandering at the attached head.
-    lateral+=unfurl*((.08+.07*seed)*sin(phase+uTrailTime*.125)+.035*sin(phase*1.7-uTrailTime*.25));
-    vertical+=unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*.125);
+    // Let waves travel along the wake even at constant speed. Different
+    // strand rates and a counter-wave deform the shape without extra trig.
+    // Rates stay multiples of 1/64 for the renderer's 64*2*pi clock wrap;
+    // keep time outside the spatial phase's non-periodic 1.7/.83 factors.
+    float flowRate=3.0+strand*(1.0/16.0);
+    lateral+=unfurl*((.08+.07*seed)*sin(phase-uTrailTime*flowRate)
+        +.035*sin(phase*1.7+uTrailTime*(flowRate+1.25)));
+    vertical+=unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*(flowRate*.75+.5));
     local+=right*lateral+up*vertical;
     vec3 relative=local+(uTrailAnchor-ubc.camPos);
     vec3 widthAxis=cross(tangent,-relative);
