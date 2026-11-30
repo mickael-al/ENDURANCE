@@ -630,15 +630,18 @@ namespace Ge
             const glm::mat4 localToWorld = world * frame.inverseSimulationWorld;
             const glm::mat4 worldToLocal = glm::inverse(localToWorld);
             const glm::mat3 directionToLocal(worldToLocal);
-            for (auto& capsule : frame.capsules)
+            if (!m_actorLocalColliders)
             {
-                capsule.a = glm::vec3(worldToLocal * glm::vec4(capsule.a, 1));
-                capsule.b = glm::vec3(worldToLocal * glm::vec4(capsule.b, 1));
-            }
-            for (auto& plane : frame.planes)
-            {
-                plane.offset -= glm::dot(plane.normal, glm::vec3(localToWorld[3]));
-                plane.normal = glm::transpose(glm::mat3(localToWorld)) * plane.normal;
+                for (auto& capsule : frame.capsules)
+                {
+                    capsule.a = glm::vec3(worldToLocal * glm::vec4(capsule.a, 1));
+                    capsule.b = glm::vec3(worldToLocal * glm::vec4(capsule.b, 1));
+                }
+                for (auto& plane : frame.planes)
+                {
+                    plane.offset -= glm::dot(plane.normal, glm::vec3(localToWorld[3]));
+                    plane.normal = glm::transpose(glm::mat3(localToWorld)) * plane.normal;
+                }
             }
             frame.wind.velocity = directionToLocal * wind.velocity;
             frame.gravity = directionToLocal * m_worldGravity;
@@ -984,6 +987,13 @@ namespace Ge
         reset();
     }
 
+    void SkinnedCloth::setActorLocalColliders(bool enabled)
+    {
+        if (enabled == m_actorLocalColliders) return;
+        m_actorLocalColliders = enabled;
+        reset();
+    }
+
     bool SkinnedCloth::startAsync()
     {
         return startAsync(nullptr);
@@ -1225,6 +1235,7 @@ namespace Ge
         m_active = true;
         m_automaticTeleportReset = true;
         m_actorLocalSimulation = false;
+        m_actorLocalColliders = false;
         m_worldGravity = ClothSettings{}.gravity;
     }
 

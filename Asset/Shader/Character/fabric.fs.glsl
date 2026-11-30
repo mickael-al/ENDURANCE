@@ -1,6 +1,9 @@
 #version 450
 #include "../Geometry/gbuffer_position.glsl"
 #include "../Geometry/gbuffer_geometry.glsl"
+#ifdef GE_CAMERA_RELATIVE
+#include "../Geometry/relative_material.glsl"
+#endif
 
 // Shared by skinned clothes and the simulated rope. The
 // ordinary deferred light pass provides PBR, IBL, SSAO and atmospheric lighting.
@@ -76,6 +79,9 @@ void main()
     // Both visible sides of loose woven cloth need outward-facing lighting.
     if (!gl_FrontFacing) gNormal = -gNormal;
     gColor = vec4(clamp(material.albedo.rgb * texel.rgb, 0.0, 1.0), 1.0);
+#ifdef GE_CAMERA_RELATIVE
+    gColor.a = GE_CAMERA_RELATIVE_MATERIAL;
+#endif
     vec2 aoEmission = texture(oclusionTexture, fragTexCoord).rg;
     gOther = vec3(clamp(material.metallic * texture(metallicTexture, fragTexCoord).r, 0.0, 1.0),
         clamp(material.roughness * texture(roughnessTexture, fragTexCoord).r, 0.045, 1.0),

@@ -7,6 +7,7 @@
 #include "ShadowMapCache.hpp"
 #include <vector>
 #include <string>
+#include <cstddef>
 #include <glm/glm.hpp>
 
 class CustomRenderer;
@@ -47,6 +48,8 @@ namespace Ge
 		friend class Lights;
 		void updateStorageShadow();
 		void updateStoragePlaneHidden();
+		// Published with the legacy matrix, before any renderer consumes this frame.
+		void updatePreciseShadowMatrix(unsigned layer, const glm::dmat4& worldToShadow);
 	protected:
 		friend class Camera;
 		void updateShadowCascadeMatrix();
@@ -59,6 +62,10 @@ namespace Ge
 		void getShadowMatrix(std::vector<glm::mat4> * mats);
 		// Same packed index as the shadow SSBO and framebuffer layer; CPU data only.
 		bool getShadowMatrix(unsigned int shadowIndex, glm::mat4& matrix) const;
+		std::size_t shadowMatrixCount() const { return m_preciseShadowMatrices.size(); }
+		// Same packed layer as the shadow SSBO. Origin cancellation stays in double;
+		// only the resulting local-to-shadow matrix is converted to float.
+		bool getRelativeShadowMatrix(unsigned layer, const glm::dvec3& origin, glm::mat4& out) const;
 		// Zero means a new frame/storage has not finished its shadow passes yet.
         std::uint64_t getShadowContentRevision() const { return m_shadowMaps.contentRevision(); }
         unsigned getShadowRedrawnLayers() const { return m_shadowMaps.redrawnLayers(); }
@@ -73,6 +80,12 @@ namespace Ge
         const Camera* m_shadowClipCamera = nullptr;
         float m_shadowClipNear = 0.0f, m_shadowClipFar = 0.0f;
         std::vector<glm::mat4> m_shadowMapMatrices;
+        struct PreciseShadowMatrix
+        {
+            glm::dmat4 worldToShadow{1.0};
+            bool valid = false;
+        };
+        std::vector<PreciseShadowMatrix> m_preciseShadowMatrices;
         std::vector<std::vector<ShadowContentSource>> m_shadowMapLayerSources;
 		std::vector<unsigned int> m_frameBufferDepthShadow;
 		unsigned int m_ssboShadow;

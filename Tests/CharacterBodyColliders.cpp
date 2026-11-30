@@ -111,8 +111,31 @@ int main()
             const auto& output = cached.update(poses[frame], models[frame]);
             compare(referenceCapsules(rig, poses[frame], models[frame], height), output);
             require(output.data() == storage, "stable output storage after bind");
+
+            // Direct actor-local contacts must match the old world conversion
+            // near the origin, including the imported bind transform/units.
+            const auto local = cached.updateActorLocal(poses[frame], models[frame]);
+            glm::mat4 rigid = models[frame];
+            for (int axis = 0; axis < 3; ++axis)
+                rigid[axis] /= glm::length(glm::vec3(rigid[axis]));
+            const glm::mat4 inverseRigid = glm::inverse(rigid);
+            const auto world = referenceCapsules(rig, poses[frame], models[frame], height);
+            for (std::size_t i = 0; i < local.size(); ++i)
+            {
+                require(glm::length(local[i].a - glm::vec3(inverseRigid * glm::vec4(world[i].a, 1))) < .00004f &&
+                    glm::length(local[i].b - glm::vec3(inverseRigid * glm::vec4(world[i].b, 1))) < .00004f,
+                    "actor-local capsules changed imported bone scale or frame");
+                require(local[i].radius == world[i].radius && local[i].response == world[i].response,
+                    "actor-local capsules changed contact radius/response");
+            }
+            glm::mat4 far = models[frame];
+            far[3] = glm::vec4(100000000.0f, -200000000.0f, 300000000.0f, 1.0f);
+            compare(local, cached.updateActorLocal(poses[frame], far));
+            require(cached.updateActorLocal(poses[frame], far).data() == storage,
+                "actor-local updates reallocate capsule storage");
         }
         require(cached.update({}, models[0]).empty(), "bad pose rejects stale capsules");
+        require(cached.updateActorLocal({}, models[0]).empty(), "bad local pose rejects stale capsules");
         compare(referenceCapsules(rig, poses[0], models[0], height), cached.update(poses[0], models[0]));
     }
     Skeleton partial = rig;

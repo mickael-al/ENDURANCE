@@ -7,7 +7,7 @@
 namespace EnduranceCharacter
 {
 // Body envelope used by the belt. Resolve names once when the rig is bound;
-// frame updates only transform the ten capsule endpoints into world space.
+// Frame updates only transform the ten capsule endpoints into the requested space.
 // This render-thread snapshot is copied by SkinnedCloth before worker use.
 class BodyColliders
 {
@@ -50,22 +50,41 @@ public:
     const std::vector<ClothCapsule>& update(const std::vector<glm::mat4>& pose,
         const glm::mat4& model)
     {
+        return updateInFrame(pose, model * m_inverseBind);
+    }
+
+    // Matches SkinnedCloth's actor-local simulation frame: uniform import
+    // scale remains in metres, while the actor's rigid transform is removed.
+    // Construct this directly; subtracting a large float world position after
+    // transforming the endpoints would already have lost the body detail.
+    const std::vector<ClothCapsule>& updateActorLocal(const std::vector<glm::mat4>& pose,
+        const glm::mat4& model)
+    {
+        const float scale = (glm::length(glm::vec3(model[0])) +
+            glm::length(glm::vec3(model[1])) + glm::length(glm::vec3(model[2]))) / 3.0f;
+        glm::mat4 simulationWorld(scale);
+        simulationWorld[3][3] = 1.0f;
+        return updateInFrame(pose, simulationWorld * m_inverseBind);
+    }
+
+private:
+    const std::vector<ClothCapsule>& updateInFrame(const std::vector<glm::mat4>& pose,
+        const glm::mat4& sourceToFrame)
+    {
         if (pose.size() != m_boneCount) { m_capsules.clear(); return m_capsules; }
         m_capsules.resize(m_bindings.size());
-        const glm::mat4 sourceToWorld = model * m_inverseBind;
         for (std::size_t i = 0; i < m_bindings.size(); ++i)
         {
             const auto& binding = m_bindings[i];
             auto& capsule = m_capsules[i];
-            capsule.a = glm::vec3(sourceToWorld * pose[binding.a][3]);
-            capsule.b = glm::vec3(sourceToWorld * pose[binding.b][3]);
+            capsule.a = glm::vec3(sourceToFrame * pose[binding.a][3]);
+            capsule.b = glm::vec3(sourceToFrame * pose[binding.b][3]);
             capsule.radius = binding.radius;
             capsule.response = ClothContactResponse::SeparationOnly;
         }
         return m_capsules;
     }
 
-private:
     struct Binding { std::size_t a, b; float radius; };
     std::size_t m_boneCount = 0;
     glm::mat4 m_inverseBind{1.0f};

@@ -176,6 +176,11 @@ namespace Ge
         // world axes. Ordinary actor motion never injects particle velocity.
         // This render-thread request invalidates the previous frame/epoch.
         void setActorLocalSimulation(bool enabled);
+        // Optional companion to actor-local simulation: capsules AND planes
+        // passed to update() are already in the actor's rigid frame, in metres.
+        // This avoids lossy local->world->local conversions at large positions.
+        // Wind remains in world axes. The default retains world-space inputs.
+        void setActorLocalColliders(bool enabled);
         bool asyncEnabled() const;
         bool outputReady() const { return m_outputReady; }
         std::uint64_t currentEpoch() const { return m_epoch; }
@@ -251,6 +256,7 @@ namespace Ge
         bool m_active = true;
         bool m_automaticTeleportReset = true;
         bool m_actorLocalSimulation = false;
+        bool m_actorLocalColliders = false;
         glm::vec3 m_worldGravity{0.0f, -9.81f, 0.0f};
     };
 }

@@ -94,6 +94,7 @@ class Camera {
 public:
  glm::vec3 position{0}, angles{0}; bool orthographic=false; float nearPlane=.1f,farPlane=8192.0f;
  float getNear() const{return nearPlane;} float getFar() const{return farPlane;}
+ float getFirstShadowCascadeDistance() const{return 0.0f;}
  glm::mat4 getProjectionMatrix() const{return orthographic ? glm::ortho(-170.0f,170.0f,-100.0f,100.0f,nearPlane,farPlane) : glm::perspective(glm::radians(70.0f),1.7f,nearPlane,farPlane);}
  glm::mat4 getViewMatrix() const{return glm::mat4_cast(glm::conjugate(glm::quat(glm::radians(angles)))) * glm::translate(glm::mat4(1),-position);}
  void notify(LightManager& manager){manager.updateShadowCascadeMatrix();}
@@ -173,7 +174,7 @@ def main():
         terrain_stub.mkdir()
         (terrain_stub / "glcore.hpp").write_text(scheduler.GL_STUB)
         (terrain_stub / "scheduler_engine.hpp").write_text(scheduler.ENGINE_STUB)
-        for name in ("Engine", "PointeurClass", "Camera", "GraphiquePipeline", "ShaderPair"):
+        for name in ("Engine", "PointeurClass", "Camera", "GraphiquePipeline", "ShaderPair", "RenderingEngine", "Atmosphere"):
             (terrain_stub / (name + ".hpp")).write_text('#include "scheduler_engine.hpp"\n')
         command = [os.environ.get("CXX", "c++"), "-std=c++17", "-O3", "-ffast-math", "-pthread"]
         for include in (terrain_stub, ROOT / "ANTAGONIZ/Header/Miscellaneous",

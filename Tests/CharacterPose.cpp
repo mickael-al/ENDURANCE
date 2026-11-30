@@ -108,7 +108,10 @@ int main()
     for (int frame = 1; frame <= 180; ++frame)
     {
         const glm::mat4 rotation = glm::rotate(glm::mat4(1), float(frame) * .045f, glm::vec3(0, 1, 0));
-        const glm::mat4 moving = glm::translate(glm::mat4(1), glm::vec3(12000 + frame * 2, 0, -8000)) *
+        // Hair already generates its head/body envelope directly in its local
+        // frame. Huge origins on all axes must not change this legacy behavior.
+        const glm::mat4 moving = glm::translate(glm::mat4(1),
+            glm::vec3(100000000.0f + frame * 2, -200000000.0f, 300000000.0f)) *
             rotation * actor(rig);
         require(stationary.update(base, actor(rig), localWind, 1.f / 60), "stationary local step");
         require(carried.update(base, moving, glm::mat3(rotation) * localWind, 1.f / 60), "carried local step");

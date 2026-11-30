@@ -35,6 +35,10 @@ namespace Ge
 
 	void GraphiquePipelineManager::release()
 	{
+        m_cameraRelativeLightingBuffer = 0;
+        delete m_relativeDeferredWithSsao;
+        delete m_relativeDeferredWithoutSsao;
+        m_relativeDeferredWithSsao = m_relativeDeferredWithoutSsao = nullptr;
 		delete m_deferredWithoutSsao;
 		m_deferredWithoutSsao = nullptr;
 		m_fileNameShaders.clear();
@@ -48,8 +52,40 @@ namespace Ge
 
 	GraphiquePipeline* GraphiquePipelineManager::getDeferredLightingPipeline(bool ssaoEnabled) const
 	{
+        if (m_cameraRelativeLightingBuffer != 0)
+            return ssaoEnabled ? m_relativeDeferredWithSsao : m_relativeDeferredWithoutSsao;
 		return ssaoEnabled ? m_gdm->str_default_pipeline_forward : m_deferredWithoutSsao;
 	}
+
+    bool GraphiquePipelineManager::prepareCameraRelativeLighting()
+    {
+        if (m_relativeDeferredWithSsao && m_relativeDeferredWithoutSsao)
+            return true;
+        // Share the ordinary lighting ShaderPair and retain its G-buffer,
+        // SSAO and atmosphere interfaces. Only tagged opt-in pixels differ.
+        const auto* base = m_gdm->str_default_pipeline_forward;
+        auto* withSsao = new GraphiquePipeline(m_gdm, base->getShaderPair(),
+            "#define GE_CAMERA_RELATIVE 1\n#define GE_RELATIVE_BINDING 6\n");
+        auto* withoutSsao = new GraphiquePipeline(m_gdm, base->getShaderPair(),
+            "#define GE_CAMERA_RELATIVE 1\n#define GE_RELATIVE_BINDING 6\n#define SSAO_ACTIVE 0\n");
+        if (!withSsao->isValid() || !withoutSsao->isValid())
+        {
+            delete withSsao;
+            delete withoutSsao;
+            return false;
+        }
+        m_relativeDeferredWithSsao = withSsao;
+        m_relativeDeferredWithoutSsao = withoutSsao;
+        return true;
+    }
+
+    void GraphiquePipelineManager::setCameraRelativeLightingBuffer(unsigned buffer)
+    {
+        // A caller must prepare before publishing. Failed preparation cannot
+        // replace a valid legacy lighting program with an unusable variant.
+        m_cameraRelativeLightingBuffer =
+            m_relativeDeferredWithSsao && m_relativeDeferredWithoutSsao ? buffer : 0;
+    }
 
 	void GraphiquePipelineManager::addCustomRenderer(CustomRenderer * c)
 	{

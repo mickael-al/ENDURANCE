@@ -41,7 +41,13 @@ void main()
     fragTexCoord = materialData.ubm[imaterial].offset
         + a_TexCoords * materialData.ubm[imaterial].tilling;
     mat4 currentSkin;
+#ifdef GE_CAMERA_RELATIVE
+    vec4 worldPosition = geClothWorldPosition(cloth.vertex[gl_VertexID],
+        geRelative.model, currentSkin);
+    gl_Position = geRelativeShadowMatrix(offsetShadow) * worldPosition;
+#else
     vec4 worldPosition = geClothWorldPosition(cloth.vertex[gl_VertexID],
         objectData.ubo[offsetUbo + gl_InstanceID].ubo, currentSkin);
     gl_Position = shadowData.s[offsetShadow].projview * worldPosition;
+#endif
 }

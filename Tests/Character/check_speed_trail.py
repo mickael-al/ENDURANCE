@@ -33,6 +33,13 @@ def check_geometry(gl, api):
     anchor, time, settings = tuple(uniforms[:3]), uniforms[3], tuple(uniforms[4:])
     program = gl.compile([(0x8B31, shader_source(ROOT/'ENDURANCE/Ressources/Shader/Character/speed_trail.vs.glsl'))],
                          'speed trail centerline', feedback=('VS_OUT.centerPosition', 'VS_OUT.worldPosition', 'gl_Position'))
+    relative_source = shader_source(ROOT/'ENDURANCE/Ressources/Shader/Character/speed_trail.vs.glsl',
+                                   '#define GE_CAMERA_RELATIVE')
+    relative_program = gl.compile([(0x8B31, relative_source)], 'relative speed trail centerline',
+                                  feedback=('VS_OUT.centerPosition', 'VS_OUT.worldPosition', 'gl_Position'))
+    gl.compile([(0x8B31, relative_source), (0x8B30, shader_source(
+        ROOT/'ENDURANCE/Ressources/Shader/Character/speed_trail.fs.glsl', '#define GE_CAMERA_RELATIVE'))],
+        'relative speed trail production pipeline')
     fixture = Fixture(gl)
     vao = C.c_uint()
     gl.glGenVertexArrays(1, C.byref(vao)); gl.arrays.append(vao.value)
@@ -52,17 +59,22 @@ def check_geometry(gl, api):
     data = gl.buffer(floats(*points[:point_count*16]), 6)
     feedback = gl.buffer(vertex_count*instances*10*4)
     gl.glBindBufferBase(0x8C8E, 0, feedback)
-    gl.uniform(program, 'uTrailPointCount', '1i', point_count)
-    gl.uniform(program, 'uTrailTime', '1f', time)
-    gl.uniform(program, 'uTrailSettings', '4f', *settings)
-    gl.uniform(program, 'uEnvironmentInvResolution', '2f', 1/960, 1/600)
+    for pipeline in (program, relative_program):
+        gl.uniform(pipeline, 'uTrailPointCount', '1i', point_count)
+        gl.uniform(pipeline, 'uTrailTime', '1f', time)
+        gl.uniform(pipeline, 'uTrailSettings', '4f', *settings)
+        gl.uniform(pipeline, 'uEnvironmentInvResolution', '2f', 1/960, 1/600)
 
-    def capture(eye=(0., 0., 0.), target=(0., 0., -24.), roll=0., shift=(0., 0., 0.), clock=time):
+    def capture(eye=(0., 0., 0.), target=(0., 0., -24.), roll=0., shift=(0., 0., 0.), clock=time, program=program):
         shifted_eye = tuple(x+y for x,y in zip(eye, shift))
         shifted_target = tuple(x+y for x,y in zip(target, shift))
         set_camera(fixture, shifted_eye, target=shifted_target, roll=roll)
         gl.bind(fixture.camera, 0); gl.bind(data, 6)
         gl.uniform(program, 'uTrailAnchor', '3f', *(x+y for x,y in zip(anchor, shift)))
+        if program == relative_program:
+            # CPU double subtraction mirrors the production render callback.
+            gl.uniform(program, 'uTrailAnchorRelative', '3f',
+                       *(a+s-c for a,s,c in zip(anchor, shift, shifted_eye)))
         gl.uniform(program, 'uTrailTime', '1f', clock)
         gl.glUseProgram(program)
         gl.glEnable(0x8C89)
@@ -121,6 +133,12 @@ def check_geometry(gl, api):
     shifted = capture(shift=(1048576., -2097152., 4194304.))
     assert max(abs(a-b) for p,q in zip(reference, shifted) for a,b in zip(p[6:],q[6:])) < 3e-4, \
         'Trail clip geometry loses precision under a large shared world translation'
+    for step in (0., .005, .01):
+        eye = (.25+step, -.375, .5)
+        near = capture(eye=eye)
+        distant = capture(eye=eye, shift=(1.e8, -1.e8, 1.e8), program=relative_program)
+        assert max(abs(a-b) for p,q in zip(near, distant) for a,b in zip(p[6:],q[6:])) < 3e-4, \
+            'Precise trail shifts relative to the head during subcentimeter distant-camera motion'
     # Width must be finite, nonzero and bounded even when a view faces a tangent.
     widths = [math.dist(p[:3], p[3:6]) for p in reference]
     assert max(widths) > 0 and max(widths) < 1., 'Invalid trail cross-section width'
@@ -136,6 +154,7 @@ def check_geometry(gl, api):
     gl.glBindBufferBase(0x8C8E, 0, 0); gl.glBindFramebuffer(0x8D40, 0)
     gl.check('speed trail transform feedback')
     print('PASS trail geometry: actual curved history; world-fixed centerlines under orbit/roll; finite end-on views; local large-world precision; bounded width', flush=True)
+    print('PASS precise trail: identical clip geometry at 100,000,000m origins during 5mm camera motion', flush=True)
     print(f'PASS temporal curvature: {motion:.4f} m RMS motion / {deformation:.4f} m shape change in .25s; fixed roots; continuous clock wrap', flush=True)
 
 
@@ -155,6 +174,7 @@ def main():
         for path in ('Tests/BiomeEffects/particle_runtime_fixture', 'Tests/SSAO/runtime_fixture',
                      'ANTAGONIZ/Header/Struct', 'ANTAGONIZ/Header/Interface',
                      'ANTAGONIZ/Header/Miscellaneous', 'ANTAGONIZ/Header/ProjectUser',
+                     'ANTAGONIZ/Header/Rendering/Shape',
                      'ANTAGONIZ/Header/Rendering/Shader', 'ANTAGONIZ/Header/Rendering/Window',
                      'ThirdParty', 'ThirdParty/glm', 'ThirdParty/glfw/include'):
             command += ['-I', str(ROOT/path)]

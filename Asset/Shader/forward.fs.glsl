@@ -9,6 +9,10 @@
 #include "Shadow/spot_surface.glsl"
 #include "Geometry/gbuffer_geometry.glsl"
 #include "Lighting/foliage.glsl"
+#ifdef GE_CAMERA_RELATIVE
+#include "Geometry/camera_relative.glsl"
+#include "Geometry/relative_material.glsl"
+#endif
 
 #define SHADOW_MAP_CASCADE_COUNT 4
 #define SHADOW_MAP_CUBE_COUNT 6
@@ -232,6 +236,23 @@ in vec2 v_UV;
 
 out vec3 o_FragColor;
 
+// With the define disabled these inline helpers reduce to the original SSBO
+// reads. In the opt-in variant only tagged character pixels use local data.
+mat4 geLightingShadowMatrix(uint layer, bool relativeSurface)
+{
+#ifdef GE_CAMERA_RELATIVE
+    if (relativeSurface) return geRelativeShadowMatrix(int(layer));
+#endif
+    return ubs.s[layer].projview;
+}
+vec3 geLightingLightPosition(int lightIndex, bool relativeSurface)
+{
+#ifdef GE_CAMERA_RELATIVE
+    if (relativeSurface) return geRelativeLightPosition(lightIndex);
+#endif
+    return ubl.ubl[lightIndex].position;
+}
+
 void main()
 {	
 	vec4 viewPos = geGBufferReadPosition(gPosition, ivec2(gl_FragCoord.xy), ubc.proj);
@@ -242,6 +263,18 @@ void main()
 	// Evaluate geometry derivatives before sky/material/light/cascade branches.
 	// Differentiate in view space before adding a potentially large world origin.
 	vec3 worldPos = (ubc.invView * vec4(viewPos.xyz, 1)).xyz;
+    vec3 absoluteWorldPos = worldPos;
+    bool relativeSurface = false;
+#ifdef GE_CAMERA_RELATIVE
+    relativeSurface = geCameraRelativeMaterial(col.a);
+    if (relativeSurface)
+    {
+        // Small view-space reconstruction; the shared origin never enters
+        // reflection, attenuation or shadow receiver arithmetic.
+        worldPos = mat3(ubc.invView) * viewPos.xyz;
+        absoluteWorldPos = geRelativeAbsolutePosition(worldPos);
+    }
+#endif
 	vec3 shadowWorldDx = mat3(ubc.invView) * dFdx(viewPos.xyz);
 	vec3 shadowWorldDy = mat3(ubc.invView) * dFdy(viewPos.xyz);
 	vec3 shadowGeometricNormal, viewGeometricNormal;
@@ -267,6 +300,9 @@ void main()
 	color = pow(color, vec3(ubd.gamma));
 
 	vec3 V = normalize(ubc.camPos - worldPos);
+#ifdef GE_CAMERA_RELATIVE
+    if (relativeSurface) V = normalize(-worldPos);
+#endif
 	float foliage = geFoliageAmount(col.a);
 	// Authored clump normals keep a stable diffuse response on both card sides.
 	// Orient only the specular frame toward the viewer for a thin two-sided leaf.
@@ -282,12 +318,12 @@ void main()
 		for (int i = 0; i < ubd.maxLight; i++)
 		{
 			if (!geAtmosphereLightEnabled(i)) continue;
-			if (isLightHiddenByPlane(i, worldPos))
+			if (isLightHiddenByPlane(i, absoluteWorldPos))
 			{
 				continue;
 			}
-			vec3 L = normalize(ubl.ubl[i].position - worldPos);
-			float distance = length(ubl.ubl[i].position - worldPos);
+			vec3 L = normalize(geLightingLightPosition(i, relativeSurface) - worldPos);
+			float distance = length(geLightingLightPosition(i, relativeSurface) - worldPos);
 			float shadow = 1.0;
 			float attenuation = 1.0 / (distance * distance);
 			vec3 radiance = ubl.ubl[i].color * attenuation * ubl.ubl[i].range;
@@ -341,9 +377,9 @@ void main()
 							cascadeIndex = k + 1;
 						}
 					}
-					vec4 shadowCoord = (biasMat * ubs.s[ubl.ubl[i].shadowID + cascadeIndex].projview) * vec4(worldPos, 1.0);
+					vec4 shadowCoord = (biasMat * geLightingShadowMatrix(uint(ubl.ubl[i].shadowID + cascadeIndex), relativeSurface)) * vec4(worldPos, 1.0);
 					shadow = geDirectionalSurfaceShadowFromNormal(shadowDepth, shadowCoord,
-						int(ubl.ubl[i].shadowID + cascadeIndex), ubs.s[ubl.ubl[i].shadowID + cascadeIndex].projview,
+						int(ubl.ubl[i].shadowID + cascadeIndex), geLightingShadowMatrix(uint(ubl.ubl[i].shadowID + cascadeIndex), relativeSurface),
 						shadowGeometricNormal, shadowPositionError,
 						vec2(ubl.ubl[i].shadowDepthBias, ubl.ubl[i].shadowNormalBias));
 					if (cascadeIndex + 1 < SHADOW_MAP_CASCADE_COUNT)
@@ -353,15 +389,15 @@ void main()
 						float blend = geShadowCascadeBlend(viewPos.z, previousSplit, ubs.s[layer].splitDepth);
 						if (blend > 0.0)
 						{
-							vec4 nextCoord = (biasMat * ubs.s[layer + 1].projview) * vec4(worldPos, 1.0);
+							vec4 nextCoord = (biasMat * geLightingShadowMatrix(uint(layer + 1), relativeSurface)) * vec4(worldPos, 1.0);
 							float nextShadow = geDirectionalSurfaceShadowFromNormal(shadowDepth, nextCoord,
-								int(layer + 1), ubs.s[layer + 1].projview, shadowGeometricNormal, shadowPositionError,
+								int(layer + 1), geLightingShadowMatrix(uint(layer + 1), relativeSurface), shadowGeometricNormal, shadowPositionError,
 								vec2(ubl.ubl[i].shadowDepthBias, ubl.ubl[i].shadowNormalBias));
 							shadow = mix(shadow, nextShadow, blend);
 						}
 					}
 				}
-				Lo += (lightResponse * geAtmosphereDirect(ubl.ubl[i].color * (ubl.ubl[i].range / 10.0), i, worldPos, L)) * geAtmosphereShadow(i, shadow, ubd.ambiant);
+				Lo += (lightResponse * geAtmosphereDirect(ubl.ubl[i].color * (ubl.ubl[i].range / 10.0), i, absoluteWorldPos, L)) * geAtmosphereShadow(i, shadow, ubd.ambiant);
 			}
 			else if (ubl.ubl[i].status == 1) // PointLight
 			{
@@ -369,7 +405,7 @@ void main()
 				{
 					for (uint k = 0; k < SHADOW_MAP_CUBE_COUNT && shadow > 0.5f; ++k)
 					{
-						vec4 shadowCoord = (biasMat * ubs.s[ubl.ubl[i].shadowID + k].projview) * vec4(worldPos, 1.0);
+						vec4 shadowCoord = (biasMat * geLightingShadowMatrix(uint(ubl.ubl[i].shadowID + k), relativeSurface)) * vec4(worldPos, 1.0);
 						float bias = calculateBias(shadowCoord, normal.rgb, L);
 						shadow *= filterPCF(shadowCoord, ubl.ubl[i].shadowID + k, bias);
 					}
@@ -386,8 +422,8 @@ void main()
 				{
 					if (ubl.ubl[i].shadowID >= 0)
 					{
-						shadow = geSpotSurfaceShadow(shadowDepth, ubs.s[ubl.ubl[i].shadowID].projview,
-							ubl.ubl[i].shadowID, worldPos, ubl.ubl[i].position,
+						shadow = geSpotSurfaceShadow(shadowDepth, geLightingShadowMatrix(uint(ubl.ubl[i].shadowID), relativeSurface),
+							ubl.ubl[i].shadowID, worldPos, geLightingLightPosition(i, relativeSurface),
 							shadowGeometricNormal, shadowPositionError,
 							vec2(ubl.ubl[i].shadowDepthBias, ubl.ubl[i].shadowNormalBias));
 					}
@@ -444,5 +480,5 @@ void main()
 		color = viewPos.a * color;
 	}
 
-	o_FragColor = geAtmComposite(color, worldPos, atmosphereUV);
+	o_FragColor = geAtmComposite(color, absoluteWorldPos, atmosphereUV);
 }

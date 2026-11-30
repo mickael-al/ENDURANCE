@@ -695,6 +695,10 @@ namespace Ge
 		if (ssaoEnabled)
 			glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, m_ssaoBuffer->getSSBO());
 		glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, m_lightManager->getSsboPlaneHidden());
+        // Optional data for tagged camera-relative surfaces in this same pass.
+        // Legacy scenes keep their original program and require no extra bind.
+        if (const unsigned relativeBuffer = m_graphiquePipelineManager->cameraRelativeLightingBuffer())
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, relativeBuffer);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, m_frameBuffer->getPosition());
 		glActiveTexture(GL_TEXTURE1);

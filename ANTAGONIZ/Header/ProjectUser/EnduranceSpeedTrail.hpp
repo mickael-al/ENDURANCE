@@ -7,6 +7,7 @@
 
 struct ptrClass;
 namespace EnduranceCharacter { struct SpeedTrailInput; }
+namespace Ge { class CameraRelativeModelFrame; }
 
 // A short, world-space character wake. Geometry lives in a fixed GPU buffer;
 // the transparency callback exists only while a connected tail can be drawn.
@@ -34,7 +35,7 @@ public:
     ~EnduranceSpeedTrail();
     EnduranceSpeedTrail(const EnduranceSpeedTrail&) = delete;
     EnduranceSpeedTrail& operator=(const EnduranceSpeedTrail&) = delete;
-    bool initialize(const ptrClass* engine);
+    bool initialize(const ptrClass* engine, const Ge::CameraRelativeModelFrame* relativeFrame = nullptr);
     void update(const EnduranceCharacter::SpeedTrailInput& input, float dt);
     // clear drops the tail without reallocating resources; release destroys it.
     void clear();

@@ -224,6 +224,50 @@ int main(int argc, char** argv) {
             }
             std::cout<<"PASS actor-local accessory wind/capsules/planes remain invariant during fast translation and rotation\n";
         }
+        {
+            // The producer can bypass float world coordinates entirely for
+            // body-attached contacts. Legacy world inputs remain the default.
+            Ge::SkinnedTransform stationary(&fixture.buffer), carried(&fixture.buffer);
+            stationary.world=glm::scale(glm::mat4(1),glm::vec3(1.25f));
+            carried.world=stationary.world;
+            Ge::SkinnedCloth legacy, local;
+            check(legacy.bind(fixture.mesh,&stationary,settings)&&local.bind(fixture.mesh,&carried,settings),
+                "direct local contact fixtures failed to bind");
+            legacy.setActorLocalSimulation(true);local.setActorLocalSimulation(true);
+            legacy.setAutomaticTeleportReset(false);local.setAutomaticTeleportReset(false);
+            local.setActorLocalColliders(true);
+            const std::vector<ClothCapsule> caps{{{0,.9f,-.17f},{0,1.4f,-.17f},.12f,.3f}};
+            const std::vector<ClothPlane> planes{{{0,1,0},-.02f,.2f}};
+            ClothWind air;air.velocity={1,0,5};air.drag=.3f;
+            check(legacy.update(0,caps,false,planes,air)&&local.update(0,caps,false,planes,air),
+                "direct local contact initialization failed");
+            const auto epoch=local.currentEpoch();
+            for(unsigned frame=1;frame<=120;++frame) {
+                const glm::mat4 rotation=glm::rotate(glm::mat4(1),.04f*frame,glm::vec3(0,1,0));
+                carried.world=glm::translate(glm::mat4(1),
+                    glm::vec3(100000000.0f+frame*2,-200000000.0f,300000000.0f))*rotation*stationary.world;
+                ClothWind movingAir=air;movingAir.velocity=glm::mat3(rotation)*air.velocity;
+                check(legacy.update(1.f/120,caps,false,planes,air)&&
+                    local.update(1.f/120,caps,false,planes,movingAir),"direct local contact step failed");
+                check(local.currentEpoch()==epoch,"direct local contacts triggered an implicit reset");
+                check(local.outputReady(),"direct local contacts suppressed accessory physics");
+                const auto& a=legacy.renderVertices();const auto& b=local.renderVertices();
+                for(std::size_t i=0;i<a.size();++i)
+                    check(glm::length(glm::vec3(a[i].position-b[i].position))<.002f,
+                        "large world origin changed direct local accessory contacts");
+                geometry(local);
+            }
+            // Switching conventions invalidates old results, while an
+            // idempotent setter does not restart the worker/solver generation.
+            local.setActorLocalColliders(true);
+            check(local.update(1.f/120,caps,false,planes,air)&&local.currentEpoch()==epoch,
+                "idempotent collider convention reset accessory physics");
+            carried.world=stationary.world;
+            local.setActorLocalColliders(false);
+            check(local.update(1.f/120,caps,false,planes,air)&&local.currentEpoch()>epoch,
+                "collider convention change failed to reset simulation");
+            std::cout<<"PASS direct actor-local contacts preserve legacy near-origin dynamics at 100000km on all axes\n";
+        }
         check(first.bind(fixture.mesh,&fixture.first,settings)&&second.bind(fixture.mesh,&fixture.second,settings),"bind failed");
         check(first.getBufferID(0)!=second.getBufferID(0),"instances share SSBO");geometry(first);
         std::cout<<"PHASE bound; start two workers"<<std::endl;

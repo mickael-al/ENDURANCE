@@ -33,6 +33,8 @@ namespace Ge
 		virtual glm::quat getRotation() const;
 		virtual glm::vec3 getLocalPosition() const;
 		virtual glm::quat getLocalRotation() const;
+		// Read the authored local scale without a world-space decomposition.
+		glm::vec3 getLocalScale() const { return m_localTransform.scale; }
 		virtual glm::vec3 getEulerAngles();
 		virtual glm::vec3 getDirection() const;
 		virtual glm::vec3 getScale() const;	

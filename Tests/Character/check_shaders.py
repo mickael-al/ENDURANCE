@@ -55,8 +55,14 @@ def main():
             ("Character/fabric", "opaque_cloth", ""),
             ("shadow", "opaque_skinned_shadow", ""),
             ("shadow", "opaque_cloth_shadow", ""),
+            ("Character/jade", "forward_transparency_skinned",
+             "#define GE_CAMERA_RELATIVE\n#define GE_RELATIVE_BINDING 9"),
+            ("Character/fabric", "opaque_skinned", "#define GE_CAMERA_RELATIVE"),
+            ("Character/fabric", "opaque_cloth", "#define GE_CAMERA_RELATIVE"),
+            ("shadow", "opaque_skinned_shadow", "#define GE_CAMERA_RELATIVE"),
+            ("shadow", "opaque_cloth_shadow", "#define GE_CAMERA_RELATIVE"),
         ):
-            linked = gl.compile([(0x8B31, shader_source(shaders / (vertex + ".vs.glsl"))),
+            linked = gl.compile([(0x8B31, shader_source(shaders / (vertex + ".vs.glsl"), defines)),
                         (0x8B30, shader_source(shaders / (fragment + ".fs.glsl"), defines))],
                        f"{fragment}/{vertex}")
             if not defines and vertex in ("forward_transparency_skinned", "opaque_skinned_shadow"):
@@ -65,10 +71,19 @@ def main():
                 observations["attributes"][vertex] = attributes
                 check(vertex + "_shared_vao_locations", all(location in (-1, index)
                     for index, location in enumerate(attributes.values())))
-            print(f"PASS production link {fragment}/{vertex}", flush=True)
+            variant = " camera relative" if "GE_CAMERA_RELATIVE" in defines else ""
+            print(f"PASS production link {fragment}/{vertex}{variant}", flush=True)
 
         jade = gl.compile([(0x8B31, VERTEX), (0x8B30, shader_source(shaders / "Character/jade.fs.glsl"))], "jade pixels")
+        relative_vertex = VERTEX.replace("viewPosition=position-vec3(0,0,2);",
+            "viewPosition=position-vec3(0,0,2); position=viewPosition;")
+        relative_jade = gl.compile([(0x8B31, relative_vertex),
+            (0x8B30, shader_source(shaders / "Character/jade.fs.glsl",
+                "#define GE_CAMERA_RELATIVE\n#define GE_RELATIVE_BINDING 9"))], "relative jade pixels")
         fabric = gl.compile([(0x8B31, VERTEX), (0x8B30, shader_source(shaders / "Character/fabric.fs.glsl"))], "fabric pixels")
+        relative_fabric = gl.compile([(0x8B31, VERTEX),
+            (0x8B30, shader_source(shaders / "Character/fabric.fs.glsl", "#define GE_CAMERA_RELATIVE"))],
+            "relative fabric pixels")
         fabric_back = gl.compile([(0x8B31, VERTEX.replace("gl_Position=vec4(p*2-1,0,1)",
             "gl_Position=vec4((p*2-1).yx,0,1)")),
             (0x8B30, shader_source(shaders / "Character/fabric.fs.glsl"))], "fabric backface pixels")
@@ -212,7 +227,11 @@ def main():
             max(abs(a-b) for a,b in zip(invalid_tangents, reference_without_normal_map)) < 1e-5)
         material(0.1, metallic=.4)  # Explicit edits must reach the actual G-buffer.
         front = render(fabric, 4)
+        relative_front = render(relative_fabric, 4)
         back = render(fabric_back, 4)
+        check("relative_fabric_sets_only_lighting_marker", relative_front[2][3] == 2.
+            and all(abs(a-b) < 1e-6 for index, (legacy, relative) in enumerate(zip(front, relative_front))
+                for channel, (a, b) in enumerate(zip(legacy, relative)) if (index, channel) != (2, 3)))
         observations["pixels"]["fabric_material"] = front[3]
         check("fabric_metallic_and_roughness_reach_gbuffer", abs(front[3][0]-.4) < 1e-6 and abs(front[3][1]-.1) < 1e-6)
         assert front[1][2] > 0.99 and back[1][2] < -0.99, (front, back)
@@ -222,6 +241,28 @@ def main():
         check("fabric_emission_uses_existing_tag", abs(fabric_emissive[0][1]-2.) < 1e-6)
         gl.sampler(0, invisible)
         assert render(fabric, 4)[2] == (-9., -9., -9., -9.), "fabric alpha mask must discard"
+        gl.sampler(0, skin)
+        material(.3)
+        relative_buffer = gl.buffer(160 + 16, 9)
+        # A local point light must keep identical lighting when the absolute
+        # world origin changes. The legacy light buffer deliberately contains
+        # huge positions in the distant case, so an accidental absolute lookup
+        # cannot pass this comparison.
+        for status in (0, 1, 2):
+            light()
+            data = bytearray(gl.read(light_buffer, 80))
+            struct.pack_into("<3f", data, 0, .4, .2, 2.5)
+            struct.pack_into("<i", data, 52, status)
+            gl.write(light_buffer, bytes(data))
+            reference = render(jade)[0]
+            for origin in ((0., 0., 2.), (1.e8, -1.e8, 1.e8)):
+                gl.write(relative_buffer, struct.pack("<36f4I4f", *IDENTITY, *IDENTITY,
+                    *origin, 0., 0, 1, 0, 0, .4, .2, .5, 0.))
+                struct.pack_into("<3f", data, 0, origin[0]+.4, origin[1]+.2, origin[2]+.5)
+                gl.write(light_buffer, bytes(data))
+                actual = render(relative_jade)[0]
+                check(f"relative_jade_light_{status}_origin_{origin[0]}",
+                    max(abs(a-b) for a,b in zip(reference, actual)) < 1e-5)
         gl.check("character fragment behavior")
         print("PASS jade: finite lighting, green tint, no unlit emission, roughness response, volume lobe, alpha mask", flush=True)
         print("PASS fabric: material controls, outward front/back normals, alpha mask", flush=True)

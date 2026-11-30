@@ -6,6 +6,7 @@
 #include "EnduranceCharacterAnimation.hpp"
 #include "EnduranceFootstepParticles.hpp"
 #include "EnduranceSpeedTrail.hpp"
+#include "CameraRelativeModelFrame.hpp"
 #include <array>
 #include <memory>
 #include <string>
@@ -33,6 +34,8 @@ public:
     // Render-thread entry points for tools and IK. A true teleport
     // explicitly resets secondary motion; ordinary rapid movement does not.
     void setRootPosition(const glm::vec3& position, bool teleport = false);
+    // Precise render anchor; physics and terrain retain their existing float API.
+    void setRootPositionD(const glm::dvec3& position, bool teleport = false);
     bool setBasePose(const std::vector<glm::mat4>& sourceGlobalPose);
     void clearBasePoseOverride();
     void resetSecondaryMotion();
@@ -45,6 +48,7 @@ public:
     EnduranceCharacter::CharacterAnimationDiagnostics animationDiagnostics() const;
     EnduranceCharacter::FootstepParticleDiagnostics footstepDiagnostics() const;
     EnduranceSpeedTrail::Stats speedTrailDiagnostics() const;
+    Ge::CameraRelativeModelFrame::Stats precisionDiagnostics() const;
     bool ready() const;
     const std::string& error() const;
     std::size_t meshCount() const;
@@ -54,6 +58,7 @@ public:
     float importedBodyHeight() const;
 
     bool enabled = true, hairPhysics = true, clothPhysics = true;
+    bool preciseRendering = true; // Selected at start; false restores legacy shaders.
     bool movementEnabled = false;
     bool footstepParticles = true;
     float footstepDensity = 1.0f;

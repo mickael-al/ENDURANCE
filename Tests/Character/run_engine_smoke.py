@@ -20,7 +20,8 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def compile_smoke(build: Path, temporary: Path, movement: bool = False, footsteps: bool = False, trail: bool = False) -> Path:
+def compile_smoke(build: Path, temporary: Path, movement: bool = False, footsteps: bool = False,
+                  trail: bool = False, entry: str | None = None) -> Path:
     commands = subprocess.check_output(
         ["ninja", "-C", str(build), "-t", "commands", "ANTAGONIZ"], text=True
     ).splitlines()
@@ -38,7 +39,7 @@ def compile_smoke(build: Path, temporary: Path, movement: bool = False, footstep
             clean.append(argument)
     obj = temporary / "smoke.cpp.o"
     clean[clean.index("-o") + 1] = str(obj)
-    entry = "speed_trail_smoke.cpp" if trail else "footstep_smoke.cpp" if footsteps else "movement_smoke.cpp" if movement else "engine_smoke.cpp"
+    entry = entry or ("speed_trail_smoke.cpp" if trail else "footstep_smoke.cpp" if footsteps else "movement_smoke.cpp" if movement else "engine_smoke.cpp")
     clean[clean.index(source)] = str(ROOT / "Tests/Character" / entry)
     subprocess.run(clean, cwd=build, check=True)
     link_line = next(line for line in reversed(commands) if "Source/Main.cpp.o" in line and " -o " in line)

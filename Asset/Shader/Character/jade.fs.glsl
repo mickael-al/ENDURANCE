@@ -1,4 +1,5 @@
 #version 450
+#include "../Geometry/camera_relative.glsl"
 #include "../Atmosphere/lighting.glsl"
 #include "../Shadow/spot_surface.glsl"
 
@@ -85,6 +86,35 @@ const mat4 biasMat = mat4(
     0.0, 0.0, 0.5, 0.0,
     0.5, 0.5, 0.5, 1.0);
 
+// WorldPos uses world axes in both variants; the optional frame puts its origin
+// at the camera. All precision-sensitive lighting stays in that same frame.
+mat4 geCharacterShadowMatrix(int layer)
+{
+#ifdef GE_CAMERA_RELATIVE
+    return geRelativeShadowMatrix(layer);
+#else
+    return ubs.s[layer].projview;
+#endif
+}
+
+vec3 geCharacterLightPosition(int lightIndex)
+{
+#ifdef GE_CAMERA_RELATIVE
+    return geRelativeLightPosition(lightIndex);
+#else
+    return ubl.ubl[lightIndex].position;
+#endif
+}
+
+vec3 geCharacterAtmospherePosition()
+{
+#ifdef GE_CAMERA_RELATIVE
+    return geRelativeAbsolutePosition(WorldPos);
+#else
+    return WorldPos;
+#endif
+}
+
 vec3 safeNormalize(vec3 value, vec3 fallback)
 {
     if (any(isnan(value)) || any(isinf(value))) return fallback;
@@ -151,7 +181,7 @@ float pointShadow(vec3 N, vec3 L, int firstLayer)
     float bias = min(0.005 * sqrt(max(1.0 - cosine * cosine, 0.0)) / max(cosine, 0.1), 0.01);
     for (int face = 0; face < 6; ++face)
     {
-        vec4 coord = biasMat * ubs.s[firstLayer + face].projview * vec4(WorldPos, 1.0);
+        vec4 coord = biasMat * geCharacterShadowMatrix(firstLayer + face) * vec4(WorldPos, 1.0);
         if (!(coord.w > 0.0)) continue;
         coord /= coord.w;
         if (any(lessThan(coord.xyz, vec3(0.0))) || any(greaterThan(coord.xyz, vec3(1.0)))) continue;
@@ -177,8 +207,8 @@ float directionalShadow(int lightIndex, float viewDepth, vec3 worldDx, vec3 worl
         if (viewDepth < ubs.s[firstLayer + k].splitDepth) cascade = k + 1;
     int layer = firstLayer + cascade;
     vec2 bias = vec2(ubl.ubl[lightIndex].shadowDepthBias, ubl.ubl[lightIndex].shadowNormalBias);
-    vec4 coord = biasMat * ubs.s[layer].projview * vec4(WorldPos, 1.0);
-    float visibility = geDirectionalSurfaceShadow(shadowDepth, coord, layer, ubs.s[layer].projview,
+    vec4 coord = biasMat * geCharacterShadowMatrix(layer) * vec4(WorldPos, 1.0);
+    float visibility = geDirectionalSurfaceShadow(shadowDepth, coord, layer, geCharacterShadowMatrix(layer),
                                                   worldDx, worldDy, error, bias);
     if (cascade < 3)
     {
@@ -186,9 +216,9 @@ float directionalShadow(int lightIndex, float viewDepth, vec3 worldDx, vec3 worl
         float blend = geShadowCascadeBlend(viewDepth, previous, ubs.s[layer].splitDepth);
         if (blend > 0.0)
         {
-            vec4 next = biasMat * ubs.s[layer + 1].projview * vec4(WorldPos, 1.0);
+            vec4 next = biasMat * geCharacterShadowMatrix(layer + 1) * vec4(WorldPos, 1.0);
             float other = geDirectionalSurfaceShadowFromNormal(shadowDepth, next, layer + 1,
-                ubs.s[layer + 1].projview, geDirectionalSurfaceNormal(worldDx, worldDy), error, bias);
+                geCharacterShadowMatrix(layer + 1), geDirectionalSurfaceNormal(worldDx, worldDy), error, bias);
             visibility = mix(visibility, other, blend);
         }
     }
@@ -236,7 +266,8 @@ void main()
     {
         if (!geAtmosphereLightEnabled(i)) continue;
         StructUBL light = ubl.ubl[i];
-        vec3 delta = light.position - WorldPos;
+        vec3 lightPosition = geCharacterLightPosition(i);
+        vec3 delta = lightPosition - WorldPos;
         float distanceSquared = max(dot(delta, delta), 0.0001);
         vec3 L = safeNormalize(delta, N);
         vec3 radiance = light.color * max(light.range, 0.0) / distanceSquared;
@@ -244,7 +275,7 @@ void main()
         if (light.status == 0)
         {
             L = safeNormalize(-light.direction, N);
-            radiance = geAtmosphereDirect(light.color * (max(light.range, 0.0) / 10.0), i, WorldPos, L);
+            radiance = geAtmosphereDirect(light.color * (max(light.range, 0.0) / 10.0), i, geCharacterAtmospherePosition(), L);
             shadow = directionalShadow(i, viewDepth, worldDx, worldDy, error);
             shadow = geAtmosphereShadow(i, shadow, ubd.ambiant);
         }
@@ -260,8 +291,8 @@ void main()
             float factor = smoothstep(cos(halfAngle), cos(halfAngle - min(radians(4.0), halfAngle)), spot);
             radiance *= factor * factor;
             if (light.shadowID >= 0)
-                shadow = geSpotSurfaceShadow(shadowDepth, ubs.s[light.shadowID].projview, light.shadowID,
-                    WorldPos, light.position, geDirectionalSurfaceNormal(worldDx, worldDy), error,
+                shadow = geSpotSurfaceShadow(shadowDepth, geCharacterShadowMatrix(light.shadowID), light.shadowID,
+                    WorldPos, lightPosition, geDirectionalSurfaceNormal(worldDx, worldDy), error,
                     vec2(light.shadowDepthBias, light.shadowNormalBias));
             shadow = mix(ubd.ambiant, 1.0, shadow);
         }
@@ -289,5 +320,5 @@ void main()
     vec3 ambient = (diffuseEnergy * irradiance * albedo * max(ubd.ambiant, 0.0)
                   + environment * reflectedEnergy) * ao;
     vec3 color = max(ambient + direct + emission, vec3(0.0));
-    o_FragColor = vec4(geAtmComposite(color, WorldPos, gl_FragCoord.xy * uAtmosphereInvResolution), 1.0);
+    o_FragColor = vec4(geAtmComposite(color, geCharacterAtmospherePosition(), gl_FragCoord.xy * uAtmosphereInvResolution), 1.0);
 }

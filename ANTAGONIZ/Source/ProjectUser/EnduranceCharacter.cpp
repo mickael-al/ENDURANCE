@@ -40,6 +40,7 @@
 #include <glm/gtx/quaternion.hpp>
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
+    preciseRendering,
     movementEnabled, footstepParticles, footstepDensity, footstepBiomeOverride, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
     speedTrail, speedTrailLifetime, speedTrailLength, speedTrailWidth, speedTrailIntensity,
     groundSupportMargin, groundSnap,
@@ -133,6 +134,7 @@ struct EnduranceCharacterComponent::Impl
     Ge::ShapeBufferSkeleton* buffer = nullptr;
     Ge::SkinnedTransform* skeleton = nullptr;
     std::unique_ptr<Ge::Empty> root, visual, pivot;
+    std::unique_ptr<Ge::CameraRelativeModelFrame> relativeFrame;
     std::shared_ptr<Motion> motion;
     Ge::CharacterTaskToken motionTask;
     EnduranceCharacter::CharacterAnimation animation;
@@ -190,6 +192,8 @@ const std::string& EnduranceCharacterComponent::error() const { return m->error;
 std::size_t EnduranceCharacterComponent::meshCount() const { return m->models.size(); }
 std::size_t EnduranceCharacterComponent::hairBoneCount() const { return m->hairBones; }
 float EnduranceCharacterComponent::importedBodyHeight() const { return m->normalization.bodyHeight; }
+Ge::CameraRelativeModelFrame::Stats EnduranceCharacterComponent::precisionDiagnostics() const
+{ return m->relativeFrame ? m->relativeFrame->stats() : Ge::CameraRelativeModelFrame::Stats{}; }
 std::size_t EnduranceCharacterComponent::clothParticleCount() const
 {
     std::size_t n = 0;
@@ -245,6 +249,9 @@ void EnduranceCharacterComponent::start()
         m->visual = std::make_unique<Ge::Empty>();
         m->visual->setName("ENDURANCE Character Facing");
         m->visual->setParent(m->root.get());
+        // setParent preserves world position; the facing pivot belongs at the
+        // root even when spawning/restarting far from the world origin.
+        m->visual->setLocalPosition(glm::vec3(0.0f));
         m->skeleton = m->pc->skinnedTransformManager->createSkinnedTransform(m->buffer, m->models, "ENDURANCE Character");
         if (!m->skeleton || m->models.size() != shapes.size()) { fail("Failed to create shared character skeleton."); return; }
         m->skeleton->setParent(m->visual.get());
@@ -287,9 +294,19 @@ void EnduranceCharacterComponent::start()
                 m->hairIndices.push_back(i);
         m->pc->skinnedTransformManager->applyProceduralGlobalPose(m->skeleton, m->basePose);
 
+        if (preciseRendering)
+        {
+            m->relativeFrame = std::make_unique<Ge::CameraRelativeModelFrame>();
+            if (!m->relativeFrame->initialize(m->pc, m->skeleton, m->root.get()))
+            { fail("Cannot initialize camera-relative character rendering."); return; }
+        }
+
         auto pipeline = [&](const char* fs, const char* vs, bool forward, const std::string& defines = "")
         {
-            auto* p = m->pc->graphiquePipelineManager->createPipeline(resourcePath(fs), resourcePath(vs), false, true, forward, 2, defines);
+            const std::string relative = m->relativeFrame
+                ? (forward ? "#define GE_CAMERA_RELATIVE\n#define GE_RELATIVE_BINDING 9\n"
+                           : "#define GE_CAMERA_RELATIVE\n") : "";
+            auto* p = m->pc->graphiquePipelineManager->createPipeline(resourcePath(fs), resourcePath(vs), false, true, forward, 2, relative + defines);
             if (p) m->pipelines.push_back(p);
             if (!p || !p->isValid()) throw std::runtime_error(p ? p->getLastError() : "Cannot create character shader.");
             return p;
@@ -337,6 +354,7 @@ void EnduranceCharacterComponent::start()
             mat->setPipeline(isClothing(part) ? m->fabric : detail ? m->eyes : part == Part::Skin ? m->face : m->jade);
             mat->setDepthWrite(true);
             m->pc->skinnedTransformManager->setupMaterials(m->skeleton, mat);
+            if (m->relativeFrame) m->relativeFrame->attach(*mat);
             mat->setShadowPipeline(m->skinShadow);
             // Tiny floating eye decals must not shadow the face or neighbouring eye layers.
             mat->setCastShadow(!detail);
@@ -369,6 +387,7 @@ void EnduranceCharacterComponent::start()
             settings.selfCollision = false;
             if (!c.simulation->bind(mesh, m->skeleton, settings)) { fail("Cannot bind character cloth."); return; }
             c.simulation->setActorLocalSimulation(true);
+            c.simulation->setActorLocalColliders(bool(m->relativeFrame));
             c.simulation->setAutomaticTeleportReset(false);
             if (!c.simulation->startAsync(m->workers.get())) { fail("Cannot schedule character cloth on CPU workers."); return; }
             m->clothes.push_back(std::move(c));
@@ -524,6 +543,7 @@ void EnduranceCharacterComponent::stop()
     m->motionTask.reset();
     m->footsteps.reset();
     m->speedTrail.reset();
+    m->relativeFrame.reset();
     if (m->footstepSampleRequested) EnduranceAtmosphereComponent::clearFootstepBiomeSample();
     if (m->motion && ProceduralTerrainComponent::active())
         ProceduralTerrainComponent::active()->clearCollisionInterest();
@@ -558,6 +578,12 @@ void EnduranceCharacterComponent::stop()
 
 void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, bool teleport)
 {
+    setRootPositionD(glm::dvec3(position), teleport);
+}
+
+void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosition, bool teleport)
+{
+    const glm::vec3 position(precisePosition);
     if (!finite(position)) return;
     m->gripYawOffset = 0.0f;
     if (m->footsteps) m->footsteps->clear();
@@ -569,6 +595,7 @@ void EnduranceCharacterComponent::setRootPosition(const glm::vec3& position, boo
     m->lastFootstepBiome = -1;
     spawnPosition = {{position.x, position.y, position.z}};
     if (m->root) m->root->setPosition(position);
+    if (m->relativeFrame) m->relativeFrame->setAnchorPosition(precisePosition);
     if (m->motion)
     {
         std::lock_guard<std::mutex> guard(m->motion->mutex);
@@ -746,7 +773,7 @@ void EnduranceCharacterComponent::update()
         if (!m->speedTrail)
         {
             m->speedTrail = std::make_unique<EnduranceSpeedTrail>();
-            m->speedTrail->initialize(m->pc);
+            m->speedTrail->initialize(m->pc, m->relativeFrame.get());
         }
     }
     else
@@ -1141,10 +1168,26 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         // frame. Head-look rotations must not twist the whole trail.
         const glm::quat facing = glm::angleAxis(m->visualYaw, glm::vec3(0, 1, 0));
         input.right = facing * glm::vec3(1, 0, 0);
-        const glm::mat4 sourceToWorld = m->skeleton->getModelMatrix() * m->buffer->getSkeleton().inverseBindTransform;
-        const glm::vec3 anchor = m->head >= 0 && std::size_t(m->head) < composed.size()
-            ? glm::vec3(sourceToWorld * composed[m->head] * glm::vec4(m->speedTrailHeadOffset, 1))
-            : m->displayedMotion.position + glm::vec3(0, m->normalization.heightMetres * .84f, 0);
+        glm::dvec3 root(m->root->getPosition());
+        glm::dvec3 anchor;
+        if (m->relativeFrame)
+        {
+            root = m->relativeFrame->anchorPosition();
+            // Sample the local bone in double before adding the world origin.
+            // Promoting a float world-space head would retain its jitter.
+            const glm::dmat4 sourceToWorld = m->relativeFrame->worldTransform(*m->skeleton) *
+                glm::dmat4(m->buffer->getSkeleton().inverseBindTransform);
+            anchor = m->head >= 0 && std::size_t(m->head) < composed.size()
+                ? glm::dvec3(sourceToWorld * glm::dmat4(composed[m->head]) * glm::dvec4(m->speedTrailHeadOffset, 1))
+                : root + glm::dvec3(0, m->normalization.heightMetres * .84f, 0);
+        }
+        else
+        {
+            const glm::mat4 sourceToWorld = m->skeleton->getModelMatrix() * m->buffer->getSkeleton().inverseBindTransform;
+            anchor = m->head >= 0 && std::size_t(m->head) < composed.size()
+                ? glm::dvec3(glm::vec3(sourceToWorld * composed[m->head] * glm::vec4(m->speedTrailHeadOffset, 1)))
+                : glm::dvec3(m->displayedMotion.position + glm::vec3(0, m->normalization.heightMetres * .84f, 0));
+        }
         // Relative velocity prevents a stationary rider from earning sprint
         // trails just because a platform moves. Fast flight keeps its trail.
         input.speed = glm::length(m->displayedMotion.relativeVelocity);
@@ -1156,20 +1199,21 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         // translation and heading immediately: world-space lerp would leave
         // the source metres behind a 40 m/s runner, or outside a turning head.
         // The helper also caps local lag to 2 cm around the actual head center.
-        const glm::vec3 root = m->root->getPosition();
-        const glm::vec3 localHead = glm::conjugate(facing) * (anchor - root);
+        const glm::vec3 localHead = glm::conjugate(facing) * glm::vec3(anchor - root);
         // Keep invalid anchors for history validation; never turn them into a
         // finite source at the feet. Inactive emission leaves the filter reset.
-        input.position = glm::dvec3(anchor);
+        input.position = anchor;
         if (!input.emit || input.speed <= .95f * input.maximumSpeed || !finite(localHead))
             m->speedTrailEmitter.reset();
         else
-            input.position = glm::dvec3(root) + glm::dvec3(facing * m->speedTrailEmitter.update(localHead, trailDt));
+            input.position = root + glm::dvec3(facing * m->speedTrailEmitter.update(localHead, trailDt));
         // Age with render time even when collision streaming holds the body.
         // Unlike a solver, the history can safely consume a full long frame.
         trail.update(input, trailDt);
     }
-    const auto& capsules = m->bodyColliders.update(composed, m->skeleton->getModelMatrix());
+    const auto& capsules = m->relativeFrame
+        ? m->bodyColliders.updateActorLocal(composed, m->skeleton->getModelMatrix())
+        : m->bodyColliders.update(composed, m->skeleton->getModelMatrix());
     for (auto& c : m->clothes)
     {
         c.simulation->setActive(clothPhysics);
@@ -1185,6 +1229,7 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
             mat->setPipeline(drawCloth ? m->cloth : m->fabric);
             mat->setShadowPipeline(drawCloth ? m->clothShadow : m->skinShadow);
             if (drawCloth) mat->getAditionalSSBO().push_back(c.simulation->getBufferID(0));
+            if (m->relativeFrame) m->relativeFrame->attach(*mat);
             m->models[c.shape]->setMaterial(mat);
             c.drawingCloth = drawCloth;
         }

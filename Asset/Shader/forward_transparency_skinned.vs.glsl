@@ -1,4 +1,5 @@
 #version 450
+#include "Geometry/camera_relative.glsl"
 
 layout(std430, binding = 0) buffer UniformBufferCamera
 {
@@ -105,9 +106,17 @@ void main()
 	// Keep the camera-relative position separate from the large world translation.
 	// Differentiating interpolated absolute positions quantizes crystal facets
 	// into pixel-sized glitter when the character is far from the world origin.
+#ifdef GE_CAMERA_RELATIVE
+    mat4 model = geRelative.model;
+#else
 	mat4 model = ubo.ubo[offsetUbo + gl_InstanceID].ubo;
+#endif
 	vec4 skinnedPosition = finalMatrix * vec4(a_Position, 1.0);
+#ifdef GE_CAMERA_RELATIVE
+    vec4 viewPosition = geRelative.modelView * skinnedPosition;
+#else
 	vec4 viewPosition = (ubc.view * model) * skinnedPosition;
+#endif
 	ViewPos = viewPosition.xyz;
 	finalMatrix = model * finalMatrix;
 

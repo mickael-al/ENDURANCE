@@ -42,6 +42,10 @@ def main():
                             "actual cloth presentation", ("gl_Position", "WorldPos", "TBN"))
         shadow = gl.compile([(0x8B31, shader_source(ROOT / "Asset/Shader/opaque_cloth_shadow.vs.glsl"))],
                             "actual cloth shadow presentation", ("gl_Position",))
+        relative_vertex = gl.compile([(0x8B31, shader_source(ROOT / "Asset/Shader/opaque_cloth.vs.glsl",
+            "#define GE_CAMERA_RELATIVE"))], "relative cloth presentation", ("gl_Position", "WorldPos", "TBN"))
+        relative_shadow = gl.compile([(0x8B31, shader_source(ROOT / "Asset/Shader/opaque_cloth_shadow.vs.glsl",
+            "#define GE_CAMERA_RELATIVE"))], "relative cloth shadow presentation", ("gl_Position",))
         camera = gl.buffer(struct.pack("<52f", 0., 0., 0., 0., *IDENTITY, *IDENTITY, *IDENTITY), 0)
         shadow_camera = gl.buffer(struct.pack("<20f", *IDENTITY, 0., 0., 0., 0.))
         object_buffer = gl.buffer(struct.pack("<16fi12x", *CURRENT, 0), 1)
@@ -49,6 +53,7 @@ def main():
         gl.buffer(struct.pack("<32f", *IDENTITY, *BONE), 4)
         gl.buffer(struct.pack("<I", 0), 5)
         cloth_buffer = gl.buffer(80 + len(PINS) * 64, 6)
+        relative_buffer = gl.buffer(160 + 64, 7)
         # Authored vertex (.2,.5,-.1), normal +Y, tangent +X. All four bone
         # indices point at bone1, with normalized full weight in the first slot.
         data = b"".join(struct.pack("<9f3I2f", .2, .5, -.1, 0., 1., 0., 1., 0., 0.,
@@ -73,7 +78,7 @@ def main():
         captured = gl.buffer(len(PINS) * 16 * 4)
 
         def draw(program, stride):
-            gl.bind(camera if program == vertex else shadow_camera, 0)
+            gl.bind(camera if program in (vertex, relative_vertex) else shadow_camera, 0)
             gl.glUseProgram(program)
             gl.uniform(program, "offsetUbo", "1i", 0)
             gl.uniform(program, "offsetShadow", "1i", 0)
@@ -88,13 +93,24 @@ def main():
             values = struct.unpack("<" + str(len(PINS) * stride) + "f", gl.read(captured, len(PINS) * stride * 4))
             return [values[i * stride:(i + 1) * stride] for i in range(len(PINS))]
 
-        def check(age, velocity, predicted_delta, label, actor_local=False):
-            payload = struct.pack("<20f", *(CURRENT if actor_local else SOURCE), age, 300., float(actor_local), 0.)
+        def check(age, velocity, predicted_delta, label, actor_local=False, origin=None):
+            source = list(CURRENT if actor_local else SOURCE)
+            if origin is not None:
+                assert actor_local
+                absolute_model = list(CURRENT)
+                for axis in range(3):
+                    source[12 + axis] += origin[axis]
+                    absolute_model[12 + axis] += origin[axis]
+                gl.write(object_buffer, struct.pack("<16fi12x", *absolute_model, 0))
+                gl.write(relative_buffer, struct.pack("<36f4I16f", *CURRENT, *CURRENT,
+                    *origin, 0., 1, 0, 0, 0, *IDENTITY))
+            payload = struct.pack("<20f", *source, age, 300., float(actor_local), 0.)
             for pin in PINS:
                 payload += struct.pack("<16f", .1, .2, -.3, 1., 0., 0., 1., pin,
                                        1., 0., 0., 1., *velocity, 0.)
             gl.write(cloth_buffer, payload)
-            results, shadows = draw(vertex, 16), draw(shadow, 4)
+            results, shadows = (draw(relative_vertex, 16), draw(relative_shadow, 4)) if origin is not None \
+                else (draw(vertex, 16), draw(shadow, 4))
             # Local accessories follow the current root: CURRENT*(.1,.2,-.3).
             origin = (7.6, -.8, 1.4) if actor_local else (-2.85, 4.3, .55)
             physical = tuple(a+b for a, b in zip(origin, predicted_delta))
@@ -117,6 +133,9 @@ def main():
         check(float("nan"), (float("nan"), 0., 0.), (0., 0., 0.), "malformed prediction data cannot create NaN geometry")
         check(0., (0., 0., 0.), (0., 0., 0.), "actor-local free belt follows current rotated root with unchanged CPU geometry", True)
         check(1./60, (0., 3., 0.), (-.1, 0., 0.), "actor-local velocity rotates and scales once; belt and shadow agree", True)
+        for origin in ((0., 0., 0.), (1.e8, -1.e8, 1.e8)):
+            check(1./60, (0., 3., 0.), (-.1, 0., 0.),
+                  f"relative actor-local belt and shadows preserve submeter positions at origin {origin}", True, origin)
         gl.check("cloth snapshot/current-pose presentation and shadow agreement")
 
 

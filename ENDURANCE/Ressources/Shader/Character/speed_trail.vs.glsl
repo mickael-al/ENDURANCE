@@ -8,6 +8,9 @@ layout(std430,binding=0) readonly buffer UniformBufferCamera
 struct TrailPoint { vec4 positionAge; vec4 rightStrength; vec4 upDistance; vec4 connection; };
 layout(std430,binding=6) readonly buffer SpeedTrailData { TrailPoint points[]; };
 uniform vec3 uTrailAnchor;
+#ifdef GE_CAMERA_RELATIVE
+uniform vec3 uTrailAnchorRelative;
+#endif
 uniform vec4 uTrailSettings; // lifetime, max length, filament width, HDR intensity
 uniform float uTrailTime;
 uniform int uTrailPointCount;
@@ -81,7 +84,11 @@ void main()
         +.035*sin(phase*1.7+uTrailTime*(flowRate+1.25)));
     vertical+=unfurl*(.08+.04*seed)*cos(phase*.83-uTrailTime*(flowRate*.75+.5));
     local+=right*lateral+up*vertical;
+#ifdef GE_CAMERA_RELATIVE
+    vec3 relative=local+uTrailAnchorRelative;
+#else
     vec3 relative=local+(uTrailAnchor-ubc.camPos);
+#endif
     vec3 widthAxis=cross(tangent,-relative);
     if(dot(widthAxis,widthAxis)<1e-8)
         widthAxis=cross(tangent,abs(tangent.y)<.9?vec3(0,1,0):vec3(0,0,1));
@@ -93,7 +100,11 @@ void main()
     float rasterWidth=max(authoredWidth,pixelSize*.8);
     vs_out.centerPosition=uTrailAnchor+local;
     local+=widthAxis*(side*rasterWidth);
+#ifdef GE_CAMERA_RELATIVE
+    vec3 viewPosition=mat3(ubc.view)*(local+uTrailAnchorRelative);
+#else
     vec3 viewPosition=mat3(ubc.view)*(local+(uTrailAnchor-ubc.camPos));
+#endif
     vs_out.side=side;
     vs_out.envelope=strength*tail*smoothstep(0.0,.10,behind)*(gl_InstanceID<2?1.0:.65+.2*seed)
         *smoothstep(.12,.45,length(relative));

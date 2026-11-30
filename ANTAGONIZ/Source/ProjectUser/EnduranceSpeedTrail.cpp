@@ -4,6 +4,7 @@
 #include "glcore.hpp"
 #include "EnduranceSpeedTrail.hpp"
 #include "EnduranceSpeedTrailHistory.hpp"
+#include "CameraRelativeModelFrame.hpp"
 #include "PointeurClass.hpp"
 #include "GraphiquePipeline.hpp"
 #include "RenderingEngine.hpp"
@@ -124,9 +125,10 @@ namespace
 struct EnduranceSpeedTrail::Impl
 {
     const ptrClass* engine = nullptr;
+    const Ge::CameraRelativeModelFrame* relativeFrame = nullptr;
     Ge::GraphiquePipeline* pipeline = nullptr;
     GLuint vao = 0, buffer = 0;
-    GLint anchorLocation = -1, resolutionLocation = -1, atmosphereLocation = -1;
+    GLint anchorLocation = -1, relativeAnchorLocation = -1, resolutionLocation = -1, atmosphereLocation = -1;
     GLint settingsLocation = -1, timeLocation = -1, pointCountLocation = -1;
     EnduranceCharacter::SpeedTrailHistory history;
     std::array<GpuPoint, EnduranceCharacter::SpeedTrailHistory::MaxPoints> upload{};
@@ -158,7 +160,7 @@ struct EnduranceSpeedTrail::Impl
         if (vao) glDeleteVertexArrays(1, &vao);
         if (pipeline && engine && engine->graphiquePipelineManager)
             engine->graphiquePipelineManager->destroyPipeline(pipeline);
-        pipeline = nullptr; vao = buffer = 0; engine = nullptr;
+        pipeline = nullptr; vao = buffer = 0; engine = nullptr; relativeFrame = nullptr;
         statistics = {};
     }
     void render(bool* depthWrite)
@@ -174,6 +176,13 @@ struct EnduranceSpeedTrail::Impl
             1.0f/float((std::max)(engine->gdm->str_height, 1u)));
         const glm::vec3 origin(anchor);
         glProgramUniform3fv(program, anchorLocation, 1, &origin.x);
+        if (relativeFrame)
+        {
+            // The frame was refreshed before transparent callbacks. Preserve
+            // the submeter head/camera offset before converting to GPU floats.
+            const glm::vec3 relativeAnchor(anchor - relativeFrame->cameraOrigin());
+            glProgramUniform3fv(program, relativeAnchorLocation, 1, &relativeAnchor.x);
+        }
         glProgramUniform4fv(program, settingsLocation, 1, &parameters.x);
         glProgramUniform1f(program, timeLocation, static_cast<float>(phaseSeconds));
         glProgramUniform1i(program, pointCountLocation, static_cast<GLint>(statistics.pointCount));
@@ -199,16 +208,19 @@ struct EnduranceSpeedTrail::Impl
 
 EnduranceSpeedTrail::EnduranceSpeedTrail() : m(std::make_unique<Impl>()) {}
 EnduranceSpeedTrail::~EnduranceSpeedTrail() { release(); }
-bool EnduranceSpeedTrail::initialize(const ptrClass* engine)
+bool EnduranceSpeedTrail::initialize(const ptrClass* engine, const Ge::CameraRelativeModelFrame* relativeFrame)
 {
     release(); m->error.clear();
     if (!engine || !engine->renderingEngine || !engine->graphiquePipelineManager || !engine->gdm)
     { m->error = "Speed trails require an initialized rendering engine."; return false; }
     m->engine = engine;
+    m->relativeFrame = relativeFrame;
     Ge::ShaderCacheOptions cache; cache.enabled = true;
+    const std::string definitions = "#define ENDURANCE_TRAIL_SUBDIVISIONS " + std::to_string(Subdivisions)
+        + "\n" + (relativeFrame ? "#define GE_CAMERA_RELATIVE\n" : "");
     m->pipeline = engine->graphiquePipelineManager->createPipeline(
         std::string(ShaderRoot)+"speed_trail.fs.glsl", std::string(ShaderRoot)+"speed_trail.vs.glsl",
-        false, true, true, 2, "#define ENDURANCE_TRAIL_SUBDIVISIONS "+std::to_string(Subdivisions)+"\n", cache);
+        false, true, true, 2, definitions, cache);
     if (!m->pipeline || !m->pipeline->isValid())
     {
         m->error = m->pipeline ? m->pipeline->getLastError() : "Unable to create speed trail pipeline.";
@@ -216,6 +228,7 @@ bool EnduranceSpeedTrail::initialize(const ptrClass* engine)
     }
     const GLuint program = m->pipeline->getProgram();
     m->anchorLocation = glGetUniformLocation(program, "uTrailAnchor");
+    m->relativeAnchorLocation = glGetUniformLocation(program, "uTrailAnchorRelative");
     m->resolutionLocation = glGetUniformLocation(program, "uEnvironmentInvResolution");
     m->atmosphereLocation = glGetUniformLocation(program, "uAtmosphereActive");
     m->settingsLocation = glGetUniformLocation(program, "uTrailSettings");

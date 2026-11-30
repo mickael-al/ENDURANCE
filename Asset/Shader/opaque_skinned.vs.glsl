@@ -1,4 +1,5 @@
 #version 450
+#include "Geometry/camera_relative.glsl"
 
 layout(std430, binding = 0) buffer UniformBufferCamera
 {
@@ -101,11 +102,16 @@ void main()
 	finalMatrix += bc.bm[bcd.off + idMatrix.y] * weightMatrix.y;
 	finalMatrix += bc.bm[bcd.off + idMatrix.z] * weightMatrix.z;
 	finalMatrix += bc.bm[bcd.off + idMatrix.w] * weightMatrix.w;
-	finalMatrix = ubo.ubo[offsetUbo + gl_InstanceID].ubo * finalMatrix;	
+#ifdef GE_CAMERA_RELATIVE
+    vec4 wp = geRelative.modelView * (finalMatrix * vec4(a_Position, 1.0));
+    finalMatrix = geRelative.model * finalMatrix;
+#else
+	finalMatrix = ubo.ubo[offsetUbo + gl_InstanceID].ubo * finalMatrix;
+    vec4 wp = ubc.view * finalMatrix * vec4(a_Position, 1.0);
+#endif
 
 	imaterial = ubo.ubo[offsetUbo + gl_InstanceID].mat_index;
 	fragTexCoord = ubm.ubm[imaterial].offset + a_TexCoords * ubm.ubm[imaterial].tilling;
-	vec4 wp = ubc.view * finalMatrix * vec4(a_Position, 1.0);
 	ViewPos = vec3(wp);
 	Color = vec3(1.0);
 	mat3 tangentMatrix = mat3(finalMatrix);

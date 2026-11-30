@@ -51,6 +51,11 @@ nuages, pour régler le personnage.
 
 ## Import et rendu
 
+Le personnage utilise par défaut un [rendu relatif à la caméra](character-world-precision.md)
+pour préserver ses détails loin de l'origine, sans migrer le terrain. Le réglage
+de construction `preciseRendering = false` permet de comparer avec le chemin
+historique après un Stop/Start.
+
 Le FBX livré contient 15 meshes pondérés, 128 os et 17 animations de locomotion
 et de chute. Son corps
 mesure environ 1,60 m hors cheveux dans le nouvel export ; la transformation du

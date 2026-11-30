@@ -74,6 +74,10 @@ ENDIF()
 # Cloth validation uses exceptions and finite-value guards even when the
 # remaining release build opts into fast math.
 IF(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # Origin cancellation is deliberately ordered in double before conversion
+    # to float. Keep it independent of the legacy Release fast-math policy.
+    SET_PROPERTY(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/Source/Rendering/Shape/CameraRelativeModelFrame.cpp"
+        APPEND_STRING PROPERTY COMPILE_FLAGS " -fno-fast-math -ffp-contract=off")
     SET_PROPERTY(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/Source/Physics/ClothSimulation.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/Source/Physics/PreparedClothContacts.cpp"
