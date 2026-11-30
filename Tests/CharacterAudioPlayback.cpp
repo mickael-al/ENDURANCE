@@ -204,7 +204,7 @@ int main()
         {
             assert(source.spatialized && glm::length(source.position - h.head) < .001f);
             assert(std::abs(h.sounds.resonance(source.path) - .12f) < .001f);
-            assert(source.gain < .25f); // Voice accent is mixed under music by default.
+            assert(source.gain > .45f && source.gain <= .701f); // Audible effort accent, bounded by character master gain.
         }
         h.sounds.finishAll();
         for (int i = 0; i < 30; ++i) h.tick();

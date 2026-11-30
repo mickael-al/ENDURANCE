@@ -13,6 +13,8 @@ namespace EnduranceCharacterAudio
 {
 namespace
 {
+constexpr float VoiceGainBoost = 4.0f;
+
 float bounded(float v, float fallback, float low, float high)
 {
     std::uint32_t bits; std::memcpy(&bits, &v, sizeof(bits));
@@ -162,7 +164,9 @@ struct Player::Impl
     void vocal(bool landing, const glm::vec3& head, float gain)
     {
         if (voiceWait > 0) return;
-        if (emit(landing ? catalog.landVoices : catalog.jumpVoices, head, gain, true, 1.015f))
+        // Keep the user's voice slider and per-take balance; emit retains the
+        // normalized gain ceiling for strong landings. Impact mixing is separate.
+        if (emit(landing ? catalog.landVoices : catalog.jumpVoices, head, gain * VoiceGainBoost, true, 1.015f))
             voiceWait = 2.4f;
     }
 };

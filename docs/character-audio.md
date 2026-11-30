@@ -1,9 +1,9 @@
 # Character movement audio
 
 The character uses the existing `AudioManager` / OpenAL SFX bus. The music bus,
-music selection and music volume are unchanged. Defaults leave the footsteps
-and short vocal accents below the music; final artistic balance still needs an
-in-game listening pass on the target device.
+music selection and music volume are unchanged. Footsteps remain restrained;
+short vocal accents have a dedicated gain boost for third-person audibility.
+Final artistic balance still needs an in-game listening pass on the target device.
 
 ## Recordings and triggers
 
@@ -98,8 +98,11 @@ ready/resident clip counts and estimated PCM residency. The same values are
 serialized as `characterAudio`, `soundEffectRoot`, `characterVolume`,
 `footstepVolume` and `characterVoiceVolume`.
 
-Defaults are `0.70 * 0.45` for footsteps before per-event/recording gain and
-`0.70 * 0.35` for voices before their strength adjustment. Surface mapping,
+Defaults are `0.70 * 0.45` for footsteps before per-event/recording gain.
+Voices use `0.70 * min(1, 4 * 0.35 * strength * takeGain)`: a voice-only boost
+of up to four times (about +12 dB), with the normalized gain ceiling preserved.
+This also applies to existing scenes; the saved voice slider, spatial distances,
+jade coloration and footstep volumes/cadence are unchanged. Surface mapping,
 recording choice and attenuation are in `EnduranceCharacterAudioCatalog.cpp`;
 loading limits, cooldowns and coloration mix are in `EnduranceCharacterAudio`.
 `EnduranceMusicComponent::ambienceWindVolume` controls the additional wind
