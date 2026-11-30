@@ -18,6 +18,7 @@ enum class Surface : std::size_t
 enum class Cue : std::size_t { Walk, Run, Jump, Land, Scrape, Count };
 inline constexpr std::size_t SurfaceCount = static_cast<std::size_t>(Surface::Count);
 inline constexpr std::size_t CueCount = static_cast<std::size_t>(Cue::Count);
+inline constexpr unsigned FootstepVariantLimit = 6;
 
 struct Clip
 {
@@ -36,7 +37,7 @@ struct Catalog
 };
 
 // Call once on a loading worker. Reads directory entries and WAV headers only;
-// bounds each bank to 4 walk/run and 2 jump/land/scrape variants. Missing banks
+// bounds each bank to 6 walk/run and 2 jump/land/scrape variants. Missing banks
 // remain empty, allowing the player to use its already-resident dirt fallback.
 Catalog loadCatalog(const std::string& effectRoot);
 Surface surfaceForBiome(int biome) noexcept;

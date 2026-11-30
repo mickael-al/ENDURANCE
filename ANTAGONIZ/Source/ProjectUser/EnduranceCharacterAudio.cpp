@@ -89,7 +89,7 @@ struct Player::Impl
         // First impacts are ready ahead of extra variations and vocal accents.
         for (Cue cue : {Cue::Walk, Cue::Run, Cue::Jump, Cue::Land}) want(bank.cues[index(cue)], 1);
         for (Cue cue : {Cue::Walk, Cue::Run, Cue::Jump, Cue::Land}) want(fallback.cues[index(cue)], 1);
-        for (const auto& variants : bank.cues) want(variants, 4);
+        for (const auto& variants : bank.cues) want(variants, FootstepVariantLimit);
         want(catalog.jumpVoices, 3); want(catalog.landVoices, 3);
         for (auto& e : entries)
             e.wanted = std::any_of(desired.begin(), desired.end(), [&](const Clip* c) { return c->path == e.clip->path; });

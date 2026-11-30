@@ -62,7 +62,7 @@ int main(int argc, char** argv)
             for (std::size_t cue = 0; cue < CueCount; ++cue)
             {
                 const auto& variants = catalog.surfaces[surface].cues[cue];
-                assert(!variants.empty() && variants.size() <= (cue <= std::size_t(Cue::Run) ? 4u : 2u));
+                assert(!variants.empty() && variants.size() <= (cue <= std::size_t(Cue::Run) ? FootstepVariantLimit : 2u));
                 assert(variants.size() == second.surfaces[surface].cues[cue].size());
                 for (std::size_t take = 0; take < variants.size(); ++take)
                 {

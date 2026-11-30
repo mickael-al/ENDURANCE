@@ -135,10 +135,10 @@ Variants select(const std::vector<fs::path>& candidates, unsigned limit, Catalog
     return result;
 }
 
-void fallback(Variants& target, const Variants& source, float gain)
+void fallback(Variants& target, const Variants& source, float gain, unsigned limit = 2)
 {
     if (!target.empty()) return;
-    for (std::size_t i = 0; i < (std::min)(source.size(), std::size_t(2)); ++i)
+    for (std::size_t i = 0; i < (std::min)(source.size(), std::size_t(limit)); ++i)
     {
         target.push_back(source[i]);
         target.back().gain *= gain;
@@ -186,9 +186,9 @@ Catalog loadCatalog(const std::string& effectRoot)
         }
         auto& cues = result.surfaces[surface].cues;
         for (std::size_t cue = 0; cue < CueCount; ++cue)
-            cues[cue] = select(candidates[cue], cue <= std::size_t(Cue::Run) ? 4u : 2u,
+            cues[cue] = select(candidates[cue], cue <= std::size_t(Cue::Run) ? FootstepVariantLimit : 2u,
                 result, Gains[surface] * (cue == std::size_t(Cue::Scrape) ? .45f : 1.0f));
-        fallback(cues[std::size_t(Cue::Run)], cues[std::size_t(Cue::Walk)], .9f);
+        fallback(cues[std::size_t(Cue::Run)], cues[std::size_t(Cue::Walk)], .9f, FootstepVariantLimit);
         fallback(cues[std::size_t(Cue::Jump)], cues[std::size_t(Cue::Walk)], .65f);
         fallback(cues[std::size_t(Cue::Land)], cues[std::size_t(Cue::Run)], .9f);
         // A quiet texture substitute, not an invented long sliding recording.

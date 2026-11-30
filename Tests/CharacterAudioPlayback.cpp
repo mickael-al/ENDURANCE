@@ -111,7 +111,7 @@ struct Harness
     void warm()
     {
         until([&] { const auto& d = player->diagnostics();
-            return d.catalogReady && d.residentClips >= 20 && d.readyClips == d.residentClips; });
+            return d.catalogReady && d.residentClips >= 24 && d.readyClips == d.residentClips; });
     }
     void foot(std::uint64_t sequence, unsigned side = 0)
     { animation.footstepCount = 1; animation.footsteps[0] = {sequence, side, 0}; }
@@ -135,7 +135,7 @@ int main()
         {
             h.biome = biome;
             h.until([&] { const auto& d = h.player->diagnostics();
-                return d.surface == surfaceForBiome(biome) && d.readyClips == d.residentClips && d.residentClips >= 20; });
+                return d.surface == surfaceForBiome(biome) && d.readyClips == d.residentClips && d.residentClips >= 24; });
             for (int i = 0; i < 30; ++i) h.tick();
             for (const auto& s : h.sounds.snapshots())
                 assert(has(s.path, "DirtyGround") || has(s.path, "Voice_Female_V2_") ||

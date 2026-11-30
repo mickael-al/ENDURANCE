@@ -9,8 +9,8 @@ Final artistic balance still needs an in-game listening pass on the target devic
 
 `EnduranceCharacterAudioCatalog.cpp` selects recordings from
 `ENDURANCE/Ressources/Sound/Effect/Footsteps_Essentials_NOX_SOUND`.
-Each surface has up to four walking/running variants and two takeoff, landing
-and friction variants. The catalogue contains 160 unique selected files,
+Each surface has up to six walking/running variants and two takeoff, landing
+and friction variants. The catalogue contains 211 unique selected files,
 including six short jump/landing takes by **female performer V2**. It excludes
 combat, pain, dialogue and cold vocalizations. The duplicate Iceland footsteps
 inside the footstep pack are not another bank to load.
@@ -62,7 +62,7 @@ All ordinary buffers keep the default zero mix, which preserves PCM exactly.
 - Silent asynchronous preload through the existing audio worker. `playReady`
   never waits, queues an impact for later or starts a paused event.
 - At most **40 resident/reserved clips and 8 MiB of decoded PCM reservations**
-  for character audio, with four simultaneous impacts and one voice maximum.
+  for character audio, with six simultaneous impacts and one voice maximum.
   This budget excludes temporary decode buffers and audio-driver overhead.
 - A biome switch retires old banks after their audible contacts finish and
   cancels obsolete loads. It does not accumulate all visited biomes.
@@ -73,9 +73,14 @@ All ordinary buffers keep the default zero mix, which preserves PCM exactly.
   registration. This avoids races and editor-list churn during asynchronous
   bank changes.
 
-The complete selected metadata catalogue would represent 7,593,028 bytes of
+The complete selected metadata catalogue would represent 9,885,568 bytes of
 PCM if loaded together; it is deliberately not loaded together. The largest
-single surface bank is 859,556 bytes before shared fallback/voice clips.
+single surface bank is 1,092,972 bytes before shared fallback/voice clips.
+Each currently mapped terrain surface has six walk and six run takes, so six
+same-surface footsteps can overlap without restarting an active recording.
+`FootstepVariantLimit` shares the bank selection/loading and impact overlap
+limit. The existing impact cooldowns, contact filtering and voice settings
+are unchanged. The reserved water bank currently has only five run takes.
 
 ## Ambience
 
@@ -127,7 +132,10 @@ teleport and canceled decoding. The engine smoke uses the real character,
 animation, physics and OpenAL with a null output driver; it verifies playback
 and listener state, not the subjective sound heard by a player.
 
-Recorded engine run: 130 frames, five steps on sand then five on snow,
+The playback regression also verifies six simultaneous footsteps from the
+same surface, saturation and reuse after the sounds finish.
+
+Recorded engine run before the six-source tuning: 130 frames, five steps on sand then five on snow,
 13 total impacts, two jump/landing vocalizations, 128 camera-listener checks,
 and no OpenAL errors. Dust was disabled. The observed maximum was 22 clips,
 883,110 bytes of decoded PCM (0.84 MiB) and three simultaneous sources.

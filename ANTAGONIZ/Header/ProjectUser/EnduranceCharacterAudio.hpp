@@ -29,7 +29,7 @@ struct Diagnostics
 class Player
 {
 public:
-    static constexpr unsigned MaxResidentClips = 40, MaxActiveImpacts = 4;
+    static constexpr unsigned MaxResidentClips = 40, MaxActiveImpacts = FootstepVariantLimit;
     static constexpr std::uint64_t MaxResidentBytes = 8 * 1024 * 1024;
     explicit Player(const std::string& effectRoot);
     ~Player();
