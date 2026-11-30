@@ -11,7 +11,8 @@ namespace
     constexpr std::array<const char*, Player::MaxVoices> Keys{{
         "endurance/ambience/bed-a", "endurance/ambience/bed-b",
         "endurance/ambience/weather-a", "endurance/ambience/weather-b",
-        "endurance/ambience/detail"}};
+        "endurance/ambience/detail", "endurance/ambience/wind-a",
+        "endurance/ambience/wind-b"}};
     float bounded(float value, float fallback, float lo, float hi)
     {
         std::uint32_t bits;
@@ -41,7 +42,13 @@ const std::array<Recording, ClipCount>& recordings()
         {"wind_blustery_08_loop.wav"},
         {"wind_desert_01_60_loop.wav"},
         {"wind_harsh_mountain_02_30_loop.wav"},
-        {"wind_tornado_with_destruction_01.wav", 1.0f}
+        {"wind_tornado_with_destruction_01.wav", 1.0f},
+        // The ambience root remains Sound/Ambiant. These explicit paths select
+        // only useful outdoor loops from Effect; no directory-wide preload.
+        {"../Effect/Nature_Essentials_NOX_SOUND/Ambiance_Wind_Calm_Loop_Stereo.wav", 0.0f, Clip::BlusteryWind},
+        {"../Effect/Nature_Essentials_NOX_SOUND/Ambiance_Wind_Forest_Loop_Stereo.wav", 0.0f, Clip::BlusteryWind},
+        {"../Effect/Sample_A_Sound_Effect/Ambiance_Nature_Meadow_Birds_Flies_Calm_Loop_Stereo.wav", 0.0f, Clip::Crickets},
+        {"../Effect/Sample_A_Sound_Effect/Ambiance_Nature_Rain_Calm_Leaves_Loop_Stereo.wav", 0.0f, Clip::Rain}
     }};
     return data;
 }
@@ -54,23 +61,23 @@ const std::array<Profile, ProceduralTerrain::BiomeCount>& biomeProfiles()
         {Clip::MountainWind, .75f, Clip::IceCrack, .65f, 35, 90},   // PolarIce
         {Clip::BlusteryWind, .65f, Clip::IceCrack, .45f, 50, 110},  // FrozenTundra
         {Clip::BlusteryWind, .50f},                               // Tundra
-        {Clip::Forest, .60f, Clip::TreeCreaks, .55f},              // Taiga
-        {Clip::Crickets, .50f, Clip::Stream, .22f},                // BorealBog
+        {Clip::Forest, .45f, Clip::TreeCreaks, .45f, 40, 100, Clip::ForestWind, .24f}, // Taiga
+        {Clip::Crickets, .28f, Clip::Stream, .22f, 40, 100, Clip::CalmWind, .28f}, // BorealBog
         {Clip::MountainWind, .60f, Clip::IceCrack, .30f, 65, 140},  // RockyTundra
         {Clip::BlusteryWind, .55f},                               // ColdSteppe
-        {Clip::Forest, .75f, Clip::TreeCreaks, .55f},              // BorealForest
-        {Clip::Forest, .60f, Clip::Stream, .20f},                  // ColdForest
-        {Clip::Crickets, .45f, Clip::Stream, .25f},                // ColdMarsh
+        {Clip::Forest, .50f, Clip::TreeCreaks, .45f, 40, 100, Clip::ForestWind, .24f}, // BorealForest
+        {Clip::Forest, .45f, Clip::Stream, .20f, 40, 100, Clip::ForestWind, .24f}, // ColdForest
+        {Clip::Crickets, .25f, Clip::Stream, .25f, 40, 100, Clip::CalmWind, .28f}, // ColdMarsh
         {Clip::BlusteryWind, .50f},                               // DryPlain
-        {Clip::Crickets, .60f},                                  // Meadow
-        {Clip::Forest, .90f, Clip::TreeCreaks, .50f},              // TemperateForest
-        {Clip::Forest, .85f, Clip::Stream, .30f},                  // TemperateRainforest
-        {Clip::Crickets, .65f, Clip::Stream, .30f},                // TemperateMarsh
+        {Clip::MeadowBirds, .32f, Clip::None, 0, 40, 100, Clip::CalmWind, .28f}, // Meadow
+        {Clip::Forest, .55f, Clip::TreeCreaks, .40f, 40, 100, Clip::ForestWind, .24f}, // TemperateForest
+        {Clip::Forest, .55f, Clip::Stream, .25f, 40, 100, Clip::ForestWind, .24f}, // TemperateRainforest
+        {Clip::Crickets, .30f, Clip::Stream, .25f, 40, 100, Clip::CalmWind, .28f}, // TemperateMarsh
         {Clip::DesertWind, .60f},                                 // RockDesert
         {Clip::BlusteryWind, .45f, Clip::Crickets, .30f},          // DrySavanna
-        {Clip::Crickets, .65f},                                  // Savanna
-        {Clip::Forest, .60f, Clip::TreeCreaks, .35f},              // DryJungle
-        {Clip::Forest, .90f, Clip::Crickets, .35f},                // TropicalJungle
+        {Clip::Crickets, .32f, Clip::None, 0, 40, 100, Clip::CalmWind, .28f}, // Savanna
+        {Clip::Forest, .45f, Clip::TreeCreaks, .30f, 40, 100, Clip::ForestWind, .24f}, // DryJungle
+        {Clip::Forest, .55f, Clip::Crickets, .20f, 40, 100, Clip::ForestWind, .24f}, // TropicalJungle
         {Clip::Lava, .60f, Clip::VolcanicRumble, .40f},            // VolcanicDesert
         {Clip::DesertWind, .65f},                                 // RedDesert
         {Clip::MountainWind, .55f},                               // AridPlateau
@@ -89,6 +96,17 @@ Player::Player(const std::string& root, std::uint32_t seed)
 }
 Player::~Player() { stop(); }
 bool Player::unavailable(Clip clip) const { return index(clip) >= ClipCount || m_failed[index(clip)]; }
+Clip Player::availableClip(Clip clip) const
+{
+    // Failed optional recordings fall back once; the loop also bounds an
+    // accidental catalog cycle. No filesystem probes are needed during play.
+    for (std::size_t i = 0; i < ClipCount && index(clip) < ClipCount; ++i)
+    {
+        if (!unavailable(clip)) return clip;
+        clip = recordings()[index(clip)].fallback;
+    }
+    return Clip::None;
+}
 float Player::randomGap(float minimum, float maximum)
 { return std::uniform_real_distribution<float>(minimum, maximum)(m_random); }
 
@@ -147,6 +165,7 @@ void Player::poll(float dt)
 
 void Player::loopLane(std::size_t first, Clip target, float level, float fade)
 {
+    target = availableClip(target);
     if (unavailable(target) || level <= .001f) target = Clip::None;
     // Discard an obsolete decode immediately. The load token prevents it from
     // becoming audible later, even if the file was already being decoded.
@@ -233,25 +252,35 @@ void Player::update(float seconds, int biome, const Weather& weather, const Sett
     poll(dt);
     Profile profile;
     if (m_biome >= 0) profile = biomeProfiles()[static_cast<std::size_t>(m_biome)];
-    Clip bed = profile.bed;
-    if (bed != Clip::None && unavailable(bed)) bed = Clip::BlusteryWind;
-    loopLane(0, bed, profile.bedGain, fade);
+    Clip bed = availableClip(profile.bed);
+    if (profile.bed != Clip::None && bed == Clip::None) bed = Clip::BlusteryWind;
+    // This new recording contains day birds: the wind remains at night, but
+    // the birds fade out with the existing sun instead of a separate clock.
+    const float bedGain = profile.bedGain * (profile.bed == Clip::MeadowBirds ? strength(weather.daylight) : 1.0f);
+    loopLane(0, bed, bedGain, fade);
 
     Clip event = Clip::None;
     float eventGain = 0.0f;
     const auto select = [&](Clip candidate, float value) {
+        candidate = availableClip(candidate);
         const float amount = strength(value);
         if (amount > eventGain && !unavailable(candidate)) { event = candidate; eventGain = amount; }
     };
     if (valid)
     {
-        select(Clip::Rain, (std::max)(weather.rain, weather.thunder));
+        // Rain on leaves belongs in wooded biomes, never on a bare desert.
+        const Clip rain = profile.wind == Clip::ForestWind ? Clip::LeafRain : Clip::Rain;
+        select(rain, (std::max)(weather.rain, weather.thunder));
         select(Clip::SnowGusts, weather.blizzard);
         select(Clip::DestructiveWind, (std::max)(weather.sandstorm, weather.ashStorm));
         select(Clip::GalacticWind, weather.lunar);
     }
     const float weatherVolume = bounded(settings.weatherVolume, .85f, 0.0f, 1.0f);
     loopLane(2, event, eventGain * weatherVolume, fade);
+    const float windVolume = bounded(settings.windVolume, .70f, 0.0f, 1.0f);
+    // The dry wind beds already carry the wind. Only insect/forest biomes need
+    // this quiet layer, attenuated under storms rather than stacked at full gain.
+    loopLane(5, profile.wind, profile.windGain * windVolume * (1.0f - .65f * eventGain), fade);
     const bool thunder = valid && strength(weather.thunder) > .05f;
     const float details = bounded(settings.detailVolume, .45f, 0.0f, 1.0f);
     cue(dt, thunder ? Clip::ThunderClap : valid ? profile.detail : Clip::None,

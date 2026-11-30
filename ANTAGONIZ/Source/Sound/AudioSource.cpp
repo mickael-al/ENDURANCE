@@ -8,7 +8,7 @@
 
 namespace Ge
 {
-	AudioSource::AudioSource(SoundBuffer* sb, std::string name, bool music) : GObject()
+	AudioSource::AudioSource(SoundBuffer* sb, std::string name, bool music, bool registerSceneObject) : GObject(registerSceneObject)
 	{
 		m_sb = sb;
 		m_music = music;

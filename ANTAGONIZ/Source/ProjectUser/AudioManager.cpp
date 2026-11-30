@@ -5,6 +5,7 @@
 #include "Engine.hpp"
 
 #include <algorithm>
+#include <cstring>
 
 AudioManager::AudioManager()
 {
@@ -23,53 +24,100 @@ AudioManager::~AudioManager()
     m_volumeConfigurations.clear();
 }
 
-void AudioManager::registerSound(const std::string& key, const std::vector<std::string>& paths)
+void AudioManager::registerSound(const std::string& key, const std::vector<std::string>& paths, float shortResonanceMix)
 {
+    std::uint32_t bits;
+    std::memcpy(&bits, &shortResonanceMix, sizeof(bits));
+    const float mix = (bits & 0x7f800000u) == 0x7f800000u
+        ? 0.0f : std::clamp(shortResonanceMix, 0.0f, 1.0f);
     std::lock_guard<std::mutex> lock(m_dataMutex);
-    m_registry[key] = paths;
+    m_registry[key] = { paths, mix };
+    m_failedLoads.erase(key);
 }
 
-void AudioManager::play(const std::string& key, AudioPlayType pType, SoundType sType, unsigned int nb_multi, float volume, float loopBlendSeconds)
+void AudioManager::queueLoad(const std::string& key, AudioPlayType pType, SoundType sType,
+    unsigned int nb_multi, float volume, float loopBlendSeconds, bool startOnLoad)
 {
-    if (m_stopping.load())
-    {
-        return;
-    }
+    if (m_pendingLoads.count(key) != 0 || m_failedLoads.count(key) != 0) return;
+    const auto registration = m_registry.find(key);
+    if (registration == m_registry.end() || registration->second.paths.empty()) return;
+    AudioRequest req;
+    req.type = AudioRequestType::LOAD;
+    req.key = key;
+    req.paths = registration->second.paths;
+    req.shortResonanceMix = registration->second.shortResonanceMix;
+    req.pType = pType;
+    req.sType = sType;
+    req.nb_multi = nb_multi;
+    req.volume = std::clamp(volume, 0.0f, 1.0f);
+    req.loadId = ++m_nextLoadId;
+    req.loopBlendSeconds = req.paths.size() == 1
+        ? std::clamp(loopBlendSeconds, 0.0f, 2.0f) : 0.0f;
+    req.startOnLoad = startOnLoad;
+    m_pendingLoads[key] = req.loadId;
+    m_requests.push(req);
+}
+
+void AudioManager::preload(const std::string& key, SoundType sType, float loopBlendSeconds)
+{
+    std::lock_guard<std::mutex> lock(m_dataMutex);
+    if (m_stopping.load() || m_sounds.count(key) != 0) return;
+    queueLoad(key, AudioPlayType::ONCE, sType, 0, 0.0f, loopBlendSeconds, false);
+}
+
+bool AudioManager::isReady(const std::string& key) const
+{
+    std::lock_guard<std::mutex> lock(m_dataMutex);
+    const auto found = m_sounds.find(key);
+    return !m_stopping.load() && found != m_sounds.end() &&
+        found->second->loaded && found->second->source != nullptr;
+}
+
+void AudioManager::setPitch(const std::string& key, float pitch)
+{
+    // Bitwise finite check remains valid in builds enabling -ffast-math.
+    std::uint32_t bits;
+    std::memcpy(&bits, &pitch, sizeof(bits));
+    const float value = (bits & 0x7f800000u) == 0x7f800000u
+        ? 1.0f : std::clamp(pitch, 0.125f, 4.0f);
+    std::lock_guard<std::mutex> lock(m_dataMutex);
+    m_pitchConfigurations[key] = value;
+    const auto found = m_sounds.find(key);
+    if (found != m_sounds.end() && found->second->source)
+        found->second->source->setPitch(value);
+}
+
+void AudioManager::play(const std::string& key, AudioPlayType pType, SoundType sType,
+    unsigned int nb_multi, float volume, float loopBlendSeconds)
+{
+    playInternal(key, pType, sType, nb_multi, volume, loopBlendSeconds, true);
+}
+
+bool AudioManager::playReady(const std::string& key, AudioPlayType pType, SoundType sType,
+    unsigned int nb_multi, float volume)
+{
+    return playInternal(key, pType, sType, nb_multi, volume, 0.0f, false);
+}
+
+bool AudioManager::playInternal(const std::string& key, AudioPlayType pType, SoundType sType,
+    unsigned int nb_multi, float volume, float loopBlendSeconds, bool allowLoad)
+{
+    if (m_stopping.load()) return false;
 
     bool soundStarted = false;
     {
         std::lock_guard<std::mutex> lock(m_dataMutex);
-        if (m_stopping.load())
-        {
-            return;
-        }
+        if (m_stopping.load()) return false;
+        const bool paused = m_pc != nullptr && m_pc->soundManager != nullptr &&
+            m_pc->soundManager->isPaused();
+        if (!allowLoad && paused) return false;
         auto soundIt = m_sounds.find(key);
         if (soundIt == m_sounds.end())
         {
-            if (m_pendingLoads.count(key) != 0)
-            {
-                return;
-            }
-            auto registryIt = m_registry.find(key);
-            if (registryIt == m_registry.end() || registryIt->second.empty())
-            {
-                return;
-            }
-
-            AudioRequest req;
-            req.type = AudioRequestType::LOAD;
-            req.key = key;
-            req.paths = registryIt->second;
-            req.pType = pType;
-            req.sType = sType;
-            req.nb_multi = nb_multi;
-            req.volume = std::clamp(volume, 0.0f, 1.0f);
-            req.loadId = ++m_nextLoadId;
-            req.loopBlendSeconds = pType == AudioPlayType::LOOP && req.paths.size() == 1
-                ? std::clamp(loopBlendSeconds, 0.0f, 2.0f) : 0.0f;
-            m_pendingLoads[key] = req.loadId;
-            m_requests.push(req);
-            return;
+            if (allowLoad)
+                queueLoad(key, pType, sType, nb_multi, volume,
+                    pType == AudioPlayType::LOOP ? loopBlendSeconds : 0.0f, true);
+            return false;
         }
 
         auto& sound = soundIt->second;
@@ -90,22 +138,18 @@ void AudioManager::play(const std::string& key, AudioPlayType pType, SoundType s
             sound->source->stop();
             sound->source->setLoop(!sound->isTriple && pType == AudioPlayType::LOOP);
             sound->source->setGain(sound->localVolume * m_masterVolume);
+            const auto pitch = m_pitchConfigurations.find(key);
+            sound->source->setPitch(pitch == m_pitchConfigurations.end() ? 1.0f : pitch->second);
             sound->source->setSoundBuffer(sound->first);
-            sound->startPending = m_pc != nullptr && m_pc->soundManager != nullptr &&
-                m_pc->soundManager->isPaused();
-            if (!sound->startPending)
-            {
-                sound->source->play();
-            }
+            sound->startPending = paused;
+            if (!sound->startPending) sound->source->play();
             sound->currentBuffer = 0;
             soundStarted = !sound->startPending;
         }
     }
 
-    if (soundStarted && sType == SoundType::MUSIC)
-    {
-        musicStopper(key);
-    }
+    if (soundStarted && sType == SoundType::MUSIC) musicStopper(key);
+    return soundStarted;
 }
 
 void AudioManager::musicStopper(std::string ingoreKey)
@@ -271,6 +315,8 @@ void AudioManager::releaseSound(const std::string& key)
     m_registry.erase(key);
     m_spatialConfigurations.erase(key);
     m_volumeConfigurations.erase(key);
+    m_pitchConfigurations.erase(key);
+    m_failedLoads.erase(key);
 }
 
 void AudioManager::setVolume(
@@ -407,6 +453,7 @@ void AudioManager::threadFunc()
             std::lock_guard<std::mutex> lock(m_dataMutex);
             if (isCurrentLoad(req))
             {
+                if (m_sounds.count(req.key) == 0) m_failedLoads.insert(req.key);
                 m_pendingLoads.erase(req.key);
             }
         }
@@ -440,23 +487,24 @@ void AudioManager::loadSound(const AudioRequest& request)
     const ptrClass* pc = m_pc;
     if (paths.size() == 1)
     {
-        sound->first = m_pc->soundManager->createBuffer(paths[0].c_str(), false, false, request.loopBlendSeconds);
+        sound->first = m_pc->soundManager->createBuffer(paths[0].c_str(), false, false,
+            request.loopBlendSeconds, request.shortResonanceMix);
     }
     else
     {
         sound->isTriple = true;
 
-        sound->first = m_pc->soundManager->createBuffer(paths[0].c_str());
+        sound->first = m_pc->soundManager->createBuffer(paths[0].c_str(), false, false, 0.0f, request.shortResonanceMix);
         sound->loop = paths[1] == paths[0]
             ? sound->first
-            : m_pc->soundManager->createBuffer(paths[1].c_str());
+            : m_pc->soundManager->createBuffer(paths[1].c_str(), false, false, 0.0f, request.shortResonanceMix);
         if (paths.size() == 3)
         {
             sound->end = paths[2] == paths[0]
                 ? sound->first
                 : paths[2] == paths[1]
                     ? sound->loop
-                    : m_pc->soundManager->createBuffer(paths[2].c_str());
+                    : m_pc->soundManager->createBuffer(paths[2].c_str(), false, false, 0.0f, request.shortResonanceMix);
         }
 
     }
@@ -484,7 +532,7 @@ void AudioManager::loadSound(const AudioRequest& request)
     AudioSource* source = m_pc->soundManager->createSource(
         first,
         sType == SoundType::MUSIC ? "Music" : "Ambience",
-        sType == SoundType::MUSIC);
+        sType == SoundType::MUSIC, false); // Worker-owned voices never mutate the main-thread scene registry.
     if (source == nullptr)
     {
         m_pc->soundManager->releaseBuffer(first);
@@ -554,8 +602,8 @@ void AudioManager::loadSound(const AudioRequest& request)
         }
         // Start on the next main-thread update. This respects engine pause and
         // the latest gain without racing a scene change or global pause toggle.
-        sound->startPending = true;
-        sound->playbackActive = true;
+        sound->startPending = request.startOnLoad;
+        sound->playbackActive = request.startOnLoad;
         m_sounds[key] = std::move(sound);
     }
 }
@@ -586,6 +634,8 @@ void AudioManager::update()
             }
             sound->startPending = false;
             sound->source->setGain(sound->localVolume * m_masterVolume);
+            const auto pitch = m_pitchConfigurations.find(key);
+            sound->source->setPitch(pitch == m_pitchConfigurations.end() ? 1.0f : pitch->second);
             // Let OpenAL wrap the very first pass too. Restarting it in update()
             // would insert a frame-sized silence at the first loop boundary.
             sound->source->setLoop(!sound->isTriple && sound->pType == AudioPlayType::LOOP);

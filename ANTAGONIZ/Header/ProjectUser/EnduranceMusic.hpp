@@ -38,6 +38,7 @@ public:
     float ambienceVolume = 0.55f;
     float ambienceDetailVolume = 0.45f;
     float weatherVolume = 0.85f;
+    float ambienceWindVolume = 0.70f;
     float ambienceTransitionSeconds = 4.0f;
     float biomeHoldSeconds = 12.0f;
     float minimumPlaySeconds = 30.0f;

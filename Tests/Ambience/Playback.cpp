@@ -57,7 +57,7 @@ struct Fixture
 int main()
 {
     // All biome IDs map to a bed. Weather/destruction never runs as a passive bed.
-    assert(recordings().size() == 17 && biomeProfiles().size() == 26);
+    assert(recordings().size() == 21 && biomeProfiles().size() == 26);
     for (const auto& profile : biomeProfiles())
     {
         assert(profile.bed != Clip::None && profile.bedGain > 0.0f && profile.bedGain <= 1.0f);
@@ -181,6 +181,45 @@ int main()
         const auto loads = f.sounds.loads(path(Clip::IceCrack));
         f.tick(300);
         assert(f.sounds.loads(path(Clip::IceCrack)) == loads); // >=35 seconds between accents.
+    }
+    {
+        Fixture f;
+        f.biome = 11; // Meadow: one quiet bird/insect bed plus one wind loop.
+        f.bed(Clip::MeadowBirds);
+        f.bed(Clip::CalmWind);
+        assert(f.sounds.sourceCount() == 2);
+        const float calmGain = f.sounds.gain(path(Clip::CalmWind));
+        assert(calmGain > .1f && calmGain < .25f);
+        f.weather.rain = 1.0f; f.bed(Clip::Rain);
+        assert(f.sounds.gain(path(Clip::CalmWind)) < calmGain * .4f);
+        f.weather.rain = 0.0f; f.tick(20);
+        assert(std::abs(f.sounds.gain(path(Clip::CalmWind)) - calmGain) < .001f);
+        f.weather.daylight = 0.0f; f.tick(30);
+        assert(f.sounds.sourceCount() == 1); // No day birds at night; wind continues.
+        assert(f.sounds.gain(path(Clip::CalmWind)) > .1f);
+        f.biome = 15; f.bed(Clip::DesertWind); f.tick(20);
+        assert(f.sounds.sourceCount() == 1); // No duplicated wind on existing wind beds.
+        assert(f.sounds.loads(path(Clip::ForestWind)) == 0); // Never preload unrelated biomes.
+    }
+    {
+        Fixture f;
+        f.biome = 12;
+        f.bed(Clip::ForestWind);
+        f.weather.rain = .6f; f.bed(Clip::LeafRain);
+        assert(f.sounds.loads(path(Clip::Rain)) == 0); // Rain on foliage only in woods.
+        f.player->stop();
+        assert(f.sounds.sourceCount() == 0 && f.sounds.bufferCount() == 0);
+    }
+    {
+        Fixture f;
+        f.biome = 11;
+        f.sounds.fail(path(Clip::MeadowBirds));
+        f.sounds.fail(path(Clip::CalmWind));
+        f.bed(Clip::Crickets); f.bed(Clip::BlusteryWind);
+        f.tick(300);
+        assert(f.sounds.loads(path(Clip::MeadowBirds)) == 1);
+        assert(f.sounds.loads(path(Clip::CalmWind)) == 1);
+        assert(f.sounds.sourceCount() == 2); // Legacy fallback, no retry/decode flood.
     }
     std::cout << "Ambient playback: biome gates, crossfades/reversal, cancellation, pause, failure, volumes, weather, cues and bounds passed\n";
 }

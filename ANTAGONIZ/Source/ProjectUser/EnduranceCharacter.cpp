@@ -41,6 +41,7 @@
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
     preciseRendering,
+    characterAudio, soundEffectRoot, characterVolume, footstepVolume, characterVoiceVolume,
     movementEnabled, footstepParticles, footstepDensity, footstepBiomeOverride, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
     speedTrail, speedTrailLifetime, speedTrailLength, speedTrailWidth, speedTrailIntensity,
     groundSupportMargin, groundSnap,
@@ -140,6 +141,7 @@ struct EnduranceCharacterComponent::Impl
     EnduranceCharacter::CharacterAnimation animation;
     EnduranceCharacter::LocomotionPose locomotionPose;
     std::unique_ptr<EnduranceFootstepParticles> footsteps;
+    std::unique_ptr<EnduranceCharacterAudio::Player> audio;
     std::unique_ptr<EnduranceSpeedTrail> speedTrail;
     FootstepScrapeEmitter footstepScrapes;
     bool footstepSampleRequested = false;
@@ -541,6 +543,7 @@ void EnduranceCharacterComponent::stop()
     if (m->motionTask && m->pc && m->pc->physicsEngine)
         m->pc->physicsEngine->removeCharacterTask(m->motionTask);
     m->motionTask.reset();
+    m->audio.reset();
     m->footsteps.reset();
     m->speedTrail.reset();
     m->relativeFrame.reset();
@@ -586,6 +589,7 @@ void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosi
     const glm::vec3 position(precisePosition);
     if (!finite(position)) return;
     m->gripYawOffset = 0.0f;
+    if (m->audio) m->audio->reset();
     if (m->footsteps) m->footsteps->clear();
     if (m->speedTrail) m->speedTrail->clear();
     m->speedTrailEmitter.reset();
@@ -650,6 +654,8 @@ CharacterAnimationDiagnostics EnduranceCharacterComponent::animationDiagnostics(
 
 FootstepParticleDiagnostics EnduranceCharacterComponent::footstepDiagnostics() const
 { return m->footsteps ? m->footsteps->diagnostics() : FootstepParticleDiagnostics{}; }
+EnduranceCharacterAudio::Diagnostics EnduranceCharacterComponent::audioDiagnostics() const
+{ return m->audio ? m->audio->diagnostics() : EnduranceCharacterAudio::Diagnostics{}; }
 
 EnduranceSpeedTrail::Stats EnduranceCharacterComponent::speedTrailDiagnostics() const
 { return m->speedTrail ? m->speedTrail->stats() : EnduranceSpeedTrail::Stats{}; }
@@ -781,13 +787,20 @@ void EnduranceCharacterComponent::update()
         if (m->speedTrail) m->speedTrail->clear();
         m->speedTrailEmitter.reset();
     }
-    if (footstepParticles && movementEnabled)
+    if (characterAudio && movementEnabled)
     {
-        if (!m->footsteps)
+        if (!m->audio) m->audio = std::make_unique<EnduranceCharacterAudio::Player>(resourcePath(soundEffectRoot));
+        m->audio->settings = {characterVolume, footstepVolume, characterVoiceVolume};
+    }
+    else m->audio.reset();
+    if ((footstepParticles || characterAudio) && movementEnabled)
+    {
+        if (footstepParticles && !m->footsteps)
         {
             m->footsteps = std::make_unique<EnduranceFootstepParticles>();
             m->footsteps->initialize(m->pc);
         }
+        if (!footstepParticles && m->footsteps) m->footsteps->clear();
         if (footstepBiomeOverride < 0 && !state.spawnPending)
         {
             EnduranceAtmosphereComponent::requestFootstepBiomeSample({state.position.x, state.position.z});
@@ -799,7 +812,7 @@ void EnduranceCharacterComponent::update()
         if (m->footsteps) m->footsteps->clear();
         m->footstepScrapes.reset();
     }
-    if ((!footstepParticles || !movementEnabled || footstepBiomeOverride >= 0) && m->footstepSampleRequested)
+    if (((!footstepParticles && !characterAudio) || !movementEnabled || footstepBiomeOverride >= 0) && m->footstepSampleRequested)
     {
         EnduranceAtmosphereComponent::clearFootstepBiomeSample();
         m->footstepSampleRequested = false;
@@ -819,6 +832,7 @@ void EnduranceCharacterComponent::update()
             m->displayedMotion.position = state.position;
             m->displayedMotion.seconds = state.seconds;
             m->animation.reset();
+            if (m->audio) m->audio->reset();
             m->locomotionPose.reset();
             m->poseSeconds = -1.0;
             m->hasPoseProbes = false;
@@ -877,6 +891,15 @@ void EnduranceCharacterComponent::update()
     if (m->pivot->getLocalPosition() != pivotPosition) m->pivot->setLocalPosition(pivotPosition);
     if (m->pivot->getLocalRotation() != pivotRotation) m->pivot->setLocalRotation(pivotRotation);
     if (m->camera->getLocalPosition() != cameraPosition) m->camera->setLocalPosition(cameraPosition);
+    // Until now all gameplay audio was non-spatial. The listener must follow
+    // the displayed camera, including free-camera inspection and orbit/zoom.
+    // Leave velocities at zero: no artificial Doppler pitch during 40 m/s runs.
+    if (m->pc->soundManager)
+        if (auto* camera = m->pc->cameraManager->getCurrentCamera())
+        {
+            m->pc->soundManager->setListenerPosition(camera->getPosition());
+            m->pc->soundManager->setListenerDirection(camera->getDirection());
+        }
     if (!m->hasInputOverride)
     {
         input.aimDirection = pivotRotation * glm::vec3(0.0f, 0.0f, -1.0f);
@@ -1034,25 +1057,34 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         m->poseProbeReferencePosition = m->displayedMotion.position;
         m->hasPoseProbes = true;
     }
+    // Audio and dust share the same asynchronous ground-biome sample. Neither
+    // feature depends on the other being enabled, and neither adds a raycast.
+    int contactBiome = footstepBiomeOverride;
+    if (contactBiome < 0)
+    {
+        const auto sample = EnduranceAtmosphereComponent::currentFootstepBiomeSample();
+        const glm::vec2 distance = sample.worldXZ - glm::vec2(poseState.position.x, poseState.position.z);
+        if (sample.valid && sample.biome < ProceduralTerrain::BiomeCount &&
+            finite(distance.x) && finite(distance.y) && glm::dot(distance, distance) <= 12.0f * 12.0f)
+            contactBiome = static_cast<int>(sample.biome);
+    }
+    m->lastFootstepBiome = contactBiome;
+    if (m->audio)
+    {
+        const glm::vec3 head = m->head >= 0
+            ? glm::vec3(m->skeleton->getModelMatrix() * (*base)[m->head] * glm::vec4(0, 0, 0, 1))
+            : poseState.position + glm::vec3(0, height * .9f, 0);
+        m->audio->update(dt, poseState, animation, m->locomotionPose.diagnostics(), contactBiome, head,
+            automaticAnimation && correctedFeet && movementEnabled);
+    }
     if (m->footsteps)
     {
         // Existing clouds keep dissipating while the actor is idle or airborne.
         // Their clock is shared by CPU lifetime admission and analytic GPU age.
         m->footsteps->update(safe(deltaSeconds, 0.0f, 0.0f, 10.0f), footstepWind);
-        m->lastFootstepBiome = -1;
         if (footstepParticles && movementEnabled && automaticAnimation && correctedFeet && poseDt > 0.0f)
         {
-            int biome = footstepBiomeOverride;
-            if (biome < 0)
-            {
-                const auto sample = EnduranceAtmosphereComponent::currentFootstepBiomeSample();
-                const glm::vec2 distance = sample.worldXZ - glm::vec2(poseState.position.x, poseState.position.z);
-                // The asynchronous point follows the player at most 10 times/s.
-                // Reject teleports/stale distant samples instead of borrowing the camera biome.
-                if (sample.valid && sample.biome < ProceduralTerrain::BiomeCount &&
-                    finite(distance.x) && finite(distance.y) && glm::dot(distance, distance) <= 12.0f * 12.0f)
-                    biome = static_cast<int>(sample.biome);
-            }
+            const int biome = contactBiome;
             if (biome >= 0 && biome < static_cast<int>(ProceduralTerrain::BiomeCount))
             {
                 m->lastFootstepBiome = biome;
@@ -1267,6 +1299,21 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::SliderFloat("Speed FOV increase", &speedFovIncrease, 0.0f, 30.0f);
     ImGui::SliderFloat("Camera orbit response", &cameraOrbitResponse, 1.0f, 25.0f);
     ImGui::SliderFloat("Low-speed facing response", &facingResponse, 1.0f, 25.0f);
+    if (ImGui::TreeNode("Character sound"))
+    {
+        ImGui::Checkbox("Character audio enabled", &characterAudio);
+        ImGui::SliderFloat("Character audio volume", &characterVolume, 0.0f, 1.0f);
+        ImGui::SliderFloat("Footstep audio volume", &footstepVolume, 0.0f, 1.0f);
+        ImGui::SliderFloat("Effort voice volume", &characterVoiceVolume, 0.0f, 1.0f);
+        const auto audio = audioDiagnostics();
+        ImGui::Text("Ground: %s; ready %u/%u clips; %.2f MiB PCM",
+            EnduranceCharacterAudio::surfaceName(audio.surface), audio.readyClips, audio.residentClips,
+            double(audio.residentBytes) / (1024.0 * 1024.0));
+        ImGui::Text("Played: %llu contacts, %llu voices; %u active",
+            static_cast<unsigned long long>(audio.impacts), static_cast<unsigned long long>(audio.voices), audio.activeSounds);
+        if (!audio.warning.empty()) ImGui::TextWrapped("%s", audio.warning.c_str());
+        ImGui::TreePop();
+    }
     if (ImGui::TreeNode("Footstep particles"))
     {
         ImGui::Checkbox("Footstep dust enabled", &footstepParticles);
@@ -1364,6 +1411,9 @@ void EnduranceCharacterComponent::load(std::string data)
 {
     JS::ParseContext context(data);
     if (context.parseTo(*this) != JS::Error::NoError) m->error = "Invalid character settings.";
+    characterVolume = safe(characterVolume, .70f, 0.0f, 1.0f);
+    footstepVolume = safe(footstepVolume, .45f, 0.0f, 1.0f);
+    characterVoiceVolume = safe(characterVoiceVolume, .35f, 0.0f, 1.0f);
     footstepDensity = safe(footstepDensity, 1.0f, 0.0f, 1.0f);
     footstepBiomeOverride = std::clamp(footstepBiomeOverride, -1, int(ProceduralTerrain::BiomeCount) - 1);
     speedTrailLifetime = safe(speedTrailLifetime, .60f, .1f, 2.0f);

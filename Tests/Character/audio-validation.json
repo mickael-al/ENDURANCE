@@ -1,0 +1,18 @@
+{
+  "audio_disable_releases": true,
+  "completed": true,
+  "dust_disabled": true,
+  "frames": 130,
+  "idle_silent": true,
+  "jump_landing_voices": 2,
+  "listener_checks": 128,
+  "maximum_pcm_bytes": 883110,
+  "maximum_playing_sources": 3,
+  "maximum_resident_clips": 22,
+  "procedural_pose_preserves_playback": true,
+  "sand_impacts": 5,
+  "scope": "production character animation, Bullet contacts, WAV decoder and OpenAL null device",
+  "snow_impacts": 5,
+  "total_impacts": 13,
+  "environment": "Linux Debug engine, Mesa software rendering, OpenAL null output; playback/state validation, not a listening review"
+}
