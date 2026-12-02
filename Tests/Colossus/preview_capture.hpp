@@ -3,6 +3,45 @@
 #include "StoneColossusPreview.hpp"
 namespace ColossusTests
 {
+inline EnduranceColossus::Colossus soleDetail(const EnduranceColossus::Colossus& asset,std::size_t leg)
+{
+    // Diagnostic crop only: retain exact generated vertices, indices and skin.
+    // A tight bound lets the existing preview camera inspect one sole without
+    // changing production camera controls or the exported full-body asset.
+    EnduranceColossus::Colossus detail;
+    detail.params=asset.params;detail.bones=asset.bones;detail.legs=asset.legs;
+    detail.boundsMin=glm::vec3(std::numeric_limits<float>::max());
+    detail.boundsMax=glm::vec3(-std::numeric_limits<float>::max());
+    const auto foot=asset.legs.at(leg).joints[2];
+    for(std::size_t lod=0;lod<EnduranceColossus::LodCount;++lod)
+    {
+        const auto& source=asset.lods[lod];auto& destination=detail.lods[lod];
+        std::vector<std::uint32_t> remap(source.vertices.size(),std::numeric_limits<std::uint32_t>::max());
+        const auto belongs=[&](std::uint32_t index) {
+            const auto& v=source.vertices[index];float weight=0;
+            for(unsigned i=0;i<4;++i) if(v.joints[i]==foot) weight+=v.weights[i];
+            return weight>.99999f;
+        };
+        for(std::size_t triangle=0;triangle<source.indices.size();triangle+=3)
+        {
+            if(!belongs(source.indices[triangle]) || !belongs(source.indices[triangle+1]) ||
+               !belongs(source.indices[triangle+2])) continue;
+            for(unsigned corner=0;corner<3;++corner)
+            {
+                const auto index=source.indices[triangle+corner];auto& mapped=remap[index];
+                if(mapped==std::numeric_limits<std::uint32_t>::max())
+                {
+                    mapped=std::uint32_t(destination.vertices.size());
+                    destination.vertices.push_back(source.vertices[index]);
+                    detail.boundsMin=glm::min(detail.boundsMin,source.vertices[index].position);
+                    detail.boundsMax=glm::max(detail.boundsMax,source.vertices[index].position);
+                }
+                destination.indices.push_back(mapped);
+            }
+        }
+    }
+    return detail;
+}
 inline void capture(const EnduranceColossus::Colossus& asset)
 {
     const char* configured=std::getenv("ENDURANCE_COLOSSUS_CAPTURE_DIR");
@@ -43,7 +82,13 @@ inline void capture(const EnduranceColossus::Colossus& asset)
     if(!EnduranceColossus::solveLegPose(asset,1,glm::vec3(rest.global[ankle][3])+glm::vec3(0,.07f,.05f)*asset.params.height,posed))
         throw std::runtime_error("Capture IK failed");
     save("colossus-ik-skeleton",posed);
-    std::cout<<"PASS actual generated-mesh captures: LOD0/LOD2, rear, top, underside, direct bottom and IK\n"<<std::flush;
+    const auto detail=soleDetail(asset,1);
+    if(!preview.upload(detail)) throw std::runtime_error("Sole detail upload: "+preview.error());
+    view.showGround=false;view.showBones=false;view.pitch=-50;view.yaw=35;
+    view.distance=2.8f;view.sunElevation=2;view.exposure=1.3f;
+    save("colossus-sole-detail-lod0",rest);
+    view.normals=true;save("colossus-sole-detail-normals-lod0",rest);
+    std::cout<<"PASS actual generated-mesh captures: LOD0/LOD2, rear, top, underside, direct bottom, sole detail and IK\n"<<std::flush;
 }
 }
 #endif

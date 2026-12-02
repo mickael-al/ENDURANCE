@@ -90,6 +90,8 @@ void checkAsset(const C::Colossus& asset)
         if(lod) require(mesh.indices.size()<asset.lods[lod-1].indices.size(),"LOD does not reduce geometry");
         std::unordered_map<std::uint64_t,unsigned> edges;
         std::array<unsigned,C::LegCount> soleVertices{};
+        std::array<float,C::LegCount> lowestSole;
+        lowestSole.fill(std::numeric_limits<float>::max());
         double orientedArea=0,totalArea=0;
         for(const auto& v:mesh.vertices)
         {
@@ -121,12 +123,16 @@ void checkAsset(const C::Colossus& asset)
                 require(footWeight>.99999f,"LOD"+std::to_string(lod)+" sole vertex has foot weight "+
                     std::to_string(footWeight)+"; its full perimeter must follow the nearest foot");
                 ++soleVertices[nearest];
+                lowestSole[nearest]=std::min(lowestSole[nearest],v.position.y);
             }
             if(v.position.y>asset.boundsMin.y+asset.params.height*.65f)
                 for(int i=0;i<4;++i)
                     require(v.joints[i]<2 || v.weights[i]<1e-6f,"Upper mountain inherits a leg influence");
         }
         for(auto count:soleVertices) require(count>0,"A LOD is missing a weighted sole contact surface");
+        if(asset.statistics.resolutions[lod]>=128)
+            for(std::size_t leg=0;leg<soles.size();++leg)
+                require(lowestSole[leg]<=soles[leg].y+radius*.008f,"A sculpted foot lost every ground support patch");
         for(std::size_t i=0;i<mesh.indices.size();i+=3)
         {
             std::uint32_t ids[3]={mesh.indices[i],mesh.indices[i+1],mesh.indices[i+2]};

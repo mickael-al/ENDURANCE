@@ -117,6 +117,46 @@ float colLimb(vec3 p,vec3 a,vec3 b,float ra,float rb,vec3 tangent)
     float buttress=.12*min(ra,rb)*(1.0-abs(2.0*t-1.0));
     return mix(ra,rb,t)+buttress-length(vec2(crossSection,cap));
 }
+
+// x=rocky lower surface, y=inward perimeter chipping. Evaluate only inside a
+// foot's small XY/height bounds: no extra volume pass or per-voxel global noise.
+vec2 colSoleGeometry(vec2 solePoint,float thickness,float footY,float variation,uint seed)
+{
+    float radius=max(uBaseRadius,.01);
+    vec2 local=solePoint/thickness;
+    float voxel=max(uVoxelSize/thickness,1e-5);
+    float broad=colFbm3(vec3(local*1.35,4.31+variation*2.7),seed,4,voxel*1.35);
+    float fine=clamp(colFbm3(vec3(local*5.3,7.13),seed^0x39e7u,5,voxel*5.3),-.5,.5);
+    float slabs=mix(broad,colTerrace(broad,.17,.0),.55);
+    float rock=clamp(.5+1.6*slabs,.02,.98);
+    float joints=1.0-smoothstep(.02,.17,colCellGap3(
+        vec3(local*2.2,3.8+variation),seed^0x429du));
+
+    vec2 hollowPoint=local-vec2(.12,-.08)*(variation-.5);
+    hollowPoint*=vec2(1.0+.10*variation,1.08-.10*variation);
+    float hollowRadius=colOctagonalDistance(hollowPoint)/.95;
+    float bowl=max(1.0-hollowRadius*hollowRadius,0.0);
+    float depth=max(0.0,min(.045*radius,min(.55*footY,footY-.020*radius)));
+    float rim=.18+.45*rock+.16*fine+.10*joints;
+    float centre=.82+.13*rock+.10*fine;
+    float roof=depth*mix(rim,centre,bowl*bowl);
+
+    // Three small rock bosses carry the foot. The rest of the rim is raised
+    // and fractured, rather than a flat annulus cut by the ground plane.
+    float supportDistance=4.0,angle=6.28318530718*variation;
+    for(int support=0;support<3;++support)
+    {
+        vec2 centre=1.08*vec2(cos(angle),sin(angle));
+        vec2 delta=(local-centre)*vec2(.94,1.07);
+        supportDistance=min(supportDistance,length(delta));
+        angle+=2.09439510239;
+    }
+    supportDistance+=.035*broad;
+    roof*=smoothstep(.15,.43,supportDistance);
+    float edge=thickness*clamp(.035+.13*rock+.08*joints+.04*(fine+.5),.03,.25);
+    return vec2(roof,edge);
+}
+
 float colossusDensity(vec3 p,vec4 column)
 {
     float radius=max(uBaseRadius,.01),thickness=max(uLegThickness,.01);
@@ -139,23 +179,19 @@ float colossusDensity(vec3 p,vec4 column)
         float footY=max(uLegAnkle[leg].y-uLegSole[leg].y,.01);
         float footRadius=thickness*mix(1.47,1.10,smoothstep(0.0,footY,footDelta.y));
         vec2 solePoint=vec2(dot(footDelta,radial),dot(footDelta,tangent));
-        float foot=footRadius-colOctagonalDistance(solePoint);
+        vec2 soleGeometry=vec2(0.0);
+        if(footDelta.y>=-2.0*uVoxelSize && footDelta.y<footY &&
+           dot(solePoint,solePoint)<3.24*thickness*thickness)
+            soleGeometry=colSoleGeometry(solePoint,thickness,footY,legVariation,
+                uSeed^(uint(leg)*0x9e3779b9u+0xc571u));
+        float edgeFade=1.0-smoothstep(0.0,footY,footDelta.y);
+        float foot=footRadius-colOctagonalDistance(solePoint)-soleGeometry.y*edgeFade;
         foot=min(foot,min(footDelta.y,footY+.035*radius-footDelta.y));
         limb=colSmoothMax(limb,foot,.022*radius);
-        // A shallow stone recess leaves a thick, continuous supporting rim at
-        // y=0. Clip the combined limb so its rounded ankle cannot fill it.
-        // The entire recess stays below the Foot bone's blending region.
-        if(footDelta.y<footY)
-        {
-            vec2 hollowPoint=solePoint-thickness*vec2(.12,-.08)*(legVariation-.5);
-            hollowPoint*=vec2(1.0+.10*legVariation,1.08-.10*legVariation);
-            float hollowRadius=colOctagonalDistance(hollowPoint)/(.95*thickness);
-            float bowl=max(1.0-hollowRadius*hollowRadius,0.0);
-            float depth=min(.045*radius,.55*footY);
-            float roof=min(depth,depth*bowl*bowl*(1.0+.10*solePoint.x/thickness-.06*solePoint.y/thickness));
-            limb=min(limb,footDelta.y-roof);
-            soleRoof=max(soleRoof,roof);
-        }
+        // Clip after joining foot/ankle and again after surface grain below.
+        // Otherwise either union or the final floor clamp fills the relief.
+        limb=min(limb,footDelta.y-soleGeometry.x);
+        soleRoof=max(soleRoof,soleGeometry.x);
         // The spherical end cap must stay within the underside even for a
         // low mountain and thick limbs. A short overlap keeps the root welded
         // while the massif alone determines its upper geological silhouette.
@@ -178,8 +214,8 @@ float colossusDensity(vec3 p,vec4 column)
         float cracks=1.0-smoothstep(.015,.10,colCellGap3(fractureSpace,uSeed^0x927du));
         float detail=.022*uErosionStrength*broad+.010*uDetailStrength*fine;
         detail-=uFractureStrength*(.009*cracks+.004*seam);
-        // Fade grain at the supporting rim; the final clip below preserves
-        // the recessed centre after all limb unions and surface detail.
+        // The sole owns its relief down to the contact bosses. The final clip
+        // preserves that whole lower rock surface after unions and grain.
         float soleFade=smoothstep(.0,.06*radius,p.y);
         result+=detail*radius*soleFade;
     }
