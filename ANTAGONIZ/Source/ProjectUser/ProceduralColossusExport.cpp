@@ -61,14 +61,16 @@ Json vector(const glm::vec3& value)
 
 Json parameters(const Params& p)
 {
-    const float scalars[]{p.height,p.bodyLength,p.bodyWidth,p.legThickness,p.mountainHeight,
-        p.headLength,p.strataScale,p.fractureStrength,p.erosionStrength,
+    const float scalars[]{p.height,p.baseRadius,p.mountainHeight,p.baseThickness,
+        p.legHeight,p.legThickness,p.legInset,p.legSplay,p.strataScale,
+        p.fractureStrength,p.erosionStrength,p.detailStrength,
         p.rockLow.x,p.rockLow.y,p.rockLow.z,p.rockHigh.x,p.rockHigh.y,p.rockHigh.z};
     for (float value:scalars) require(finite(value),"Nonfinite authoring parameter.");
     require(p.height>0,"Height must be positive.");
     return {{"seed",p.seed},{"height",p.height},{"resolution",p.resolution},
-        {"bodyLength",p.bodyLength},{"bodyWidth",p.bodyWidth},{"legThickness",p.legThickness},
-        {"mountainHeight",p.mountainHeight},{"headLength",p.headLength},{"strataScale",p.strataScale},
+        {"baseRadius",p.baseRadius},{"mountainHeight",p.mountainHeight},{"baseThickness",p.baseThickness},
+        {"legHeight",p.legHeight},{"legThickness",p.legThickness},{"legInset",p.legInset},{"legSplay",p.legSplay},
+        {"strataScale",p.strataScale},{"noiseOctaves",p.noiseOctaves},{"detailStrength",p.detailStrength},
         {"fractureStrength",p.fractureStrength},{"erosionStrength",p.erosionStrength},
         {"rockLow",vector(p.rockLow)},{"rockHigh",vector(p.rockHigh)}};
 }
@@ -194,6 +196,8 @@ struct Writer
             chains.push_back({{"joints",leg.joints},{"pole",vector(leg.pole)},{"footOffset",vector(leg.footOffset)}});
         document["extras"]={{"format","ENDURANCE.StoneColossus"},{"generatorVersion",GeneratorVersion},
             {"units","metres"},{"upAxis","+Y"},{"forwardAxis","+Z"},
+            {"generation","GPU marching cubes"},{"fieldSamplesPerAxis",asset.params.resolution},
+            {"lodSamplesPerAxis",asset.statistics.resolutions},{"legCount",LegCount},
             {"params",parameters(asset.params)},{"legs",chains},
             {"legJointIndexSpace","skin.joints"},{"lodScenes",Json::array({0,1,2})}};
     }

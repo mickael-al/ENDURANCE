@@ -23,14 +23,18 @@ def main():
     parser.add_argument("--glew-object", type=Path)
     parser.add_argument("--fast-math", action="store_true")
     parser.add_argument("--capture-dir", type=Path, help="Save real GPU PPM captures")
+    parser.add_argument("--capture-resolution", type=int, default=128, choices=(64,128,256,512))
     args = parser.parse_args()
     if args.capture_dir:
         os.environ["ENDURANCE_COLOSSUS_CAPTURE_DIR"] = str(args.capture_dir.resolve())
+        os.environ["ENDURANCE_COLOSSUS_CAPTURE_RESOLUTION"] = str(args.capture_resolution)
+    os.environ["ENDURANCE_COLOSSUS_SHADER_DIR"] = str(ROOT / "Asset/Shader/Colossus")
     os.environ["ENDURANCE_COLOSSUS_SCENE"] = str(ROOT / "ENDURANCE/Scene/StoneColossusGeneratorLab.scene")
     with tempfile.TemporaryDirectory(prefix="endurance-colossus-lab-") as temporary:
         directory = Path(temporary)
         binary = directory / "Bin"
         binary.mkdir()
+        (directory / "Asset").symlink_to(ROOT / "Asset", target_is_directory=True)
         library = directory / "colossus-lab.so"
         command = [os.environ.get("CXX", "c++"), "-std=c++17", "-O2", "-fPIC",
                    "-shared", "-DGLEW_NO_GLU", "-pthread", "-Wl,-z,defs"]
@@ -44,6 +48,7 @@ def main():
             command.extend(("-I", str(ROOT / include)))
         sources = ["Tests/Colossus/check_lab.cpp",
                    "ANTAGONIZ/Source/ProjectUser/ProceduralColossus.cpp",
+                   "ANTAGONIZ/Source/ProjectUser/ProceduralColossusGpu.cpp",
                    "ANTAGONIZ/Source/ProjectUser/ProceduralColossusRig.cpp",
                    "ANTAGONIZ/Source/ProjectUser/ProceduralColossusExport.cpp",
                    "ANTAGONIZ/Source/ProjectUser/StoneColossusPreview.cpp"]

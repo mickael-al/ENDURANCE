@@ -7,17 +7,10 @@ cxx=${CXX:-c++}
 for mode in standard fast-math; do
     flags=(-std=c++17 -O2 -Wall -Wextra -pthread)
     if [[ "$mode" == fast-math ]]; then flags+=(-ffast-math); fi
-    "$cxx" "${flags[@]}" \
-        -I "$root/ANTAGONIZ/Header/ProjectUser" \
-        -I "$root/ANTAGONIZ/Header/Miscellaneous" \
-        -I "$root/ThirdParty" -I "$root/ThirdParty/glm" \
-        "$root/Tests/Colossus/check_core.cpp" \
-        "$root/ANTAGONIZ/Source/ProjectUser/ProceduralColossus.cpp" \
-        "$root/ANTAGONIZ/Source/ProjectUser/ProceduralColossusRig.cpp" \
-        "$root/ANTAGONIZ/Source/ProjectUser/ProceduralColossusExport.cpp" \
-        -o "$temporary/check_core"
-    printf 'Stone colossus geometry/rig/export (%s)\n' "$mode"
-    "$temporary/check_core" "$temporary"
+    gpu_flags=()
+    if [[ "$mode" == fast-math ]]; then gpu_flags+=(--fast-math); fi
+    printf 'Stone colossus GPU geometry/rig/export (%s)\n' "$mode"
+    python3 "$root/Tests/Colossus/check_gpu.py" "${gpu_flags[@]}"
     "$cxx" "${flags[@]}" \
         -I "$root/ANTAGONIZ/Header/ProjectUser" \
         -I "$root/ANTAGONIZ/Header/Rendering/Shape" \

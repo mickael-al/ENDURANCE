@@ -105,7 +105,7 @@ bool validateRig(const Colossus& asset, std::string& error)
             j[0]==j[1] || j[1]==j[2] || j[0]==j[2] ||
             !below(asset,j[1],j[0]) || !below(asset,j[2],j[1]) ||
             !finite(leg.pole) || !finite(leg.footOffset))
-        { error="Invalid quadruped leg chain or contact metadata."; return false; }
+        { error="Invalid six-leg chain or contact metadata."; return false; }
         const glm::vec3 a(bind.global[j[0]][3]),b(bind.global[j[1]][3]),c(bind.global[j[2]][3]);
         if (glm::length(b-a)<0.00001f || glm::length(c-b)<0.00001f)
         { error="A leg has a zero-length IK segment."; return false; }

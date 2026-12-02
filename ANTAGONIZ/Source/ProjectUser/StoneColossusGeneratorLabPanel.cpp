@@ -25,94 +25,164 @@ ImTextureID colossusTexture(unsigned id)
 { return reinterpret_cast<ImTextureID>(static_cast<std::intptr_t>(id)); }
 bool colossusResolution(int& resolution)
 {
-    constexpr int levels[]{32,48,64,80,96,112};
+    constexpr int levels[]{64,128,256,512};
     int selection=0;
-    while(selection<5 && levels[selection+1]<=resolution) ++selection;
-    if(!ImGui::Combo("Precision LOD 0",&selection,"32\0" "48\0" "64\0" "80\0" "96\0" "112\0")) return false;
+    while(selection<3 && levels[selection+1]<=resolution) ++selection;
+    if(!ImGui::Combo("Grille GPU",&selection,"64 x 64 x 64\0" "128 x 128 x 128\0" "256 x 256 x 256\0" "512 x 512 x 512\0")) return false;
     resolution=levels[selection]; return true;
 }
 }
 StoneColossusGeneratorLabPanel::StoneColossusGeneratorLabPanel(StoneColossusGeneratorLabComponent& owner):m_owner(owner) {}
 StoneColossusGeneratorLabPanel::~StoneColossusGeneratorLabPanel()
 {
-    if(m_cancel) m_cancel->store(true);
+    requestCancellation();
+    // Both GPU retirement and preview destruction happen on the owning GL
+    // thread. Only mesh assembly and file IO run in the CPU worker.
+    m_gpu.cancel(); m_gpu.release();
     if(m_job.valid()) m_job.wait();
-    // Preview destruction stays on this same owning GL thread.
 }
 bool StoneColossusGeneratorLabPanel::busy() const { return m_jobKind!=JobKind::None; }
 void StoneColossusGeneratorLabPanel::init(GraphicsDataMisc*)
 {
     m_generateRequested=m_owner.autoGenerate;
-    m_status="Colosse de reference : 1 metre. Generez, examinez les trois LOD puis exportez.";
+    m_status="Montagne circulaire sur six pattes : un volume GPU, trois LOD et un rig partage.";
 }
 void StoneColossusGeneratorLabPanel::edited()
 {
     ++m_revision; m_dirty=true; m_generationFailed=false; m_lastEdit=ImGui::GetTime();
-    if(m_jobKind==JobKind::Generate && m_cancel) m_cancel->store(true);
+    if(m_jobKind==JobKind::Generate)
+    {
+        if(m_cancel) m_cancel->store(true);
+        if(m_gpuRunning) m_gpu.cancel();
+    }
+}
+bool StoneColossusGeneratorLabPanel::requestCancellation()
+{
+    // The CPU worker claims publication with the same atomic phase. Exactly
+    // one side can win: -1 cancels before writing; 2 owns file publication.
+    if(m_jobKind==JobKind::Export && !m_gpuRunning && m_stage)
+    {
+        int phase=m_stage->load();
+        while(phase>=0 && phase<2)
+            if(m_stage->compare_exchange_weak(phase,-1)) break;
+        if(phase>=2) return false;
+    }
+    if(m_cancel) m_cancel->store(true);
+    if(m_gpuRunning) m_gpu.cancel();
+    return true;
 }
 void StoneColossusGeneratorLabPanel::cancel()
 {
-    // saveModel publishes a complete file and has no cancellation token. Once
-    // publication starts, keep reporting its actual result instead of claiming
-    // that a cancellation can retract the write.
-    if(m_jobKind==JobKind::Export && m_stage && m_stage->load()>=2)
+    if(!busy()) return;
+    if(!requestCancellation())
     {
         m_status="Ecriture du fichier en cours : attendez la fin de l'export.";
         return;
     }
-    if(m_cancel) m_cancel->store(true);
     m_generateRequested=false; m_generationFailed=true;
+    m_status="Annulation demandee : attente du travail en cours.";
+}
+void StoneColossusGeneratorLabPanel::finishFailure(const std::string& error)
+{
+    m_jobKind=JobKind::None; m_gpuRunning=false;
+    m_cancel.reset(); m_stage.reset(); m_pendingExportPath.clear();
+    m_error=error; m_generationFailed=true; m_generateRequested=false;
+    m_status="Echec : le dernier modele est conserve.";
+}
+void StoneColossusGeneratorLabPanel::startCpu(EnduranceColossus::GpuSurface&& surface,
+    std::shared_ptr<EnduranceColossus::Colossus> previous)
+{
+    const auto token=m_cancel;
+    const auto stage=m_stage;
+    const auto path=m_pendingExportPath;
+    m_status=previous?"Preparation de l'export...":"Assemblage des maillages et du rig sur CPU...";
+    m_job=std::async(std::launch::async,[surface=std::move(surface),previous,path,token,stage]() mutable {
+        Result result;
+        try
+        {
+            auto asset=previous;
+            if(!asset)
+                asset=std::make_shared<EnduranceColossus::Colossus>(
+                    EnduranceColossus::buildColossus(std::move(surface),token.get()));
+            if(token->load() || asset->cancelled) { result.cancelled=true; return result; }
+            int phase=0;
+            if(!stage->compare_exchange_strong(phase,1))
+            { result.cancelled=true; return result; }
+            if(!EnduranceColossus::validateRig(*asset,result.error)) return result;
+            for(const auto& lod:asset->lods) if(lod.vertices.empty() || lod.indices.empty())
+                throw std::runtime_error("Le calcul n'a pas produit trois LOD complets.");
+            if(token->load()) { result.cancelled=true; return result; }
+            phase=1;
+            if(!stage->compare_exchange_strong(phase,2))
+            { result.cancelled=true; return result; }
+            if(!path.empty())
+            {
+                if(!EnduranceColossus::saveModel(*asset,path,result.error)) return result;
+                result.path=path;
+            }
+            result.asset=std::move(asset); stage->store(3);
+        }
+        catch(const std::exception& e) { result.error=e.what(); }
+        catch(...) { result.error="Erreur inconnue pendant l'assemblage du colosse."; }
+        return result;
+    });
 }
 void StoneColossusGeneratorLabPanel::startGenerate(bool exporting)
 {
     if(busy()) return;
-    if(exporting && std::filesystem::path(m_owner.exportPath).extension()!=".glb")
+    if(exporting && std::filesystem::u8path(m_owner.exportPath).extension()!=".glb")
     { m_error="Choisissez un fichier .glb pour conserver le squelette et les trois LOD."; return; }
     try
     {
         m_owner.parameters=EnduranceColossus::sanitize(m_owner.parameters);
-        const auto params=m_owner.parameters;
-        const auto previous=(!m_dirty && m_asset)?m_asset:nullptr;
-        const auto path=exporting?m_owner.exportPath:std::string{};
         m_cancel=std::make_shared<std::atomic_bool>(false);
         m_stage=std::make_shared<std::atomic_int>(0);
-        const auto token=m_cancel;
-        const auto stage=m_stage;
+        m_pendingExportPath=exporting?m_owner.exportPath:std::string{};
         m_submittedRevision=m_revision;
-        m_job=std::async(std::launch::async,[params,previous,path,token,stage]() {
-            Result result;
-            try
-            {
-                auto asset=previous;
-                if(!asset) asset=std::make_shared<EnduranceColossus::Colossus>(EnduranceColossus::generate(params,token.get()));
-                if(token->load() || asset->cancelled) { result.cancelled=true; return result; }
-                stage->store(1);
-                if(!EnduranceColossus::validateRig(*asset,result.error)) return result;
-                for(const auto& lod:asset->lods) if(lod.vertices.empty() || lod.indices.empty())
-                    throw std::runtime_error("Le calcul n'a pas produit trois LOD complets.");
-                stage->store(2);
-                if(token->load()) { result.cancelled=true; return result; }
-                if(!path.empty())
-                {
-                    if(!EnduranceColossus::saveModel(*asset,path,result.error)) return result;
-                    result.path=path;
-                }
-                result.asset=std::move(asset); stage->store(3);
-            }
-            catch(const std::exception& e) { result.error=e.what(); }
-            catch(...) { result.error="Erreur inconnue pendant la generation du colosse."; }
-            return result;
-        });
         m_jobKind=exporting?JobKind::Export:JobKind::Generate;
         m_jobStarted=ImGui::GetTime(); m_generateRequested=false; m_generationFailed=false;
         m_error.clear();
-        m_status=exporting?"Preparation du modele rigge...":"Generation des trois LOD sur CPU...";
+        if(exporting && !m_dirty && m_asset)
+            startCpu(EnduranceColossus::GpuSurface{},m_asset);
+        else
+        {
+            if(!m_gpu.start(m_owner.parameters))
+            { finishFailure(m_gpu.error()); return; }
+            m_gpuRunning=true;
+            m_status="Generation du volume et des trois LOD sur GPU...";
+        }
     }
     catch(const std::exception& e)
-    { m_error=e.what(); m_generationFailed=true; m_generateRequested=false; }
+    {
+        if(m_gpuRunning) { m_gpu.cancel(); m_gpu.release(); }
+        finishFailure(e.what());
+    }
 }
 void StoneColossusGeneratorLabPanel::poll()
 {
+    if(m_gpuRunning)
+    {
+        m_gpu.tick();
+        if(m_gpu.busy()) return;
+        m_gpuRunning=false;
+        const bool cancelled=m_cancel && m_cancel->load();
+        if(cancelled || m_revision!=m_submittedRevision)
+        {
+            EnduranceColossus::GpuSurface discarded;
+            if(m_gpu.ready()) m_gpu.takeResult(discarded);
+            m_jobKind=JobKind::None; m_cancel.reset(); m_stage.reset(); m_pendingExportPath.clear();
+            m_status="Calcul annule. Le dernier modele reste affiche.";
+            return;
+        }
+        EnduranceColossus::GpuSurface surface;
+        if(!m_gpu.takeResult(surface))
+        {
+            finishFailure(m_gpu.error().empty()?"Le calcul GPU n'a pas produit de surface complete.":m_gpu.error());
+            return;
+        }
+        try { startCpu(std::move(surface)); }
+        catch(const std::exception& e) { finishFailure(e.what()); return; }
+    }
     if(!m_job.valid() || m_job.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
     const bool cancelled=m_cancel && m_cancel->load();
     m_jobKind=JobKind::None;
@@ -120,7 +190,7 @@ void StoneColossusGeneratorLabPanel::poll()
     try { result=m_job.get(); }
     catch(const std::exception& e) { result.error=e.what(); }
     catch(...) { result.error="Erreur inconnue pendant le travail CPU."; }
-    m_cancel.reset(); m_stage.reset();
+    m_cancel.reset(); m_stage.reset(); m_pendingExportPath.clear();
     if((cancelled || result.cancelled) && result.path.empty())
     { m_status="Calcul annule. Le dernier modele reste affiche."; return; }
     if(!result.error.empty())
@@ -132,6 +202,14 @@ void StoneColossusGeneratorLabPanel::poll()
     }
     if(!result.asset)
     { m_error="Le calcul n'a produit aucun modele complet."; m_generationFailed=true; return; }
+    // Exporting an already displayed asset does not reallocate its potentially
+    // large GPU meshes or reset the inspection pose.
+    if(result.asset==m_asset)
+    {
+        m_error.clear();
+        m_status="Modele rigge exporte : "+result.path;
+        return;
+    }
     EnduranceColossus::Pose pose;
     if(!EnduranceColossus::restPose(*result.asset,pose) || !m_preview.upload(*result.asset))
     {
@@ -195,7 +273,7 @@ void StoneColossusGeneratorLabPanel::drawSettings()
     ImGui::SetNextWindowViewport(ImGui::GetMainViewport()->ID);
     ImGui::SetNextWindowDockID(m_settingsDock,ImGuiCond_Always);
     if(!ImGui::Begin("Reglages##ColossusLab")) { ImGui::End(); return; }
-    ImGui::TextWrapped("Quadrupede rocheux, tete en surplomb et montagne sur le dos. Les trois LOD partagent le meme squelette.");
+    ImGui::TextWrapped("Montagne presque circulaire portee par six pattes de pierre, attachees sous le massif et en retrait du bord. Les trois LOD partagent le meme rig.");
     auto& p=m_owner.parameters;
     bool changed=false;
     ImGui::BeginDisabled(m_jobKind==JobKind::Export);
@@ -206,15 +284,22 @@ void StoneColossusGeneratorLabPanel::drawSettings()
     { edited(); m_generateRequested=true; }
     ImGui::Checkbox("Apercu automatique",&m_owner.autoGenerate);
     changed|=colossusResolution(p.resolution);
+    const double densityMiB=double(p.resolution)*p.resolution*p.resolution*sizeof(float)/(1024.0*1024.0);
+    ImGui::Text("Densite : %.0f Mio + maillages et buffers de travail",densityMiB);
+    ImGui::TextDisabled("Le volume entier reste sur GPU ; aucune reduction automatique de grille.");
     const auto flags=ImGuiSliderFlags_AlwaysClamp;
     if(ImGui::CollapsingHeader("Silhouette",ImGuiTreeNodeFlags_DefaultOpen))
     {
         changed|=ImGui::SliderFloat("Hauteur totale",&p.height,.25f,10.f,"%.2f m",flags|ImGuiSliderFlags_Logarithmic);
-        changed|=ImGui::SliderFloat("Longueur du corps",&p.bodyLength,.7f,1.6f,"%.2f",flags);
-        changed|=ImGui::SliderFloat("Largeur du corps",&p.bodyWidth,.55f,1.0f,"%.2f",flags);
-        changed|=ImGui::SliderFloat("Epaisseur des jambes",&p.legThickness,.10f,.21f,"%.3f",flags);
-        changed|=ImGui::SliderFloat("Hauteur de montagne",&p.mountainHeight,.18f,.8f,"%.2f",flags);
-        changed|=ImGui::SliderFloat("Longueur de tete",&p.headLength,.2f,.48f,"%.2f",flags);
+        changed|=ImGui::SliderFloat("Rayon du massif",&p.baseRadius,.75f,1.5f,"%.2f",flags);
+        changed|=ImGui::SliderFloat("Hauteur de montagne",&p.mountainHeight,.45f,1.4f,"%.2f",flags);
+        changed|=ImGui::SliderFloat("Epaisseur du socle",&p.baseThickness,.12f,.32f,"%.2f",flags);
+        changed|=ImGui::SliderFloat("Hauteur des pattes",&p.legHeight,.30f,.85f,"%.2f",flags);
+        changed|=ImGui::SliderFloat("Retrait des attaches",&p.legInset,.24f,.45f,"%.2f R",flags);
+        changed|=ImGui::SliderFloat("Ecartement des pieds",&p.legSplay,.08f,.32f,"%.2f R",flags);
+        const float maxThickness=(std::min)(.22f,p.baseRadius*(p.legInset-.06f)/1.3f);
+        changed|=ImGui::SliderFloat("Epaisseur des pattes",&p.legThickness,.06f*p.baseRadius,maxThickness,"%.3f",flags);
+        ImGui::TextDisabled("R = rayon du massif. Les attaches restent sous le bord.");
         ImGui::TextDisabled("La hauteur inclut les pieds et le sommet de la montagne.");
     }
     if(ImGui::CollapsingHeader("Geologie",ImGuiTreeNodeFlags_DefaultOpen))
@@ -222,6 +307,8 @@ void StoneColossusGeneratorLabPanel::drawSettings()
         changed|=ImGui::SliderFloat("Echelle des strates",&p.strataScale,.6f,2.f,"%.2f",flags);
         changed|=ImGui::SliderFloat("Fractures",&p.fractureStrength,0.f,1.5f,"%.2f",flags);
         changed|=ImGui::SliderFloat("Erosion",&p.erosionStrength,0.f,1.5f,"%.2f",flags);
+        changed|=ImGui::SliderFloat("Relief fin",&p.detailStrength,0.f,1.5f,"%.2f",flags);
+        changed|=ImGui::SliderInt("Octaves de bruit",&p.noiseOctaves,3,8,"%d",flags);
         changed|=ImGui::ColorEdit3("Roche sombre",&p.rockLow.x);
         changed|=ImGui::ColorEdit3("Roche claire",&p.rockHigh.x);
     }
@@ -237,10 +324,20 @@ void StoneColossusGeneratorLabPanel::drawSettings()
     if(busy())
     {
         const int stage=m_stage?m_stage->load():0;
-        const char* label=stage==0?"Geometrie des trois LOD":stage==1?"Verification du rig":"Export du modele";
-        ImGui::Text("%s - %.1f s",label,ImGui::GetTime()-m_jobStarted);
-        ImGui::ProgressBar(float(stage)/3.f,ImVec2(-1,0),"Etapes terminees");
-        const bool publishing=m_jobKind==JobKind::Export && stage>=2;
+        if(m_gpuRunning)
+        {
+            ImGui::TextWrapped("%s",m_gpu.status().c_str());
+            ImGui::ProgressBar(m_gpu.progress(),ImVec2(-1,0),"Volume GPU et marching cubes");
+        }
+        else
+        {
+            const char* label=stage<0?"Annulation du travail CPU":stage==0?"Assemblage des maillages et poids":
+                stage==1?"Verification du rig":m_jobKind==JobKind::Export?"Ecriture du modele":"Finalisation du modele";
+            ImGui::TextUnformatted(label);
+            ImGui::ProgressBar(float((std::max)(stage,0))/3.f,ImVec2(-1,0),"Etapes CPU terminees");
+        }
+        ImGui::Text("Temps ecoule : %.1f s",ImGui::GetTime()-m_jobStarted);
+        const bool publishing=m_jobKind==JobKind::Export && !m_gpuRunning && stage>=2;
         ImGui::BeginDisabled(publishing);
         if(ImGui::Button("Annuler")) cancel();
         ImGui::EndDisabled();
@@ -253,10 +350,12 @@ void StoneColossusGeneratorLabPanel::drawSettings()
     {
         ImGui::Separator();
         ImGui::Text("Hauteur generee : %.3f m",m_asset->boundsMax.y-m_asset->boundsMin.y);
-        ImGui::Text("%zu os - 4 chaines de jambes",m_asset->bones.size());
+        ImGui::Text("%zu os - %zu chaines IK",m_asset->bones.size(),m_asset->legs.size());
         for(std::size_t i=0;i<EnduranceColossus::LodCount;++i)
             ImGui::Text("LOD %zu : %zu sommets, %zu triangles",i,m_asset->lods[i].vertices.size(),m_asset->lods[i].indices.size()/3);
-        ImGui::Text("Dernier calcul CPU : %.1f ms",m_asset->statistics.generationMilliseconds);
+        ImGui::Text("Generation totale : %.1f ms",m_asset->statistics.generationMilliseconds);
+        ImGui::Text("Temps GPU : %.1f ms",m_asset->statistics.gpuMilliseconds);
+        ImGui::Text("Pic de memoire GPU : %.1f Mio",double(m_asset->statistics.peakGpuBytes)/(1024.0*1024.0));
     }
     ImGui::End();
 }
@@ -267,7 +366,7 @@ void StoneColossusGeneratorLabPanel::updatePose()
     bool ok=EnduranceColossus::restPose(*m_asset,pose);
     if(ok && m_testIk)
     {
-        const auto ankle=m_asset->legs[std::clamp(m_testLeg,0,3)].joints[2];
+        const auto ankle=m_asset->legs[std::clamp(m_testLeg,0,int(EnduranceColossus::LegCount)-1)].joints[2];
         const glm::vec3 target=glm::vec3(pose.global[ankle][3])+m_footOffset*m_asset->params.height;
         ok=EnduranceColossus::solveLegPose(*m_asset,std::size_t(m_testLeg),target,pose);
     }
@@ -288,7 +387,7 @@ void StoneColossusGeneratorLabPanel::drawPreview()
     if(ImGui::TreeNode("Tester une jambe par IK"))
     {
         m_poseDirty|=ImGui::Checkbox("Activer le test IK",&m_testIk);
-        m_poseDirty|=ImGui::Combo("Jambe",&m_testLeg,"Avant gauche\0Avant droite\0Arriere gauche\0Arriere droite\0");
+        m_poseDirty|=ImGui::Combo("Jambe",&m_testLeg,"Patte 1\0Patte 2\0Patte 3\0Patte 4\0Patte 5\0Patte 6\0");
         m_poseDirty|=ImGui::SliderFloat3("Decalage de cheville",&m_footOffset.x,-.15f,.15f,"%.3f H",ImGuiSliderFlags_AlwaysClamp);
         if(ImGui::Button("Lever le pied")) { m_testIk=true; m_footOffset={0,.08f,.04f}; m_poseDirty=true; }
         ImGui::SameLine();

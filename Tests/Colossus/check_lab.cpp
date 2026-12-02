@@ -27,6 +27,7 @@
 #include "hv/cpputil/json.hpp"
 #include "imgui_internal.h"
 #include "ProceduralColossusExport.hpp"
+#include "gpu_test_helpers.hpp"
 #define private public
 #include "StoneColossusGeneratorLab.hpp"
 #include "StoneColossusGeneratorLabPanel.hpp"
@@ -58,7 +59,7 @@ void requireLab(bool condition,const std::string& message)
 { if(!condition) throw std::runtime_error(message); }
 void waitLab(StoneColossusGeneratorLabPanel& panel)
 {
-    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(90);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(240);
     do {
         panel.poll();
         requireLab(std::chrono::steady_clock::now()<deadline,"Colossus Lab operation timed out");
@@ -110,20 +111,20 @@ void checkSettings()
     std::unique_ptr<Behaviour> registered(FACTORY(Behaviour).create("StoneColossusGeneratorLabComponent"));
     requireLab(bool(registered),"Colossus Lab absent from factory");
     StoneColossusGeneratorLabComponent settings;
-    requireLab(settings.parameters.height==1,"Default height is not one metre");
-    settings.parameters.seed=1234; settings.parameters.resolution=48;
-    settings.parameters.bodyLength=1.2f; settings.parameters.fractureStrength=.4f;
+    requireLab(settings.parameters.height==1 && settings.parameters.resolution==512,"Default settings are not one metre / 512^3");
+    settings.parameters.seed=1234; settings.parameters.resolution=128;
+    settings.parameters.baseRadius=1.2f; settings.parameters.fractureStrength=.4f;
     settings.exportPath="../custom/colossus.glb"; settings.autoGenerate=false; settings.showWindow=false;
     const auto saved=settings.serialize(); const auto json=Json::parse(saved);
-    for(const char* name:{"seed","height","resolution","bodyLength","bodyWidth","legThickness",
-                         "mountainHeight","headLength","strataScale","fractureStrength","erosionStrength","rockLow","rockHigh"})
+    for(const char* name:{"seed","height","resolution","baseRadius","mountainHeight","baseThickness","legHeight","legThickness",
+                         "legInset","legSplay","strataScale","fractureStrength","erosionStrength","detailStrength","noiseOctaves","rockLow","rockHigh"})
         requireLab(json.at("parameters").contains(name),std::string("Missing serialized parameter: ")+name);
     StoneColossusGeneratorLabComponent restored; restored.load(saved);
     requireLab(Json::parse(restored.serialize())==json,"Scene round trip changed controls");
     StoneColossusGeneratorLabComponent legacy; const auto defaults=Json::parse(legacy.serialize());
     legacy.load("{}"); requireLab(Json::parse(legacy.serialize())==defaults,"Empty scene lost defaults");
     restored.load("{\"parameters\":{\"height\":-100,\"resolution\":2000000}}");
-    requireLab(restored.parameters.height>0 && restored.parameters.resolution<=112,"Scene load accepted unsafe settings");
+    requireLab(restored.parameters.height>0 && restored.parameters.resolution<=512,"Scene load accepted unsafe settings");
     const auto count=warnings; restored.load("{not valid json}");
     requireLab(warnings>count,"Invalid scene silently accepted");
     if(const char* path=std::getenv("ENDURANCE_COLOSSUS_SCENE"))
@@ -132,7 +133,7 @@ void checkSettings()
         const auto& script=scene.at("emptyData").at(0).at("scripts").at(0);
         requireLab(script.at("pathName")=="StoneColossusGeneratorLabComponent","Scene references wrong component");
         StoneColossusGeneratorLabComponent fromScene; fromScene.load(script.at("data").get<std::string>());
-        requireLab(fromScene.parameters.height==1,"Scene default height is not one metre");
+        requireLab(fromScene.parameters.height==1 && fromScene.parameters.resolution==512,"Scene defaults are not one metre / 512^3");
     }
     std::cout<<"PASS scene registration, settings persistence, bounds and 1 m defaults\n"<<std::flush;
 }
@@ -190,7 +191,9 @@ void captureHero()
 {
     if(!std::getenv("ENDURANCE_COLOSSUS_CAPTURE_DIR")) return;
     C::Params params;
-    const auto asset=C::generate(params); C::Pose rest;
+    const char* resolution=std::getenv("ENDURANCE_COLOSSUS_CAPTURE_RESOLUTION");
+    params.resolution=resolution?std::atoi(resolution):128;
+    const auto asset=ColossusTests::generate(params); C::Pose rest;
     requireLab(C::restPose(asset,rest),"Hero rig failed");
     C::StoneColossusPreview preview;
     requireLab(preview.upload(asset),"Hero upload failed: "+preview.error());
@@ -198,7 +201,11 @@ void captureHero()
     requireLab(preview.render(view,rest),"Hero render failed"); dumpPreview(preview,"colossus-default-lod0");
     view.lod=2; requireLab(preview.render(view,rest),"Hero LOD2 failed"); dumpPreview(preview,"colossus-default-lod2");
     view.lod=0; view.yaw=-140; requireLab(preview.render(view,rest),"Hero rear failed"); dumpPreview(preview,"colossus-rear-lod0");
-    view.yaw=40; view.showBones=true;
+    view.yaw=40; view.pitch=73; view.showGround=false;
+    requireLab(preview.render(view,rest),"Hero top failed"); dumpPreview(preview,"colossus-top-lod0");
+    view.pitch=-18;
+    requireLab(preview.render(view,rest),"Hero underside failed"); dumpPreview(preview,"colossus-underside-lod0");
+    view.pitch=16; view.showGround=true; view.showBones=true;
     C::Pose posed; const auto ankle=asset.legs[1].joints[2];
     requireLab(C::solveLegPose(asset,1,glm::vec3(rest.global[ankle][3])+glm::vec3(0,.07f,.05f),posed),"Hero IK failed");
     requireLab(preview.render(view,posed),"Hero posed render failed"); dumpPreview(preview,"colossus-ik-skeleton");
@@ -213,7 +220,7 @@ void runLab()
     unsigned char* font=nullptr; int fw=0,fh=0; io.Fonts->GetTexDataAsRGBA32(&font,&fw,&fh);
     checkSettings();
     Ge::Hud hud; ptrClass pc{&hud}; StoneColossusGeneratorLabComponent owner;
-    owner.autoGenerate=false; owner.parameters.resolution=32;
+    owner.autoGenerate=false; owner.parameters.resolution=64;
     owner.exportPath="../baked/colossus.glb";
     const auto path=std::filesystem::u8path(owner.exportPath);
     std::filesystem::create_directories(path.parent_path());
@@ -224,9 +231,9 @@ void runLab()
     requireLab(owner.m_panel && hud.m_imguiBlock.size()==1 && additions==2 && removals==1,"Repeated Play duplicated panel");
     auto& panel=*owner.m_panel;
     panel.startGenerate(false);
-    requireLab(panel.busy() && panel.m_job.valid(),"Generation not asynchronous");
-    requireLab(panel.m_job.wait_for(std::chrono::seconds(90))==std::future_status::ready,"Worker did not finish");
-    requireLab(!panel.m_asset,"Worker published preview before main-thread poll"); panel.poll();
+    requireLab(panel.busy() && panel.m_gpuRunning,"Generation did not start its GPU job");
+    requireLab(!panel.m_asset,"GPU start published a partial preview");
+    waitLab(panel);
     requireLab(!panel.busy() && panel.m_asset && panel.m_error.empty(),"Generation failed: "+panel.m_error);
     requireLab(fileBytes(path)==original,"Preview overwrote export");
     panel.updatePose(); auto& preview=panel.m_preview;
@@ -254,7 +261,7 @@ void runLab()
     requireLab(panel.m_asset==asset,"Pose/LOD edit regenerated geometry");
     panel.m_testIk=false; panel.m_poseDirty=true; panel.updatePose();
     checkGlState(preview,view,*asset,panel.m_pose);
-    std::cout<<"PASS async publication, actual three-LOD GPU rendering, IK and GL state restoration\n"<<std::flush;
+    std::cout<<"PASS async GPU publication, actual three-LOD GPU rendering, IK and GL state restoration\n"<<std::flush;
 
     owner.parameters.seed+=19; panel.startGenerate(false); panel.edited(); waitLab(panel);
     requireLab(panel.m_asset==asset && panel.m_dirty,"Stale revision published");
@@ -263,8 +270,13 @@ void runLab()
     const auto current=panel.m_asset;
     panel.edited(); panel.startGenerate(false); panel.cancel(); waitLab(panel);
     requireLab(panel.m_asset==current,"Cancellation replaced asset");
-    owner.parameters.seed+=41; panel.edited(); panel.startGenerate(true);
-    const auto publicationDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(90);
+    owner.parameters.seed+=41; panel.edited(); panel.startGenerate(true); waitLab(panel);
+    requireLab(panel.m_error.empty() && fileBytes(path)!=original,"GPU generation + explicit export failed: "+panel.m_error);
+    // Export the cached valid asset again to observe the non-cancellable publication
+    // boundary without requiring any timing assumption about GPU completion.
+    panel.startGenerate(true);
+    requireLab(panel.m_job.valid() && !panel.m_gpuRunning,"Clean export did not reuse the completed GPU mesh");
+    const auto publicationDeadline=std::chrono::steady_clock::now()+std::chrono::seconds(240);
     while(panel.m_stage->load()<2 && panel.m_job.wait_for(std::chrono::milliseconds(2))!=std::future_status::ready)
         requireLab(std::chrono::steady_clock::now()<publicationDeadline,"Export did not reach publication");
     requireLab(panel.m_stage->load()>=2,"Export failed before publication boundary");
@@ -276,10 +288,28 @@ void runLab()
     requireLab(panel.m_error.empty() && fileBytes(path)!=original,"Explicit export failed: "+panel.m_error);
     const auto exported=fileBytes(path);
     const auto exportedAsset=panel.m_asset;
-    owner.parameters.resolution=112; owner.parameters.seed+=7;
+    // Race a real cached-asset export against cancellation. The worker's atomic
+    // publication boundary must either prevent every file write or reject cancel.
+    owner.exportPath="../baked/cancel-race.glb";
+    const auto racePath=std::filesystem::u8path(owner.exportPath);
+    requireLab(!std::filesystem::exists(racePath),"Cancellation race fixture already exists");
+    panel.startGenerate(true);
+    requireLab(panel.m_job.valid() && !panel.m_gpuRunning,"Cancellation race did not use cached geometry");
+    const auto raceToken=panel.m_cancel;
+    panel.cancel();
+    const bool cancellationWon=raceToken->load();
+    waitLab(panel);
+    if(cancellationWon)
+        requireLab(!std::filesystem::exists(racePath),"Acknowledged cancellation still published an export");
+    else
+        requireLab(panel.m_error.empty() && fileBytes(racePath)==exported,
+            "Publication won cancellation race without a complete export");
+    requireLab(panel.m_asset==exportedAsset,"Cached export cancellation replaced geometry");
+    owner.exportPath=path.u8string();
+    owner.parameters.resolution=512; owner.parameters.seed+=7;
     panel.edited(); panel.startGenerate(true); panel.cancel(); waitLab(panel);
     requireLab(fileBytes(path)==exported && panel.m_asset==exportedAsset,"Cancelled export replaced file/preview");
-    owner.parameters.resolution=32; owner.exportPath="../directory.glb"; std::filesystem::create_directory(owner.exportPath);
+    owner.parameters.resolution=64; owner.exportPath="../directory.glb"; std::filesystem::create_directory(owner.exportPath);
     panel.startGenerate(true); waitLab(panel);
     requireLab(!panel.m_error.empty() && std::filesystem::is_directory(owner.exportPath),"Export to directory succeeded");
     owner.exportPath=path.u8string(); panel.startGenerate(false); waitLab(panel);
@@ -301,10 +331,10 @@ void runLab()
         }
     }
     requireLab(glGetError()==GL_NO_ERROR,"GL error from panel render/resize");
-    const GLuint texture=preview.texture(); owner.parameters.resolution=112; panel.edited(); panel.startGenerate(false); owner.stop();
+    const GLuint texture=preview.texture(); owner.parameters.resolution=512; panel.edited(); panel.startGenerate(false); owner.stop();
     requireLab(!owner.m_panel && hud.m_imguiBlock.empty() && !glIsTexture(texture),"Stop leaked panel, worker or texture");
     requireLab(fileBytes(path)==exported,"Stop changed exported asset"); owner.stop();
-    owner.parameters.resolution=32; owner.autoGenerate=true; owner.start();
+    owner.parameters.resolution=64; owner.autoGenerate=true; owner.start();
     auto& reopened=*owner.m_panel; frame(reopened); waitLab(reopened);
     requireLab(reopened.m_asset && reopened.m_error.empty(),"Automatic preview failed after reopen");
     requireLab(fileBytes(path)==exported,"Reopening wrote an asset"); owner.stop(); services=nullptr;

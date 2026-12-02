@@ -13,9 +13,9 @@
 #define VEC3_JS
 JS_OBJ_EXT(glm::vec3,x,y,z);
 #endif
-JS_OBJ_EXT(EnduranceColossus::Params,seed,height,resolution,bodyLength,bodyWidth,
-    legThickness,mountainHeight,headLength,strataScale,fractureStrength,
-    erosionStrength,rockLow,rockHigh);
+JS_OBJ_EXT(EnduranceColossus::Params,seed,height,resolution,baseRadius,mountainHeight,
+    baseThickness,legHeight,legThickness,legInset,legSplay,strataScale,fractureStrength,
+    erosionStrength,detailStrength,noiseOctaves,rockLow,rockHigh);
 REGISTER(Behaviour,StoneColossusGeneratorLabComponent,parameters,exportPath,autoGenerate,showWindow);
 StoneColossusGeneratorLabComponent::StoneColossusGeneratorLabComponent()=default;
 StoneColossusGeneratorLabComponent::~StoneColossusGeneratorLabComponent() { stop(); }
@@ -38,7 +38,7 @@ void StoneColossusGeneratorLabComponent::onGUI()
 {
     ImGui::TextUnformatted("Colosse de pierre - laboratoire de generation");
     ImGui::Checkbox("Afficher le laboratoire",&showWindow);
-    ImGui::TextWrapped("Ouvrez StoneColossusGeneratorLab.scene puis lancez Play. Trois LOD partagent un squelette et un skinning prepares pour l'IK. Hauteur de reference : 1 metre.");
+    ImGui::TextWrapped("Ouvrez StoneColossusGeneratorLab.scene puis lancez Play. Une montagne sur six pattes est generee dans un volume GPU de 512 x 512 x 512 par defaut. Trois LOD partagent un rig IK. Hauteur de reference : 1 metre.");
     if(!m_error.empty()) ImGui::TextWrapped("%s",m_error.c_str());
 }
 std::string StoneColossusGeneratorLabComponent::serialize()

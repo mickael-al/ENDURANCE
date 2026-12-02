@@ -10,7 +10,7 @@ struct PreviewSettings
 {
     int width=900, height=800, lod=0;
     float yaw=35.f, pitch=15.f, distance=2.8f; // Orbit distance in bound radii.
-    float sunYaw=-40.f, sunElevation=45.f, exposure=1.2f;
+    float sunYaw=-40.f, sunElevation=45.f, exposure=0.95f;
     glm::vec3 background{0.055f,0.065f,0.075f}; // Linear RGB.
     bool wireframe=false, normals=false, showGround=true, showBones=false;
 };

@@ -1,142 +1,155 @@
-# Laboratoire de colosses rocheux
+# Laboratoire de montagne vivante à six pattes
 
 Ouvrir `ENDURANCE/Scene/StoneColossusGeneratorLab.scene`, puis lancer **Play**.
-Le laboratoire produit un quadrupède rocheux avec une tête en surplomb, quatre
-pattes épaisses et un massif montagneux sur le dos. Sa hauteur par défaut est
-**1 mètre**, du sol au sommet, conformément à l'échelle de travail demandée.
-La génération est indépendante de la scène Terrain, du personnage, des arbres
-et de la lune.
+Le générateur produit un massif rocheux presque circulaire, porté par six pattes
+épaisses. Les attaches sont sous le massif et en retrait du bord. La hauteur
+finale reste **1 mètre par défaut**, réglable indépendamment de la forme.
 
-![Aperçu OpenGL du modèle généré avec les paramètres par défaut](images/stone-colossus-preview.png)
+Cette version remplace le premier générateur de quadrupède : son champ CPU,
+son extraction par tétraèdres et ses paramètres de tête/corps sont supprimés.
+Le terrain, les arbres et la lune ne sont pas modifiés.
 
-[Voir le test de déformation IK et le squelette](images/stone-colossus-ik.png).
+Captures du maillage réellement généré en 512³ dans l'aperçu du laboratoire :
+
+![Massif et six pattes](images/stone-colossus-preview.png)
+
+![Attaches en retrait sous le massif](images/stone-colossus-underside.png)
+
+![Pose de test et squelette IK](images/stone-colossus-ik.png)
 
 ## Utilisation
 
-- Les réglages de gauche contrôlent la graine, les proportions, les strates,
-  les fractures, l'érosion et les deux couleurs de roche.
-- **Aperçu automatique** relance le calcul après une courte pause de saisie.
-  Une modification annule un calcul devenu obsolète. Le dernier modèle valide
-  reste visible pendant la génération.
-- **Variante suivante** change la graine. **Régénérer** conserve les réglages.
-- Glisser dans l'aperçu pour tourner ; utiliser la molette pour zoomer.
-- Le sélecteur **LOD 0 / LOD 1 / LOD 2** inspecte les trois maillages déjà calculés.
-  Le panneau affiche leurs nombres de sommets et triangles et le temps de calcul.
-- **Squelette**, **Fil de fer** et **Normales** servent à contrôler la géométrie.
-- Déplier **Tester une jambe par IK**, choisir une patte et utiliser
-  **Lever le pied** ou le décalage de cheville. Ce contrôle teste le skinning ;
-  ce n'est pas encore un système de marche ou de contacts avec le terrain.
-- **Exporter les trois LOD et le rig** écrit un GLB en pose de référence,
-  indépendamment de la pose de test affichée.
+- **512³** est la qualité par défaut. Les résolutions 64, 128 et 256 permettent
+  d'explorer les proportions plus rapidement avant le calcul détaillé.
+- Les contrôles séparent rayon du massif, hauteur de montagne, épaisseur de
+  base, hauteur/épaisseur des pattes, retrait des attaches et écartement des pieds.
+- La graine, les octaves de bruit, les strates, fractures, érosion et couleurs
+  permettent de varier la géologie. Le bruit est accumulé à plusieurs échelles.
+- Une modification peut relancer automatiquement la génération. Le dernier
+  modèle valide reste affiché pendant le calcul ; une demande devenue obsolète
+  est annulée.
+- Les trois LOD sont inspectables sans régénération, avec fil de fer, normales,
+  éclairage et squelette. Glisser dans l'aperçu pour tourner, molette pour zoomer.
+- **Tester une jambe par IK** sélectionne l'une des six pattes et déplace sa
+  cheville. Le bouton de levée du pied sert à vérifier les poids et la flexion.
+- **Exporter les trois LOD et le rig** écrit un GLB dans la pose de référence,
+  même si une pose de test est affichée.
 
-Les paramètres sont sérialisés dans le composant de la scène. Les changements
-de caméra, d'éclairage, de LOD et de pose ne relancent pas le générateur.
-Le laboratoire peut être réaffiché depuis l'inspecteur du composant.
+Le calcul détaillé nécessite un contexte OpenGL avec compute shaders. Aucune
+réduction de résolution ni substitution par l'ancien générateur CPU n'est faite
+silencieusement. Une limite matérielle ou un budget dépassé produit une erreur.
 
-## Géométrie et coût
+## Volume GPU et LOD
 
-Le générateur CPU construit une enveloppe implicite déterministe : corps,
-jambes effilées, tête et crêtes pyramidales se raccordent avant l'ajout de
-terrasses, de fractures orientées et d'une érosion de faible amplitude.
-La géologie utilise les coordonnées locales de référence, et non les
-coordonnées du monde. Les proportions sont bornées et l'épaisseur des jambes
-est limitée en fonction de leur espacement.
+Une **seule grille complète de 512 × 512 × 512 échantillons** est conservée sur
+le GPU. Sa densité R32F occupe **512 Mio**, hors buffers de travail et maillages.
+512 échantillons correspondent à 511 cellules par axe pour le premier LOD.
 
-Trois résolutions échantillonnent la même forme et la même graine. Une réduction
-par contractions d'arêtes à erreur quadratique retire ensuite des triangles
-redondants, en contrôlant la topologie et l'orientation des faces. Les influences
-d'os et les attributs sont réévalués sur les sommets résultants. Une transformation
-commune ajuste les trois LOD et le squelette à la hauteur finale ; les LOD ne
-sont pas normalisés indépendamment.
+| LOD à la qualité par défaut | Échantillons par axe pour l'extraction | Champ source |
+| --- | ---: | --- |
+| LOD 0 | 512 | Volume GPU 512³ |
+| LOD 1 | 256 | Même volume GPU 512³ |
+| LOD 2 | 128 | Même volume GPU 512³ |
 
-Les petits fragments isolés produits par des réglages de fracture extrêmes
-sont écartés : le résultat reste un corps connecté. Avec les paramètres par
-défaut et une résolution de 64, les budgets sont d'environ **52 000 / 20 000 /
-9 000 triangles**. Ils varient avec la forme ; l'interface affiche les mesures
-réelles de chaque calcul.
+Une passe 2D prépare les colonnes du massif pour ne pas recalculer la forme
+montagneuse à chaque hauteur. La passe 3D ajoute le dessous, les six pattes et
+le relief rocheux volumétrique. Le marching cubes GPU compte les triangles avant
+d'allouer leur sortie, puis les émet. Les LOD couvrent les mêmes bornes physiques.
 
-Le calcul et l'export se font sur un worker CPU. La génération est annulable ;
-une écriture de fichier déjà commencée se termine avant la fermeture. L'aperçu charge les
-trois maillages sur GPU une seule fois après le calcul, puis ne dessine que le
-LOD choisi. Une vue inchangée réutilise sa texture. Les ressources OpenGL sont
-créées et détruites sur le thread du contexte, et le worker est arrêté à la
-fermeture de la scène. Il n'y a pas de génération volumétrique par frame.
+Le volume est continu ; les soumissions de calcul et lectures de sortie sont
+bornées en taille pour limiter les longs blocages du pilote Windows. Il ne s'agit
+pas de morceaux de terrain indépendants. La densité utilise une texture 3D,
+pour ne pas exiger un SSBO de 512 Mio sur les pilotes qui les limitent à 128 Mio.
+Les capacités du pilote et les budgets de sortie sont vérifiés.
 
-Cette première version prépare des assets. Elle ne contient pas encore de
-streaming de détail à l'échelle kilométrique, de collisions jouables, de blocs
-détachables ni de sélection automatique du LOD par distance.
+Avec les réglages par défaut et la graine 74631, le calcul validé produit
+1 930 532 / 447 992 / 106 944 triangles pour les trois LOD en compilation
+`fast-math` (une variation de quelques triangles est possible selon les calculs
+flottants du compilateur). Le pic des allocations
+GPU de génération est d'environ **552 Mio**, et la lecture des résultats vers
+le CPU d'environ **147 Mio**. Ces valeurs ne comprennent pas les copies CPU et
+les buffers de l'aperçu. Le volume de travail est libéré avant l'affichage.
 
-## Squelette et animation future
+Les shaders sont propres au colosse, sous `Asset/Shader/Colossus`. Le comptage,
+les tables de cellules régulières et l'émission reprennent la méthode du terrain
+par copie isolée. Aucun shader de terrain ni état de génération de terrain n'est
+partagé. Les tables tierces conservent leur licence d'origine.
 
-Le rig partagé comprend **16 os** : racine, torse, cou, tête et quatre chaînes
-de trois articulations. Les matrices locales de repos, les inverse-bind,
-les indices et les poids des sommets sont présents dans chaque résultat.
-Les poids suivent les régions anatomiques, avec des transitions limitées
-aux jonctions. Le dos reste principalement lié au torse.
+Après la lecture GPU, un worker CPU soude les sommets par identifiant d'arête,
+nettoie les fragments isolés, calcule les couleurs et les poids, puis normalise
+ensemble les trois LOD et le rig. L'aperçu charge les maillages une fois et
+réutilise sa texture lorsque la vue et la pose sont inchangées. Les opérations
+OpenGL restent sur le thread propriétaire du contexte.
 
-Conventions : mètres, **+Y vers le haut, +Z vers l'avant**. Une pose globale
-s'exprime dans l'espace du modèle ; la palette de déformation vaut
-`globalPose[joint] * inverseBind[joint]`. Au repos elle est l'identité.
-`LegChain` conserve les indices hanche/genou/cheville, le pôle de flexion et
-le décalage entre la cheville et le point de contact au sol.
+## Rig et intégration future
 
-`solveLegPose()` réutilise le solveur analytique à deux segments du moteur.
-Il repart du repos et teste une seule patte ; sa cible est la **cheville en
-espace modèle**, pas une position de contact en espace monde. Le futur
-contrôleur de marche devra combiner les quatre chaînes, gérer les phases
-d'appui, la trajectoire du corps et les contacts. La taille géante n'élimine
-pas ces étapes d'animation.
+Le squelette commun comporte **20 os** : racine, massif et six chaînes de trois
+articulations (hanche, genou, cheville). Les chaînes suivent la disposition
+radiale des jambes. Les zones de déformation restent autour des articulations ;
+le massif est lié à son os central.
 
-`EnduranceColossus::makeEngineAsset()` (en-tête `ColossusEngineBridge.hpp`) prépare un `Skeleton`
-moteur et les buffers des trois LOD, compatibles avec `ShapeBufferSkeleton`.
-Elle n'enregistre aucun modèle et n'appelle pas OpenGL. Le propriétaire runtime
-devra activer un seul LOD et utiliser une pose partagée.
+Conventions : mètres, **+Y vers le haut**. Les matrices locales de repos,
+`inverseBind`, indices d'os et poids sont exportés. La palette de skinning est
+`globalPose[joint] * inverseBind[joint]` ; elle vaut l'identité au repos.
 
-Le format skinné historique du moteur emploie `Vertex.color` pour les indices
-et les poids compressés. L'adaptateur conserve ce format ; le matériau runtime
-devra fournir la couleur de roche. L'aperçu et le GLB conservent, eux, les
-couleurs visuelles par sommet.
+`solveLegPose()` réutilise le solveur à deux segments du moteur. Il teste une
+patte depuis le repos, avec une cible de **cheville en espace modèle**.
+La marche autonome devra encore combiner les six chaînes et gérer les appuis,
+les contacts avec le terrain et le déplacement du massif.
+
+`EnduranceColossus::makeEngineAsset()` convertit le résultat vers le `Skeleton`
+et les buffers skinnés natifs, sans créer d'instance de jeu ni appeler OpenGL.
+Le runtime devra sélectionner un LOD et partager sa pose. Le format historique
+stocke les influences dans `Vertex.color` ; un matériau runtime devra donc
+fournir la couleur de roche. L'aperçu et le GLB conservent les couleurs de sommets.
 
 ## Export
 
-Le chemin par défaut est
-`../ENDURANCE/Ressources/Model/Colossus/Baked/stone_colossus.glb` (relatif à `Bin`).
-Les bakes locaux sont ignorés par Git ; versionner séparément les assets retenus.
+Chemin par défaut, relatif à `Bin` :
+`../ENDURANCE/Ressources/Model/Colossus/Baked/stone_colossus.glb`.
+Les bakes locaux sont ignorés par Git.
 
-Le GLB contient :
+Le GLB contient trois scènes (une par LOD), un skin partagé, les matrices de
+repos, normales, couleurs, UV planaires simples et métadonnées des six chaînes
+IK. Il enregistre les paramètres et la version 2 du générateur. L'écriture
+complète précède le remplacement du fichier ; une erreur préserve le précédent.
+L'annulation est désactivée lorsque la publication du fichier a déjà commencé.
 
-- Trois scènes distinctes, chacune affichant un seul LOD ; LOD 0 par défaut.
-- Un seul squelette/skin partagé, avec `JOINTS_0`, `WEIGHTS_0` et inverse-bind.
-- Normales, UV planaires simples, couleurs linéaires et matériau rocheux rugueux.
-- Les paramètres, la version du générateur et les chaînes IK dans les métadonnées.
-
-L'écriture se termine dans un fichier temporaire avant son remplacement atomique.
-Une erreur de validation ou d'écriture préserve le fichier précédent.
-Le GLB est destiné aux outils compatibles, notamment Blender. L'importeur
-générique actuel du moteur ne charge pas les GLB skinnés : utiliser l'adaptateur
-CPU pour une future intégration native, ou une conversion via un outil compatible.
-
-Un outil indépendant utilise exactement le même générateur et le même exporteur :
-
-```bash
-cmake -S Tools -B build/Tools -DCMAKE_BUILD_TYPE=Release
-cmake --build build/Tools --target endurance_colossus_bake
-./build/Tools/endurance_colossus_bake --output /tmp/colossus.glb --height 1 --seed 74631
-```
-
-Il ne nécessite ni contexte graphique ni lancement de l'éditeur. Sans `--output`,
-il affiche l'aide et n'écrit aucun fichier.
+Ce GLB est destiné aux outils compatibles, notamment Blender. L'importeur
+générique actuel du moteur ne charge pas les GLB skinnés : l'adaptateur CPU
+fourni prépare l'intégration native. L'ancien outil `endurance_colossus_bake`
+sans contexte graphique a été supprimé avec le générateur CPU.
 
 ## Vérification
 
 ```bash
 bash Tests/Colossus/check_core.sh
-python3 Tests/Colossus/check_lab.py
+python3 Tests/Colossus/check_lab.py --fast-math
 ```
 
-Les tests CPU couvrent géométrie fermée, échelle, répétabilité, poids, matrices,
-déformation IK, export GLB et conversion vers le format moteur. Ils tournent
-en compilation normale et avec les optimisations flottantes de Release.
-Le second test utilise un contexte OpenGL EGL sans fenêtre, le vrai panneau
-ImGui et les sources de production ; il contrôle le rendu, les trois LOD,
-la restauration d'état GL et le cycle de vie asynchrone du laboratoire.
+Les tests utilisent un véritable contexte OpenGL EGL, le générateur GPU et le
+panneau de production. Ils couvrent le rig, les six cibles IK, les trois LOD,
+l'export, le format moteur, les états GL et le cycle de vie asynchrone.
+Leur résolution réduite permet une exécution régulière sur un rendu logiciel ;
+les vérifications en 512³ sont à distinguer de ces tests rapides.
+
+Pour vérifier également le volume complet et conserver un GLB avec des captures
+du maillage réellement calculé :
+
+```bash
+python3 Tests/Colossus/check_gpu.py --resolution 512 --single \
+  --output-dir /tmp/colossus-512 --capture-dir /tmp/colossus-512-captures
+```
+
+Le test contrôle notamment que les trois surfaces sont fermées et connectées,
+que les six pieds existent dans la géométrie et sont pondérés, et que chaque
+chaîne IK déforme sa patte. Le nettoyage conserve les faces minuscules nécessaires
+à la fermeture du maillage ; une face réellement écrasée est signalée comme erreur.
+
+La génération complète 512³ a été exécutée avec OpenGL 4.5 / Mesa llvmpipe,
+ainsi que les tests standard et `fast-math`. llvmpipe étant un rendu logiciel,
+ces essais valident le chemin GPU et ses résultats, pas les performances sur
+une carte graphique. Le lancement complet du jeu sous Windows reste à vérifier.
+
+Les collisions jouables, blocs détachables, marche autonome et sélection
+runtime du LOD par distance restent des étapes ultérieures.

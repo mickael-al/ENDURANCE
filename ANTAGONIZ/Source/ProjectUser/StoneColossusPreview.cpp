@@ -40,7 +40,7 @@ PreviewSettings sanitizeView(PreviewSettings s)
     s.pitch=safe(s.pitch,15,-80,85); s.distance=safe(s.distance,2.8f,1.3f,15.f);
     s.sunYaw=std::fmod(safe(s.sunYaw,-40,-1e6f,1e6f),360.f);
     s.sunElevation=safe(s.sunElevation,45,2,89);
-    s.exposure=safe(s.exposure,1.2f,.1f,4.f);
+    s.exposure=safe(s.exposure,.95f,.1f,4.f);
     for(int i=0;i<3;++i) s.background[i]=safe(s.background[i],.05f,0,1);
     return s;
 }
