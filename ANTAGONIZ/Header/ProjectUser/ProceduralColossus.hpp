@@ -12,7 +12,7 @@
 // Density and marching cubes run on the GPU; CPU work prepares the shared skin.
 namespace EnduranceColossus
 {
-constexpr std::uint32_t GeneratorVersion = 2;
+constexpr std::uint32_t GeneratorVersion = 3; // Sculpted underside and recessed soles.
 constexpr std::size_t LodCount = 3;
 constexpr std::size_t LegCount = 6;
 

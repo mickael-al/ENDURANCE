@@ -45,6 +45,7 @@ glm::vec3 skinned(const C::Vertex& v,const C::Pose& pose)
     for(int i=0;i<4;++i) value+=v.weights[i]*(pose.palette.at(v.joints[i])*glm::vec4(v.position,1));
     return glm::vec3(value);
 }
+#include "underside_geometry_checks.hpp"
 void checkAsset(const C::Colossus& asset)
 {
     std::string error; require(C::validateRig(asset,error),"Rig: "+error);
@@ -53,6 +54,8 @@ void checkAsset(const C::Colossus& asset)
     std::array<glm::vec3,C::LegCount> soles{};
     for(std::size_t leg=0;leg<asset.legs.size();++leg)
         soles[leg]=glm::vec3(rest.global[asset.legs[leg].joints[2]]*glm::vec4(asset.legs[leg].footOffset,1));
+    const float radius=glm::length(glm::vec2(soles[0].x,soles[0].z))/(1.0f+asset.params.legSplay);
+    const float rigidSoleTop=rest.global[asset.legs[0].joints[2]][3].y-radius*.016f;
     require(std::abs((asset.boundsMax.y-asset.boundsMin.y)-asset.params.height)<1e-4f,"Incorrect target height");
     require(std::abs(asset.boundsMin.y)<1e-4f,"Soles are not on y=0");
     require(asset.statistics.densitySamples==std::uint64_t(asset.params.resolution)*asset.params.resolution*asset.params.resolution,
@@ -101,10 +104,10 @@ void checkAsset(const C::Colossus& asset)
             }
             require(std::abs(sum-1)<2e-5f,"Weights do not sum to one");
             require(near(skinned(v,rest),v.position),"Rest skinning moves a vertex");
-            // The entire contact surface, including its flared outer rim, must
-            // follow one foot rigidly. A partly Massif-weighted sole stretches
-            // against the ground when IK lifts the ankle.
-            if(v.position.y<=soles[0].y+asset.params.height*.005f)
+            // Check the whole lower foot, including the raised cavity interior,
+            // rather than only the lowest supporting ring. Every vertex below
+            // the ankle blend must remain rigidly attached to its own foot.
+            if(v.position.y<=rigidSoleTop)
             {
                 std::size_t nearest=0;
                 for(std::size_t leg=1;leg<soles.size();++leg)
@@ -385,7 +388,7 @@ extern "C" int colossus_core_tests(const char* directory,int resolution,int sing
         C::GpuSurface copy;
         if(!single) copy=raw;
         const auto asset=C::buildColossus(std::move(raw));
-        checkAsset(asset); checkIk(asset); checkNative(asset);
+        checkAsset(asset); checkUnderside(asset); checkIk(asset); checkNative(asset);
         checkExport(asset,directory); ColossusTests::capture(asset);
         std::cout<<"Actual GPU grid "<<params.resolution<<"^3; triangles";
         for(const auto& mesh:asset.lods) std::cout<<' '<<mesh.indices.size()/3;

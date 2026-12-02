@@ -32,13 +32,18 @@ inline void capture(const EnduranceColossus::Colossus& asset)
     view.lod=0; view.yaw=-140; save("colossus-rear-lod0",rest);
     view.yaw=40; view.pitch=73; view.showGround=false; save("colossus-top-lod0",rest);
     view.pitch=-18; save("colossus-underside-lod0",rest);
+    view.pitch=-80; view.distance=2.65f; view.width=1600; view.height=1400;
+    view.sunElevation=2; view.exposure=1.3f; save("colossus-bottom-lod0",rest);
+    view.normals=true; save("colossus-bottom-normals-lod0",rest);
+    view.normals=false; view.distance=2.8f; view.width=1200; view.height=1000;
+    view.sunElevation=45; view.exposure=.95f;
     view.pitch=16; view.showGround=true; view.showBones=true;
     const auto ankle=asset.legs[1].joints[2];
     EnduranceColossus::Pose posed;
     if(!EnduranceColossus::solveLegPose(asset,1,glm::vec3(rest.global[ankle][3])+glm::vec3(0,.07f,.05f)*asset.params.height,posed))
         throw std::runtime_error("Capture IK failed");
     save("colossus-ik-skeleton",posed);
-    std::cout<<"PASS actual generated-mesh captures: LOD0/LOD2, rear, top, underside and IK\n"<<std::flush;
+    std::cout<<"PASS actual generated-mesh captures: LOD0/LOD2, rear, top, underside, direct bottom and IK\n"<<std::flush;
 }
 }
 #endif

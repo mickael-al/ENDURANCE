@@ -4,6 +4,9 @@ Ouvrir `ENDURANCE/Scene/StoneColossusGeneratorLab.scene`, puis lancer **Play**.
 Le générateur produit un massif rocheux presque circulaire, porté par six pattes
 épaisses. Les attaches sont sous le massif et en retrait du bord. La hauteur
 finale reste **1 mètre par défaut**, réglable indépendamment de la forme.
+Le dessous comporte des saillies et des creux rocheux de grande taille, pour
+rester lisible depuis le sol. Les semelles sont légèrement concaves : leur
+pourtour épais assure l'appui et leur intérieur se révèle lorsque la patte se lève.
 
 Cette version remplace le premier générateur de quadrupède : son champ CPU,
 son extraction par tétraèdres et ses paramètres de tête/corps sont supprimés.
@@ -13,7 +16,7 @@ Captures du maillage réellement généré en 512³ dans l'aperçu du laboratoir
 
 ![Massif et six pattes](images/stone-colossus-preview.png)
 
-![Attaches en retrait sous le massif](images/stone-colossus-underside.png)
+![Relief sous le massif et semelles concaves](images/stone-colossus-underside.png)
 
 ![Pose de test et squelette IK](images/stone-colossus-ik.png)
 
@@ -63,11 +66,11 @@ pour ne pas exiger un SSBO de 512 Mio sur les pilotes qui les limitent à 128 Mi
 Les capacités du pilote et les budgets de sortie sont vérifiés.
 
 Avec les réglages par défaut et la graine 74631, le calcul validé produit
-1 930 532 / 447 992 / 106 944 triangles pour les trois LOD en compilation
+2 160 916 / 499 696 / 118 636 triangles pour les trois LOD en compilation
 `fast-math` (une variation de quelques triangles est possible selon les calculs
 flottants du compilateur). Le pic des allocations
 GPU de génération est d'environ **552 Mio**, et la lecture des résultats vers
-le CPU d'environ **147 Mio**. Ces valeurs ne comprennent pas les copies CPU et
+le CPU d'environ **164 Mio**. Ces valeurs ne comprennent pas les copies CPU et
 les buffers de l'aperçu. Le volume de travail est libéré avant l'affichage.
 
 Les shaders sont propres au colosse, sous `Asset/Shader/Colossus`. Le comptage,
@@ -111,7 +114,7 @@ Les bakes locaux sont ignorés par Git.
 
 Le GLB contient trois scènes (une par LOD), un skin partagé, les matrices de
 repos, normales, couleurs, UV planaires simples et métadonnées des six chaînes
-IK. Il enregistre les paramètres et la version 2 du générateur. L'écriture
+IK. Il enregistre les paramètres et la version 3 du générateur. L'écriture
 complète précède le remplacement du fichier ; une erreur préserve le précédent.
 L'annulation est désactivée lorsque la publication du fichier a déjà commencé.
 
@@ -143,7 +146,10 @@ python3 Tests/Colossus/check_gpu.py --resolution 512 --single \
 
 Le test contrôle notamment que les trois surfaces sont fermées et connectées,
 que les six pieds existent dans la géométrie et sont pondérés, et que chaque
-chaîne IK déforme sa patte. Le nettoyage conserve les faces minuscules nécessaires
+chaîne IK déforme sa patte. Des intersections avec le maillage mesurent le creux
+central et le pourtour porteur de chaque semelle, ainsi que l'amplitude du relief
+sous le massif. Le contrôle des poids inclut tout l'intérieur des cavités.
+Le nettoyage conserve les faces minuscules nécessaires
 à la fermeture du maillage ; une face réellement écrasée est signalée comme erreur.
 
 La génération complète 512³ a été exécutée avec OpenGL 4.5 / Mesa llvmpipe,

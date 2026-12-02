@@ -79,10 +79,25 @@ vec4 colossusColumn(vec2 xz)
     // this must read as the exposed foot of a massif, never a uniform disk.
     float baseRelief=clamp(.98+1.25*geology+.70*rimGeology,.50,1.60);
     float top=uLegHeight+uBaseThickness*baseRelief+max(mountainTop,0.0);
-    // An irregular, gently vaulted underside leaves a clear opening between
-    // the six roots. It is not a rectangular animal torso or tabletop block.
+    // Broad fractured shelves are part of the underside geometry, rather than
+    // extra surface grain. This work runs once per XZ column, not per voxel.
     float underside=uLegHeight+uBaseThickness*(.04+.20*clamp(1.0-radial,0.0,1.0));
     underside+=.016*radius*geology;
+    vec2 underDomain=q+warp*.18;
+    float underBeds=.22*radius*colFbm2(underDomain*3.4,uSeed^0xe2a9u,4);
+    float underShelves=colTerrace(underBeds,.045*radius,geology*.8);
+    float underJoints=1.0-smoothstep(.03,.20,colCellGap3(
+        vec3(underDomain*4.2,1.71),uSeed^0x73c1u));
+    float underRelief=mix(underBeds,underShelves,.85)+radius*(.065*underJoints-.038);
+    float rootDistance=4.0*radius;
+    for(int leg=0;leg<6;++leg)
+        rootDistance=min(rootDistance,length(xz-uLegHip[leg].xz));
+    float reliefMask=smoothstep(1.45*uLegThickness,2.2*uLegThickness,rootDistance);
+    // Keep the original root welds and rig transition, a substantial roof, and
+    // room beneath even when short legs carry a wide, shallow mountain.
+    float relievedUnderside=clamp(underside+underRelief,.55*uLegHeight,
+        top-max(.065*radius,.35*uBaseThickness));
+    underside=mix(underside,relievedUnderside,reliefMask);
     return vec4(top,underside,rim,geology);
 }
 
@@ -110,21 +125,37 @@ float colossusDensity(vec3 p,vec4 column)
     // a thick overhang above the inset leg roots.
     side-=.08*radius*(1.0-smoothstep(column.y,column.y+uBaseThickness*.65,p.y));
     float mountain=min(side,min((column.x-p.y)*.58,p.y-column.y));
-    float result=mountain;
+    float result=mountain,soleRoof=0.0;
     for(int leg=0;leg<6;++leg)
     {
         vec3 radial=normalize(vec3(uLegHip[leg].x,0.0,uLegHip[leg].z));
         vec3 tangent=vec3(-radial.z,0.0,radial.x);
-        float kneeWidth=thickness*mix(1.02,1.17,colRandom(uSeed+uint(leg)*0x7f31u));
+        float legVariation=colRandom(uSeed+uint(leg)*0x7f31u);
+        float kneeWidth=thickness*mix(1.02,1.17,legVariation);
         float upper=colLimb(p,uLegHip[leg],uLegKnee[leg],thickness*1.25,kneeWidth,tangent);
         float lower=colLimb(p,uLegKnee[leg],uLegAnkle[leg],kneeWidth,thickness*1.10,tangent);
         float limb=colSmoothMax(upper,lower,.025*radius);
         vec3 footDelta=p-uLegSole[leg];
         float footY=max(uLegAnkle[leg].y-uLegSole[leg].y,.01);
         float footRadius=thickness*mix(1.47,1.10,smoothstep(0.0,footY,footDelta.y));
-        float foot=footRadius-colOctagonalDistance(vec2(dot(footDelta,radial),dot(footDelta,tangent)));
+        vec2 solePoint=vec2(dot(footDelta,radial),dot(footDelta,tangent));
+        float foot=footRadius-colOctagonalDistance(solePoint);
         foot=min(foot,min(footDelta.y,footY+.035*radius-footDelta.y));
         limb=colSmoothMax(limb,foot,.022*radius);
+        // A shallow stone recess leaves a thick, continuous supporting rim at
+        // y=0. Clip the combined limb so its rounded ankle cannot fill it.
+        // The entire recess stays below the Foot bone's blending region.
+        if(footDelta.y<footY)
+        {
+            vec2 hollowPoint=solePoint-thickness*vec2(.12,-.08)*(legVariation-.5);
+            hollowPoint*=vec2(1.0+.10*legVariation,1.08-.10*legVariation);
+            float hollowRadius=colOctagonalDistance(hollowPoint)/(.95*thickness);
+            float bowl=max(1.0-hollowRadius*hollowRadius,0.0);
+            float depth=min(.045*radius,.55*footY);
+            float roof=min(depth,depth*bowl*bowl*(1.0+.10*solePoint.x/thickness-.06*solePoint.y/thickness));
+            limb=min(limb,footDelta.y-roof);
+            soleRoof=max(soleRoof,roof);
+        }
         // The spherical end cap must stay within the underside even for a
         // low mountain and thick limbs. A short overlap keeps the root welded
         // while the massif alone determines its upper geological silhouette.
@@ -147,10 +178,11 @@ float colossusDensity(vec3 p,vec4 column)
         float cracks=1.0-smoothstep(.015,.10,colCellGap3(fractureSpace,uSeed^0x927du));
         float detail=.022*uErosionStrength*broad+.010*uDetailStrength*fine;
         detail-=uFractureStrength*(.009*cracks+.004*seam);
-        // Keep the sole flat and avoid microscopic loose pieces underneath.
+        // Fade grain at the supporting rim; the final clip below preserves
+        // the recessed centre after all limb unions and surface detail.
         float soleFade=smoothstep(.0,.06*radius,p.y);
         result+=detail*radius*soleFade;
     }
-    return min(result,p.y);
+    return min(result,p.y-soleRoof);
 }
 #endif
