@@ -8,6 +8,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/quaternion.hpp>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -26,6 +27,10 @@ struct FrameHeader
 static_assert(sizeof(FrameHeader) == 160, "Relative frame std430 header");
 constexpr std::size_t HeaderVectors = sizeof(FrameHeader) / sizeof(glm::vec4);
 
+// Small render-thread registry. It never owns actors or retains scene data
+// after release(). All deferred pixels in one view must use the SAME origin.
+std::vector<CameraRelativeModelFrame*> frames;
+
 glm::dmat4 localTransform(const GObject& object)
 {
     return glm::translate(glm::dmat4(1.0), glm::dvec3(object.getLocalPosition())) *
@@ -42,7 +47,6 @@ bool CameraRelativeModelFrame::initialize(const ptrClass* engine, const GObject*
     release();
     if (!engine || !model || !anchor || !engine->graphiquePipelineManager ||
         !engine->cameraManager || !engine->lightManager ||
-        engine->graphiquePipelineManager->cameraRelativeLightingBuffer() != 0 ||
         !engine->graphiquePipelineManager->prepareCameraRelativeLighting()) return false;
     m_engine = engine; m_model = model; m_anchor = anchor;
     glCreateBuffers(1, &m_buffer);
@@ -54,9 +58,11 @@ bool CameraRelativeModelFrame::initialize(const ptrClass* engine, const GObject*
     m_stats.bufferBytes = sizeof initial;
     m_revision = nextShadowCasterBoundsRevision();
     engine->graphiquePipelineManager->addCustomRenderer(this);
-    // Reserve the shared-view origin before the first frame; a second actor
-    // must not silently overwrite the deferred origin of already tagged pixels.
-    engine->graphiquePipelineManager->setCameraRelativeLightingBuffer(m_buffer);
+    frames.push_back(this);
+    // Any registered frame contains the same view/light origin. Keep the
+    // existing lighting owner stable until it is released.
+    if (!engine->graphiquePipelineManager->cameraRelativeLightingBuffer())
+        engine->graphiquePipelineManager->setCameraRelativeLightingBuffer(m_buffer);
     return true;
 }
 
@@ -66,8 +72,14 @@ void CameraRelativeModelFrame::release()
     {
         auto* pipelines = m_engine->graphiquePipelineManager;
         pipelines->removeCustomRenderer(this);
+        frames.erase(std::remove(frames.begin(), frames.end(), this), frames.end());
         if (pipelines->cameraRelativeLightingBuffer() == m_buffer)
-            pipelines->setCameraRelativeLightingBuffer(0);
+        {
+            unsigned replacement = 0;
+            for (const auto* frame : frames)
+                if (frame->m_engine == m_engine) { replacement = frame->m_buffer; break; }
+            pipelines->setCameraRelativeLightingBuffer(replacement);
+        }
     }
     if (m_buffer) glDeleteBuffers(1, &m_buffer);
     m_buffer = 0; m_revision = 0;
@@ -116,7 +128,16 @@ void CameraRelativeModelFrame::drawRenderer()
     const auto* camera = m_engine->cameraManager->getCurrentCamera();
     if (!camera) return;
     const auto start = std::chrono::steady_clock::now();
-    const glm::dmat4 cameraWorld = worldTransform(*camera);
+    // The camera is normally parented to the player. Its sub-float anchor
+    // offset belongs to that player frame, not to the distant colossus. Walk
+    // ancestors nearest-first so a nested precise anchor wins consistently.
+    const CameraRelativeModelFrame* cameraFrame = this;
+    bool found = false;
+    for (const GObject* ancestor = camera; ancestor && !found; ancestor = ancestor->getParent())
+        for (const auto* frame : frames)
+            if (frame->m_engine == m_engine && frame->m_anchor == ancestor)
+            { cameraFrame = frame; found = true; break; }
+    const glm::dmat4 cameraWorld = cameraFrame->worldTransform(*camera);
     const glm::dvec3 origin(cameraWorld[3]);
     m_cameraOrigin = origin;
     glm::dmat4 model = worldTransform(*m_model);
@@ -145,7 +166,6 @@ void CameraRelativeModelFrame::drawRenderer()
     // Orphan one small shared buffer instead of synchronizing an in-flight
     // per-mesh buffer. DSA preserves all pass bindings, with one upload/frame.
     glNamedBufferData(m_buffer, static_cast<GLsizeiptr>(bytes), m_upload.data(), GL_STREAM_DRAW);
-    m_engine->graphiquePipelineManager->setCameraRelativeLightingBuffer(m_buffer);
     ++m_stats.uploads; m_stats.uploadedBytes += bytes; m_stats.bufferBytes = bytes;
     m_stats.cpuMilliseconds = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - start).count();

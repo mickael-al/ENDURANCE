@@ -128,10 +128,17 @@ struct WorldPrecisionScene final : SmokeScene
                 require(owner != 0, "Character did not reserve the relative frame");
                 Ge::CameraRelativeModelFrame duplicate;
                 const auto* model = pc.modelManager->getModels().front();
-                require(!duplicate.initialize(&pc, model, model), "Second independent relative frame was accepted");
+                require(duplicate.initialize(&pc, model, model), "Second relative actor frame was rejected");
+                duplicate.drawRenderer();
+                require(glm::length(duplicate.cameraOrigin() -
+                    glm::dvec3(duplicate.worldTransform(*pc.cameraManager->getCurrentCamera())[3])) < .1,
+                    "Additional actor did not publish the active camera origin");
                 require(pc.graphiquePipelineManager->cameraRelativeLightingBuffer() == owner,
-                    "Rejected duplicate replaced the character's relative frame");
-                report["duplicate_frame_rejected"] = true;
+                    "Additional actor replaced the active lighting owner");
+                duplicate.release();
+                require(pc.graphiquePipelineManager->cameraRelativeLightingBuffer() == owner,
+                    "Removing an additional actor lost the character lighting owner");
+                report["multiple_relative_frames"] = true;
             }
         }
         character.setRootPositionD(fractionalRoot + origins[origin], true);

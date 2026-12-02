@@ -204,6 +204,8 @@ def build_and_run(source_root, temporary, label, baseline=False, instant_gpu=Fal
     files += [source_root / SOURCES / (name + '.cpp') for name in
               ('ProceduralGeneration', 'ProceduralTerrainPlanner',
                'ProceduralTerrainStreaming', 'ProceduralTerrainLod')]
+    if 'submitResidentSurfaceQueries' in header.read_text():
+        files.append(ROOT / SOURCES / 'ProceduralTerrainResidentSurfacePolicy.cpp')
     if update_source:
         files[1] = update_source.resolve()
     subprocess.run(flags + [str(p) for p in files] + ['-o', str(binary)], check=True)

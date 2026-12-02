@@ -95,6 +95,7 @@ void GpuMesher::release(const MeshHandle& m)noexcept{
  --s.stats.residentChunks;s.stats.residentVertices-=3;s.stats.allocatedBytes-=96;
 }
 bool GpuMesher::valid(const MeshHandle& m)const noexcept{return m_impl->live.count(m.slot)!=0;}
+unsigned int GpuMesher::vertexBuffer()const noexcept{return 0;}
 void GpuMesher::drawMany(const std::vector<MeshHandle>& meshes,std::uint32_t){Test::lastDrawProgram=TerrainFixtureGL::program;for(const auto& m:meshes)Test::require(valid(m),"drawing retired mesh");}
 const GpuConfig& GpuMesher::config()const noexcept{return m_impl->config;}
 GpuStats GpuMesher::stats()const noexcept{return m_impl->stats;}
@@ -135,6 +136,26 @@ bool CollisionCache::containsCell(const CollisionCell& cell,float,std::uint32_t)
 void CollisionCache::shutdown()noexcept{m_impl->enabled=false;m_impl->pending.clear();m_impl->records.clear();}
 CollisionStats CollisionCache::stats()const noexcept{CollisionStats r;r.residentChunks=m_impl->records.size();r.pendingBuilds=m_impl->pending.size();return r;}
 const std::string& CollisionCache::lastError()const noexcept{return m_impl->error;}
+
+#ifdef ENDURANCE_PROCEDURAL_TERRAIN_RESIDENT_SURFACE_HPP
+// This scheduler fixture replaces all GPU services. Sparse probing is lazy and
+// must never run merely because ordinary terrain is streaming. The dedicated
+// check_resident_surface.py exercises its real GL implementation separately.
+struct ResidentSurfaceSampler::Impl { std::string error; };
+ResidentSurfaceSampler::ResidentSurfaceSampler():m(new Impl){}
+ResidentSurfaceSampler::~ResidentSurfaceSampler()=default;
+bool ResidentSurfaceSampler::initialize(const std::string&,std::string&)
+{ Test::require(false,"Streaming unexpectedly initialized resident surface probes");return false; }
+bool ResidentSurfaceSampler::initialized()const noexcept{return false;}
+bool ResidentSurfaceSampler::busy()const noexcept{return false;}
+bool ResidentSurfaceSampler::submit(unsigned,const std::vector<MeshHandle>&,
+ const std::vector<ResidentSurfaceQuery>&,std::uint64_t)
+{ Test::require(false,"Streaming unexpectedly submitted resident surface probes");return false; }
+bool ResidentSurfaceSampler::poll(const std::vector<MeshHandle>&,ResidentSurfaceBatch&){return false;}
+void ResidentSurfaceSampler::cancel()noexcept{}
+void ResidentSurfaceSampler::shutdown()noexcept{}
+const std::string& ResidentSurfaceSampler::lastError()const noexcept{return m->error;}
+#endif
 }
 
 namespace Test {

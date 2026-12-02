@@ -9,6 +9,7 @@
 #include "ProceduralTerrainFineSurface.hpp"
 #include "ProceduralTerrainSea.hpp"
 #include "ProceduralTerrainCollisionDemand.hpp"
+#include "ProceduralTerrainResidentSurface.hpp"
 #include <glm/vec3.hpp>
 #include <cstdint>
 #include <memory>
@@ -122,6 +123,15 @@ public:
     void clearCollisionInterest();
     ProceduralTerrain::CollisionCoverage queryCollisionCoverage(const glm::vec3& fromFeet,
         const glm::vec3& toFeet, float capsuleRadius, float capsuleHeight) const;
+    // Sparse read-only contacts on already published meshes, including remote
+    // LODs and seabeds. No terrain/collision demand is introduced by this API.
+    bool submitResidentSurfaceQueries(const std::vector<ProceduralTerrain::ResidentSurfaceQuery>& queries,
+        std::uint64_t token);
+    bool pollResidentSurfaceQueries(ProceduralTerrain::ResidentSurfaceBatch& result);
+    void cancelResidentSurfaceQueries();
+    bool residentSurfaceAvailable(const ProceduralTerrain::ResidentSurfaceQuery& query) const;
+    const std::vector<ProceduralTerrain::MeshHandle>& residentSurfaceMeshes() const noexcept;
+    const std::string& residentSurfaceError() const noexcept;
     void shutdown() noexcept;
     void prepareRenderer() override;
     void drawRenderer() override;

@@ -47,7 +47,7 @@ struct BurstGpu
     glm::uvec4 seedCounts{0};
     glm::vec4 coneDirectionAngle{0, 1, 0, 40};
     glm::vec4 launchMotion{0, 0, 2, .15f};
-    glm::vec4 windDisplacement{0, 0, 0, AirResponse};
+    glm::vec4 windDisplacement{0, 0, 0, 1}; // w = recipe time scale.
 };
 static_assert(sizeof(BurstGpu) == 40 * sizeof(float), "Footstep GPU settings ABI");
 static_assert(offsetof(BurstGpu, seedCounts) == 24 * sizeof(float), "Footstep seed/count offset");
@@ -243,13 +243,15 @@ bool EnduranceFootstepParticles::initialize(const ptrClass* engine)
 bool EnduranceFootstepParticles::emit(const EnduranceCharacter::FootstepBurst& burst)
 {
     if (!m->system) return false;
-    const std::array<float, 9> values{{burst.opacity, burst.lifeSeconds, burst.initialRadius,
-        burst.finalRadius, burst.lift, burst.spread, burst.speedStrength, burst.density, glm::dot(burst.normal, burst.normal)}};
+    const std::array<float, 11> values{{burst.opacity, burst.lifeSeconds, burst.initialRadius,
+        burst.finalRadius, burst.lift, burst.spread, burst.speedStrength, burst.density,
+        burst.spatialScale, burst.timeScale, glm::dot(burst.normal, burst.normal)}};
     if (!finite(burst.point) || !finite(burst.normal) || !finite(burst.wind) ||
         !finite(burst.surfaceVelocity) || !finite(burst.travelVelocity) || !finite(burst.color) ||
         !std::all_of(values.begin(), values.end(), [](float value) { return finite(value); }) ||
         values.back() < 1.e-8f || burst.opacity <= 0 || burst.lifeSeconds <= 0 ||
-        burst.density <= 0 || burst.initialRadius < 0 || burst.finalRadius <= 0)
+        burst.density <= 0 || burst.initialRadius < 0 || burst.finalRadius <= 0 ||
+        burst.spatialScale <= 0 || burst.timeScale <= 0)
     { ++m->stats.dropped; return false; }
     const float density = std::clamp(burst.density, 0.0f, 1.0f);
     const unsigned billows = unsigned(std::lround(8 * density)) * QuantityMultiplier;
@@ -260,16 +262,19 @@ bool EnduranceFootstepParticles::emit(const EnduranceCharacter::FootstepBurst& b
     auto& slot = *found;
     if (slot.used) ++m->stats.reused;
     slot.used = true;
-    const float life = std::clamp(burst.lifeSeconds, .08f, 2.0f) * LifetimeMultiplier;
+    const float spatialScale = std::clamp(burst.spatialScale, .1f, 128.0f);
+    const float timeScale = std::clamp(burst.timeScale, .25f, 4.0f);
+    const float velocityScale = spatialScale / timeScale;
+    const float life = std::clamp(burst.lifeSeconds, .08f, 2.0f) * LifetimeMultiplier * timeScale;
     slot.gpu.anchorAge = glm::vec4(burst.point, 0);
     slot.gpu.normalLife = glm::vec4(glm::normalize(burst.normal), life);
     slot.gpu.windOpacity = glm::vec4(boundedVector(burst.wind, 40), std::clamp(burst.opacity, 0.0f, .85f));
     slot.gpu.surfaceSpread = glm::vec4(boundedVector(burst.surfaceVelocity, 60), std::clamp(burst.spread, 0.0f, 3.0f));
     slot.gpu.colorLift = glm::vec4(glm::clamp(burst.color, glm::vec3(0), glm::vec3(2)), std::clamp(burst.lift, 0.0f, 3.0f));
     const float initial = std::clamp(burst.initialRadius, .001f, .6f);
-    slot.gpu.radiusStrength = glm::vec4(initial * SizeMultiplier,
-        std::clamp(burst.finalRadius, initial, .6f) * SizeMultiplier,
-        std::clamp(burst.speedStrength, 0.0f, 2.0f), SizeMultiplier);
+    slot.gpu.radiusStrength = glm::vec4(initial * SizeMultiplier * spatialScale,
+        std::clamp(burst.finalRadius, initial, .6f) * SizeMultiplier * spatialScale,
+        std::clamp(burst.speedStrength, 0.0f, 2.0f), SizeMultiplier * spatialScale);
     slot.gpu.seedCounts = glm::uvec4(burst.seed ? burst.seed : std::uint32_t(m->stats.emitted + 1),
         billows, grains, MaxBillows);
     const glm::vec3 normal(slot.gpu.normalLife);
@@ -289,9 +294,11 @@ bool EnduranceFootstepParticles::emit(const EnduranceCharacter::FootstepBurst& b
     launch.velocityMax = impulse * (burst.sliding ? 4.5f : 3.4f);
     launch.drag = burst.sliding ? 1.7f : 2.0f;
     slot.gpu.coneDirectionAngle = glm::vec4(launch.emitDirection, launch.spreadAngle);
-    slot.gpu.launchMotion = glm::vec4(launch.velocityMin, launch.velocityMax, launch.drag,
-        std::clamp(recipeSpeed * .28f, .045f, .32f));
-    slot.gpu.windDisplacement = glm::vec4(0, 0, 0, AirResponse);
+    slot.gpu.launchMotion = glm::vec4(launch.velocityMin * velocityScale,
+        launch.velocityMax * velocityScale, launch.drag / timeScale,
+        std::clamp(recipeSpeed * .28f, .045f, .32f) * spatialScale);
+    slot.gpu.colorLift.w *= velocityScale;
+    slot.gpu.windDisplacement = glm::vec4(0, 0, 0, timeScale);
     slot.airVelocity = glm::vec3(0);
     {
         const UpdateState state;

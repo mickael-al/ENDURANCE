@@ -11,6 +11,7 @@
 #include "EnduranceFootstepProfiles.hpp"
 #include "EnduranceFootstepContact.hpp"
 #include "EnduranceParticleWind.hpp"
+#include "EnduranceCameraEffects.hpp"
 #include "Engine.hpp"
 #include "PointeurClass.hpp"
 #include "GraphicsDataMisc.hpp"
@@ -214,6 +215,7 @@ void EnduranceCharacterComponent::start()
     stop();
     if (!enabled) return;
     if (activeCharacter) { m->error = "Only one ENDURANCE character camera may own this scene."; return; }
+    Endurance::sceneCameraEffects().clear();
     m->pc = Ge::Engine::getPtrClassAddr();
     if (!m->pc || !m->pc->gdm || !m->pc->modelManager || !m->pc->skinnedTransformManager)
     { m->error = "Character requires an initialized renderer."; return; }
@@ -552,6 +554,7 @@ void EnduranceCharacterComponent::stop()
         ProceduralTerrainComponent::active()->clearCollisionInterest();
     if (activeCharacter == this)
     {
+        Endurance::sceneCameraEffects().clear();
         if (m->pc && m->pc->gdm && m->pc->gdm->str_window)
             glfwSetScrollCallback(m->pc->gdm->str_window, previousScroll);
         activeCharacter = nullptr; previousScroll = nullptr; scrollDelta = 0.0;
@@ -588,6 +591,7 @@ void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosi
 {
     const glm::vec3 position(precisePosition);
     if (!finite(position)) return;
+    if (teleport && activeCharacter == this) Endurance::sceneCameraEffects().clear();
     m->gripYawOffset = 0.0f;
     if (m->audio) m->audio->reset();
     if (m->footsteps) m->footsteps->clear();
@@ -890,7 +894,20 @@ void EnduranceCharacterComponent::update()
     const glm::vec3 cameraPosition(0.0f, 0.0f, m->displayedCameraDistance);
     if (m->pivot->getLocalPosition() != pivotPosition) m->pivot->setLocalPosition(pivotPosition);
     if (m->pivot->getLocalRotation() != pivotRotation) m->pivot->setLocalRotation(pivotRotation);
-    if (m->camera->getLocalPosition() != cameraPosition) m->camera->setLocalPosition(cameraPosition);
+    // Cosmetic impulses are sampled from an unshaken pose, then replace the
+    // previous local offset. Orbit controls and collision sweeps remain clean.
+    auto& cameraEffects = Endurance::sceneCameraEffects();
+    cameraEffects.advance(safe(m->pc->time ? m->pc->time->getDeltaTime() : 0.0f, 0.0f, 0.0f, 10.0f));
+    const glm::dvec3 cameraOrigin = (m->relativeFrame ? m->relativeFrame->anchorPosition()
+        : glm::dvec3(m->root->getPosition())) + glm::dvec3(pivotPosition + pivotRotation * cameraPosition);
+    const auto cameraEffect = cameraEffects.sample(cameraOrigin, pivotRotation);
+    if (m->camera->getLocalRotation() != cameraEffect.rotation)
+        m->camera->setLocalRotation(cameraEffect.rotation);
+    // Rotation is the main effect. Translation stays below the camera sweep's
+    // safety sphere and is suppressed when an obstacle brings it to the pivot.
+    const float translationRoom = glm::smoothstep(.15f, .6f, m->displayedCameraDistance);
+    const glm::vec3 shakenPosition = cameraPosition + cameraEffect.translation * translationRoom;
+    if (m->camera->getLocalPosition() != shakenPosition) m->camera->setLocalPosition(shakenPosition);
     // Until now all gameplay audio was non-spatial. The listener must follow
     // the displayed camera, including free-camera inspection and orbit/zoom.
     // Leave velocities at zero: no artificial Doppler pitch during 40 m/s runs.

@@ -341,7 +341,7 @@ void run() {
     burst.initialRadius=.07f;burst.finalRadius=.32f;burst.lifeSeconds=.8f;burst.seed=101;
     std::vector<FootstepBurst> invalid;
     const float nan=std::numeric_limits<float>::quiet_NaN();
-    for(unsigned field=0;field<15;++field) {
+    for(unsigned field=0;field<17;++field) {
         auto value=burst;
         switch(field) {
         case 0:value.point.x=nan;break;case 1:value.normal.y=nan;break;
@@ -351,6 +351,7 @@ void run() {
         case 8:value.finalRadius=nan;break;case 9:value.lift=nan;break;
         case 10:value.spread=nan;break;case 11:value.speedStrength=nan;break;
         case 12:value.density=nan;break;case 13:value.travelVelocity.x=nan;break;
+        case 14:value.spatialScale=nan;break;case 15:value.timeScale=nan;break;
         default:value.normal={0,0,0};break;
         }
         invalid.push_back(value);
@@ -565,6 +566,25 @@ void run() {
     require(sameResources(allocated) && ownedBuffers==allocatedBuffers && ownedPrograms==allocatedPrograms &&
         ownedVaos==allocatedVaos,"Cone/air/braking motion reallocated GPU resources or shaders");
     std::cout<<"PASS cone and live air: backward running/stronger forward braking, world anchors preserved, gust reversal, rate-independent drift and no extra allocation\n";
+
+    // Giant contact recipes reuse the same fixed pool and analytic motion;
+    // only distances and time change. Read actual uploaded GPU settings.
+    clear();
+    auto giant=moving; giant.spatialScale=40; giant.timeScale=2.5f;
+    require(emit(giant),"Giant contact recipe rejected"); render();
+    const auto giantSettings=liveSettings();
+    require(giantSettings.seedCounts==slide.seedCounts &&
+        std::abs(giantSettings.normalLife.w-slide.normalLife.w*2.5f)<1e-5f &&
+        std::abs(giantSettings.radiusStrength.x-slide.radiusStrength.x*40.f)<1e-5f &&
+        std::abs(giantSettings.radiusStrength.y-slide.radiusStrength.y*40.f)<1e-5f &&
+        std::abs(giantSettings.launchMotion.x-slide.launchMotion.x*16.f)<1e-5f &&
+        std::abs(giantSettings.launchMotion.z-slide.launchMotion.z/2.5f)<1e-5f &&
+        giantSettings.windDisplacement.w==2.5f,
+        "Giant recipe failed spatial/time scaling or changed particle counts");
+    update(giantSettings.normalLife.w+.1f);render();
+    require(adapter.diagnostics().liveBursts==0 && sameResources(allocated),
+        "Scaled contact failed finite lifetime or allocated new GPU resources");
+    std::cout<<"PASS giant contact: scaled cloud/cone/time, identical counts, no extra allocations\n";
 
     const auto resources=ownedBuffers,programs=ownedPrograms,vaos=ownedVaos;
     f.bindSentinels();const auto releaseState=snapshot();

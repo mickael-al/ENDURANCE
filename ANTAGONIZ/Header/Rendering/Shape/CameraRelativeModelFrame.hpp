@@ -15,8 +15,9 @@ class Materials;
 // Optional presentation adapter for models sharing one transform (e.g. all
 // meshes of a skinned character). Existing Model storage, batching, animation
 // palettes and world transforms are untouched. Call only on the render thread.
-// One adapter owns the deferred relative origin at a time; initialize rejects
-// another live owner. Multiple transforms need a shared-view registry first.
+// Frames share the active camera's precise origin. When the camera descends
+// from one actor's anchor, that frame supplies the common double transform;
+// actor matrices remain separate. Registration/publication is render-thread only.
 class CameraRelativeModelFrame final : public CustomRenderer
 {
 public:
