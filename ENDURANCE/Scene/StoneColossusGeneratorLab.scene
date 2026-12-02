@@ -14,15 +14,24 @@
     "x": 0.0,
     "y": 0.0
   },
-  "skeletonData": [],
-  "bufferData": [],
-  "shaderData": [],
-  "materialData": [],
-  "textureData": [],
-  "modelData": [],
-  "lightData": [],
-  "soundBufferData": [],
-  "audioData": [],
+  "skeletonData": [
+  ],
+  "bufferData": [
+  ],
+  "shaderData": [
+  ],
+  "materialData": [
+  ],
+  "textureData": [
+  ],
+  "modelData": [
+  ],
+  "lightData": [
+  ],
+  "soundBufferData": [
+  ],
+  "audioData": [
+  ],
   "emptyData": [
     {
       "name": "Stone Colossus Generator Lab",
@@ -49,8 +58,10 @@
           "data": "{\"parameters\":{\"seed\":74631,\"height\":1.0,\"resolution\":512,\"baseRadius\":1.0,\"mountainHeight\":0.85,\"baseThickness\":0.2,\"legHeight\":0.55,\"legThickness\":0.16,\"legInset\":0.28,\"legSplay\":0.22,\"strataScale\":1.0,\"fractureStrength\":0.65,\"erosionStrength\":0.45,\"detailStrength\":0.55,\"noiseOctaves\":6,\"rockLow\":{\"x\":0.2,\"y\":0.185,\"z\":0.16},\"rockHigh\":{\"x\":0.49,\"y\":0.465,\"z\":0.41}},\"exportPath\":\"../ENDURANCE/Ressources/Model/Colossus/Baked/stone_colossus.glb\",\"autoGenerate\":true,\"showWindow\":true}"
         }
       ],
-      "collisions": [],
-      "tags": []
+      "collisions": [
+      ],
+      "tags": [
+      ]
     }
   ],
   "path": {
