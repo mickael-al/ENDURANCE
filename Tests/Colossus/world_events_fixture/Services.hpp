@@ -9,14 +9,15 @@
 #include <glm/gtc/quaternion.hpp>
 struct ptrClass;
 namespace Ge {
-struct Camera { glm::vec3 position{0}; glm::vec3 getPosition() const { return position; } };
+struct Camera { glm::vec3 position{0}; glm::vec3 getPosition() const { return position; } glm::vec3 getDirection() const { return {0,0,-1}; } };
+class SoundManager {};
 struct CameraManager { Camera* current=nullptr; Camera* getCurrentCamera() const { return current; } };
 struct Time { float dt=.1f; float getDeltaTime() const { return dt; } };
 struct RenderingEngine {};
 struct Engine { inline static const ptrClass* services=nullptr; static const ptrClass* getPtrClassAddr() { return services; } };
 struct Debug { static void Warn(const char*,...) {} };
 }
-struct ptrClass { Ge::CameraManager* cameraManager=nullptr; Ge::RenderingEngine* renderingEngine=nullptr; Ge::Time* time=nullptr; };
+struct ptrClass { Ge::CameraManager* cameraManager=nullptr; Ge::RenderingEngine* renderingEngine=nullptr; Ge::Time* time=nullptr; Ge::SoundManager* soundManager=nullptr; };
 class ProceduralTerrainComponent {
 public:
     inline static ProceduralTerrainComponent* current=nullptr;

@@ -68,10 +68,11 @@ struct Fixture
     Ge::CameraManager cameras;
     Ge::RenderingEngine renderer;
     Ge::Time time;
+    Ge::SoundManager sound;
     ptrClass services;
     ProceduralTerrainComponent terrain;
     Fixture() {
-        cameras.current=&camera;services={&cameras,&renderer,&time};Ge::Engine::services=&services;
+        cameras.current=&camera;services={&cameras,&renderer,&time,&sound};Ge::Engine::services=&services;
         ProceduralTerrainComponent::current=&terrain;
         for(int x:{12,20}) {
             ProceduralTerrain::MeshHandle mesh;mesh.slot=unsigned(x);mesh.vertexCount=3;
@@ -103,6 +104,13 @@ void run(const std::filesystem::path& directory)
     roundTrip.load("{\"colossusHeight\":-1,\"planningInterval\":0,\"footEmbed\":-100}");
     requireEvent(roundTrip.colossusHeight==100 && roundTrip.planningInterval==.2f && roundTrip.footEmbed==0,
         "Invalid event settings escaped sanitization");
+    requireEvent(event.movementSpeed==4 && event.bodyCrouch==20 && event.footSpread==.9f &&
+        event.colossusAudio && event.presenceRange==6000 && event.impactRange==8000,
+        "New event defaults missing");
+    roundTrip.load("{\"footSpread\":0.87,\"colossusAudio\":false,\"impactRange\":9000}");
+    EnduranceWorldEventsComponent settingsCopy;settingsCopy.load(roundTrip.serialize());
+    requireEvent(settingsCopy.footSpread==.87f && !settingsCopy.colossusAudio && settingsCopy.impactRange==9000,
+        "Stance/audio settings not serialized");
     event.colossusFile=path.string();event.start();
     requireEvent(event.m->state==AppearanceState::Loading && event.m->loading.valid(),"start() did not schedule CPU load");
     loaded(event);
@@ -110,6 +118,14 @@ void run(const std::filesystem::path& directory)
     requireEvent(scene.terrain.submits==1 && scene.terrain.pending.size()==6 &&
         event.m->queryPurpose==QueryPurpose::Appearance,"Appearance did not request exactly six asynchronous supports");
     requireEvent(event.m->candidate.centre.x==5248,"Appearance did not test the farthest published candidate first");
+    requireEvent(event.m->audio && event.m->audio->updates==0,
+        "Audio must prewarm without playing before appearance");
+    requireEvent(event.m->settings.footSpread==.9f,"Director lost narrowed stance setting");
+    std::array<glm::dvec3,EnduranceColossus::LegCount> probes;
+    requireEvent(EnduranceColossus::bindFootLocations(event.m->asset,event.m->candidate.centre,
+        event.m->candidate.yaw,event.m->scale,probes,event.m->settings.footSpread),"Bind probe failure");
+    for(unsigned i=0;i<6;++i) requireEvent(glm::length(scene.terrain.pending[i].xz-
+        glm::dvec2(probes[i].x,probes[i].z))<.001,"Appearance probe does not match IK stance");
     const auto submitted=scene.terrain.submits;
     ticks(event,10);
     requireEvent(scene.terrain.submits==submitted && !event.m->motion.ready(),"Pending query was resubmitted or used before delivery");
@@ -126,8 +142,22 @@ void run(const std::filesystem::path& directory)
     requireEvent(event.m->motion.ready() && event.m->renderer.visible,"Six loaded seabed supports did not spawn actor");
     for(const auto& foot:event.m->motion.feet())
         requireEvent(std::abs(foot.anchor.y+100)<.001,"Foot embedding was not20 world metres below seabed");
+    requireEvent(event.m->audio->updates>0 && event.m->audio->body.y>event.m->motion.position().y+100,
+        "Presence emitter must follow the raised body");
+    // Actual footplants still reach audio when dust is disabled, at LOD2 and
+    // below sea level. Poll real gait queries through the deterministic edge.
+    scene.camera.position.x=-3000;
+    for(unsigned i=0;i<1500 && event.m->audio->plants==0;++i) {
+        if(event.m->queryPurpose==QueryPurpose::Step) scene.terrain.deliver(true,-80);
+        event.update();
+    }
+    requireEvent(event.m->audio->plants>0 && event.m->audio->last.position.y==-80 &&
+        event.m->audio->last.lod==2 && event.m->effects.planted==0,
+        "Distant/submerged foot audio was incorrectly tied to particle admission");
+    scene.camera.position.x=0;
     // Residency loss must freeze an already visible actor without a new probe.
     scene.terrain.available=false;event.m->nextResidency=0;event.update();
+    requireEvent(!event.m->audio->moving,"Frozen actor kept moving presence strength");
     const auto paused=event.m->motion.position();const auto pausedFeet=event.m->motion.feet();
     const auto beforeUnavailable=scene.terrain.submits;ticks(event,30);
     requireEvent(event.m->motion.position()==paused && scene.terrain.submits==beforeUnavailable,
@@ -141,13 +171,17 @@ void run(const std::filesystem::path& directory)
     const auto blocked=event.m->motion.position();ticks(event,2);
     requireEvent(event.m->motion.position()==blocked && event.m->motion.blocked(),
         "Missing next landing did not stop movement");
+    event.colossusAudio=false;event.update();
+    requireEvent(!event.m->audio && EnduranceColossus::ColossusAudio::live==0,"Audio toggle retained sources");
+    event.colossusAudio=true;event.update();
+    requireEvent(event.m->audio && EnduranceColossus::ColossusAudio::live==1,"Audio toggle failed to restart bank");
     // Stop while another query is pending must discard the result ownership.
     for(unsigned i=0;i<20 && event.m->queryPurpose==QueryPurpose::None;++i) event.update();
     requireEvent(event.m->queryPurpose==QueryPurpose::Step,"Failed landing was not retryable");
     const auto cancellations=scene.terrain.cancels;
     event.stop();
     requireEvent(scene.terrain.cancels==cancellations+1 && activeEvents==nullptr &&
-        event.m->state==AppearanceState::Dormant,"Stop failed to cancel pending scene query");
+        event.m->state==AppearanceState::Dormant && EnduranceColossus::ColossusAudio::live==0,"Stop failed to cancel pending scene query");
     // Deterministically pending CPU work is polled without waiting; stop sets
     // its cancellation flag before joining. No GPU/service callback is needed.
     event.start();loaded(event);event.stop();

@@ -7,6 +7,8 @@ namespace EnduranceColossus
 {
 namespace
 {
+constexpr float CameraReachMultiplier = 3.0f;
+constexpr float CameraStrengthMultiplier = 1.5f;
 bool finite(double v)
 {
     std::uint64_t bits;
@@ -24,18 +26,27 @@ bool FootImpactPolicy::accept(const FootImpactEffect& input, const glm::dvec3& l
         !finite(glm::dvec3(input.wind)) || !finite(input.footRadius) || input.footRadius <= 0.0f ||
         !finite(input.strength) || input.strength <= 0.0f) return false;
     m_sequences[input.leg] = input.sequence;
-    if (input.lod > 1) return false;
     const float radius = std::clamp(input.footRadius, 1.0f, 600.0f);
     const float range = std::clamp(radius * 32.0f, 500.0f, 1800.0f);
+    const float cameraRange = range * CameraReachMultiplier;
     const double distance = glm::length(input.position - listener);
-    if (!finite(distance) || distance >= range) return false;
+    if (!finite(distance) || distance >= cameraRange) return false;
     const double normalLength = glm::length(glm::dvec3(input.normal));
     if (!finite(normalLength) || normalLength < .001) return false;
+    const float strength = std::clamp(input.strength, .1f, 1.5f);
+    out.camera.position = input.position;
+    out.camera.radius = cameraRange;
+    out.camera.strength = strength * CameraStrengthMultiplier;
+    out.camera.duration = 2.8f;
+    out.camera.frequency = 2.7f;
+    out.camera.seed = input.seed;
+    // A distant footfall can shake the camera without adding any particles.
+    // Keep the original particle range and LOD gate to preserve the GPU budget.
+    if (input.lod > 1 || distance >= range) return true;
     const glm::vec3 normal(glm::dvec3(input.normal) / normalLength);
     const glm::vec3 axis = std::abs(normal.y) < .95f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
     const glm::vec3 tangent = glm::normalize(glm::cross(axis, normal));
     const glm::vec3 bitangent = glm::cross(normal, tangent);
-    const float strength = std::clamp(input.strength, .1f, 1.5f);
     const float fade = 1.0f - glm::smoothstep(range * .7f, range, float(distance));
     out.count = input.lod == 0 ? 3u : 2u;
     for (unsigned i = 0; i < out.count; ++i)
@@ -65,12 +76,6 @@ bool FootImpactPolicy::accept(const FootImpactEffect& input, const glm::dvec3& l
         burst.density = .25f; // 20 billows; count never scales with giant size.
         burst.grains = 0;
     }
-    out.camera.position = input.position;
-    out.camera.radius = range;
-    out.camera.strength = strength;
-    out.camera.duration = 2.8f;
-    out.camera.frequency = 2.7f;
-    out.camera.seed = input.seed;
     return true;
 }
 }

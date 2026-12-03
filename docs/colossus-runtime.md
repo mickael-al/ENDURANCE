@@ -14,7 +14,7 @@ Marine chunks are eligible. Feet stand on the loaded seabed, not an invented sea
 
 `StoneColossusMotion` reworks the persistent world-foot anchors, deviation-based step selection, cached landing targets and lifted swing from Deep's `CreatureController`. It uses ENDURANCE's analytic two-bone IK for each of the six disjoint chains. Only one foot lifts at a time; the other five remain fixed in double-precision world coordinates. Local IK subtracts the double root before converting to float.
 
-The baked legs are almost straight. A configurable **60 m body lowering** reserves bend for the stride; without this reserve the body reaches a leg's extension limit before the next step. The support plane fits the cached planted contacts and smoothly inclines the mountain, capped at 12 degrees. No extra terrain samples are required for body tilt. Feet preserve their horizontal orientation while the body tilts above them.
+The baked legs are almost straight. A configurable **20 m body lowering** reserves bend for the stride; without this reserve the body reaches a leg's extension limit before the next step. The default stance pulls the six sole targets 10% inward (`footSpread = 0.90`) in both spawn probes and subsequent step planning. Compared with the initial 60 m lowering, the body now sits 40 m higher while retaining a bend margin. The support plane fits the cached planted contacts and smoothly inclines the mountain, capped at 12 degrees. No extra terrain samples are required for body tilt. Feet preserve their horizontal orientation while the body tilts above them.
 
 Ground contacts and visual sole targets are separate: each planted sole sits **20 m below** its sampled surface, while particles originate at the visible contact. Existing planted heights are retained through LOD replacement, rather than snapping to each new terrain mesh.
 
@@ -42,33 +42,46 @@ Defaults are two planning opportunities per second and five inexpensive residenc
 
 The colossus uses opaque native skinned rendering and a rock material. LOD choice uses distance from the actor envelope with hysteresis: approximately 1.25 heights for LOD0 and three heights for LOD1. Camera-relative actor frames now share the precise origin of the camera's owning actor, so adding a giant cannot replace the character's origin in deferred lighting. Existing legacy rendering remains supported.
 
-One plant edge produces one effect event. At LOD0/1 and within the effect range, a fixed number of dust billows launch in cones around the foot rim and evolve with the existing particle wind system. The rim radius is measured once from the foot-weighted coarse mesh; particle counts do not grow with creature scale. No effects are emitted at LOD2 and discarded contacts are not replayed later.
+One plant edge produces one effect event. At LOD0/1 and within the effect range, a fixed number of dust billows launch in cones around the foot rim and evolve with the existing particle wind system. The rim radius is measured once from the foot-weighted coarse mesh; particle counts do not grow with creature scale. Dust keeps its original near range and LOD0/1 budget. Camera impacts are admitted independently at all three LODs, with 1.5 times the initial strength and three times the initial reach (up to 5.4 km); this does not add distant particle work. Discarded contacts are not replayed later.
 
 `Endurance::CameraEffects` is a reusable eight-impact mixer, with smooth oscillations, finite envelopes, distance attenuation and bounded combined strength. The character applies its result after the normal orbit/collision camera pose. It does not feed shake into movement direction and does not accumulate offsets frame after frame. Start, stop and teleport clear the character's camera effects.
 
+## Spatial audio
+
+`ColossusAudio` owns a bounded bank loaded once by a temporary worker from `ENDURANCE/Ressources/Sound/Event`. The four `collossus_step_[1..4].wav` variants are chosen without immediate repetition and played at each actual footplant, with a small pitch variation. Six reusable impact voices share the four buffers so tails can overlap without a restart; excess simultaneous events are discarded. `collossus_pressence.wav` is a 54-second loop emitted from the body, with its seam conditioned once at loading. Its gain eases down while the creature is stopped.
+
+All five source files are stereo and are downmixed to mono once during loading for positional playback. Default audible ranges are **6 km for presence** and **8 km for impacts**, with a broad near field, inverse-distance attenuation and a smooth final cutoff. These ranges are independent of particle LOD, the dust toggle and submerged seabed contacts. The existing SFX bus and global pause apply normally. No sound is played before the creature's appearance is validated.
+
+Source positions are converted from double world offsets into listener space before float submission, preserving directional panning far from the origin. No global OpenAL distance setting is changed. Ordinary updates do no file I/O, decoding, seam processing or terrain queries; inactive impacts are skipped and only seven sources can exist. Cancellation on teardown skips remaining files and joins the current load before shared buffers are released.
+
 ## Controls and extension points
 
-Select **World Events** in the Terrain scene. Settings can be serialized in its script data; the inspector exposes the common controls and **Restart appearance event**. Asset/locomotion changes apply to the next appearance. The runtime defaults are:
+Select **World Events** in the Terrain scene. Settings can be serialized in its script data; the inspector exposes the common controls and **Restart appearance event**. Asset/locomotion changes apply to the next appearance. Audio gains and ranges apply live. The runtime defaults are:
 
 | Setting | Default |
 | --- | ---: |
 | `colossusHeight` | 1,000 m |
 | `appearanceDelay` | 8 s |
 | `minimumAppearanceDistance` | 2,500 m |
-| `movementSpeed` | 3 m/s |
+| `movementSpeed` | 4 m/s |
 | `stride` | 60 m |
 | `stepSeconds` | 6 s |
 | `footLift` | 35 m |
 | `footEmbed` | 20 m |
-| `bodyCrouch` | 60 m |
+| `bodyCrouch` | 20 m |
+| `footSpread` | 0.90 |
 | `maximumBodyTiltDegrees` | 12° |
 | `planningInterval` | 0.5 s |
 | `residencyInterval` | 0.2 s |
+| `colossusAudio` | enabled |
+| `audioVolume` | 0.85 |
+| `presenceGain` / `impactGain` | 0.32 / 0.90 |
+| `presenceRange` / `impactRange` | 6,000 / 8,000 m |
 
-The appearance director owns lifecycle and scheduling. `ColossusAppearance`, `Motion`, `ColossusRenderer`, terrain probes and `ColossusFootEffects` remain separate. Future weather appearances can use their own actor behavior and the same camera-effect module; no storm/tornado placeholder simulation runs now. The current colossus heads inward along its initial heading and waits at unavailable or impassable terrain; it does not yet plan a route around obstacles.
+The appearance director owns lifecycle and scheduling. `ColossusAppearance`, `Motion`, `ColossusRenderer`, terrain probes `ColossusFootEffects` and `ColossusAudio` remain separate. Future weather appearances can use their own actor behavior and the same camera-effect module; no storm/tornado placeholder simulation runs now. The current colossus heads inward along its initial heading and waits at unavailable or impassable terrain; it does not yet plan a route around obstacles.
 
 ## Verification
 
-Focused runners under `Tests/Colossus` cover baked GLB validation (including the real asset), continuous six-leg gait, fixed anchors, unreachable/missing terrain, distant coordinates, appearance/LOD policy, multi-actor rendering origins, skin/shadow shader agreement and bounded camera/dust effects. `Tests/Terrain/check_resident_surface.py` exercises real OpenGL probes, unload, cancellation, LOD handover and the work budgets. Existing terrain scheduling, sea publication, character particles and deferred-lighting regressions are retained.
+Focused runners under `Tests/Colossus` cover baked GLB validation (including the real asset), continuous six-leg gait, fixed anchors, unreachable/missing terrain, distant coordinates, appearance/LOD policy, multi-actor rendering origins, skin/shadow shader agreement and bounded camera/dust effects. `Tests/Terrain/check_resident_surface.py` exercises real OpenGL probes, unload, cancellation, LOD handover and the work budgets. Audio regressions cover asynchronous cancellation, mono/shared buffers, overlapping voices, variant selection, pause/SFX bus, distance fades and large-coordinate directional panning. Director integration verifies audio delivery at LOD2 and below sea level with particles disabled. Existing terrain scheduling, sea publication, character particles and deferred-lighting regressions are retained.
 
 Headless GPU checks use software OpenGL. Walking, scale, perceived impact strength and rendering cost still need an in-game check on the target GPU.

@@ -71,10 +71,25 @@ int main()
     step.lod = 0;
     require(policy.accept(step, {}, recipe) && recipe.count == 3, "Close impact missing dust");
     const auto small = recipe;
+    require(std::abs(small.camera.radius - 4320.0f) < .001f && small.camera.strength == 1.5f,
+        "Colossus camera reach/intensity multipliers were not applied");
+    CameraEffects baseFootfall, strongerFootfall;
+    auto oldCamera = small.camera;
+    oldCamera.strength = 1.0f;
+    baseFootfall.emitImpact(oldCamera); strongerFootfall.emitImpact(small.camera);
+    baseFootfall.advance(.25f); strongerFootfall.advance(.25f);
+    require(glm::length(strongerFootfall.sample({}, identity).translation -
+        1.5f * baseFootfall.sample({}, identity).translation) < 1.e-7f,
+        "Camera mixer lost the 1.5x footfall amplitude");
     require(!policy.accept(step, {}, recipe), "Duplicate planting emitted twice");
     step.sequence++;
     step.lod = 2;
-    require(!policy.accept(step, {}, recipe), "LOD2 impact emitted effects");
+    require(policy.accept(step, glm::dvec3(3000, 0, 0), recipe) && recipe.count == 0,
+        "LOD2 footfall did not reach a distant camera without particles");
+    CameraEffects distantFootfall;
+    distantFootfall.emitImpact(recipe.camera); distantFootfall.advance(.25f);
+    require(amount(distantFootfall.sample(glm::dvec3(3000, 0, 0), identity)) > 0,
+        "Extended camera range had no actual shake");
     step.lod = 0;
     require(!policy.accept(step, {}, recipe), "Hidden impact replayed on LOD change");
     step.sequence++;
@@ -100,10 +115,17 @@ int main()
         recipe.bursts[0].spatialScale == 128,
         "Cloud size budget shrank the emission rim back inside a large sole");
     step.sequence++;
-    require(!policy.accept(step, glm::dvec3(5000, 0, 0), recipe), "Distant effect escaped budget");
+    require(policy.accept(step, glm::dvec3(5000, 0, 0), recipe) && recipe.count == 0 &&
+        recipe.camera.radius == 5400.0f, "Extended shake range changed the particle budget");
     require(!policy.accept(step, {}, recipe), "Distant event replayed after camera moved");
+    step.sequence++;
+    require(!policy.accept(step, glm::dvec3(5400, 0, 0), recipe), "Camera reach boundary emitted effects");
+    require(!policy.accept(step, {}, recipe), "Out-of-range event replayed after camera moved");
+    step.sequence++;
+    require(policy.accept(step, glm::dvec3(1800, 0, 0), recipe) && recipe.count == 0,
+        "Dust escaped its original distance cutoff");
     policy.clear();
     step.sequence = 1; step.normal = glm::vec3(0);
     require(!policy.accept(step, {}, recipe), "Zero normal produced invalid cone");
-    std::cout << "PASS camera envelopes/distance/cadence/pool and colossus impact LOD/dedup/particle budgets\n";
+    std::cout << "PASS camera envelopes/distance/cadence/pool and colossus extended shake range/intensity with unchanged dust budgets\n";
 }

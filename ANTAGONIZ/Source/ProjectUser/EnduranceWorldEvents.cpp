@@ -7,6 +7,7 @@
 #include "ColossusBakedAsset.hpp"
 #include "ColossusRenderer.hpp"
 #include "ColossusFootEffects.hpp"
+#include "ColossusAudio.hpp"
 #include "StoneColossusMotion.hpp"
 #include "ProceduralTerrain.hpp"
 #include "ProceduralTerrainResidentSurface.hpp"
@@ -27,7 +28,8 @@
 
 REGISTER(Behaviour,EnduranceWorldEventsComponent,enabled,colossusEnabled,impactEffects,
     colossusFile,colossusHeight,appearanceDelay,minimumAppearanceDistance,movementSpeed,
-    stride,stepSeconds,footLift,footEmbed,maximumBodyTiltDegrees,bodyCrouch,planningInterval,residencyInterval);
+    stride,stepSeconds,footLift,footEmbed,maximumBodyTiltDegrees,bodyCrouch,footSpread,planningInterval,residencyInterval,
+    colossusAudio,audioVolume,presenceGain,impactGain,presenceRange,impactRange);
 
 namespace
 {
@@ -84,6 +86,7 @@ struct EnduranceWorldEventsComponent::Impl
     Colossus asset;
     ColossusRenderer renderer;
     ColossusFootEffects effects;
+    std::unique_ptr<ColossusAudio> audio;
     Motion motion;
     MotionSettings settings;
     AppearanceState state=AppearanceState::Dormant;
@@ -122,7 +125,7 @@ void EnduranceWorldEventsComponent::start()
     m->settings.speed=movementSpeed;m->settings.stride=stride;
     m->settings.stepSeconds=stepSeconds;m->settings.lift=footLift;
     m->settings.footEmbed=footEmbed;m->settings.maximumTiltDegrees=maximumBodyTiltDegrees;
-    m->settings.bodyCrouch=bodyCrouch;
+    m->settings.bodyCrouch=bodyCrouch;m->settings.footSpread=footSpread;
     m->queries.reserve(LegCount);
     m->cancel=std::make_shared<std::atomic_bool>(false);
     m->state=AppearanceState::Loading;
@@ -171,6 +174,7 @@ void EnduranceWorldEventsComponent::stop()
             m->terrain->cancelResidentSurfaceQueries();
         activeEvents=nullptr;
     }
+    m->audio.reset();
     m->effects.release();
     m->renderer.release();
     m=std::make_unique<Impl>();
@@ -189,6 +193,23 @@ void EnduranceWorldEventsComponent::update()
     const glm::dvec3 observer(camera->getPosition());
     glm::vec3 wind(3,0,1);
     if(auto* environment=EnduranceBiomeEffectsComponent::active()) wind=environment->airVelocity();
+    // Begin the small asynchronous sound bank while the model is loading.
+    // Playback begins only once six supports have accepted the appearance.
+    if(colossusAudio && m->pc->soundManager)
+    {
+        if(!m->audio) m->audio=std::make_unique<ColossusAudio>(m->pc->soundManager,
+            resourcePath("../ENDURANCE/Ressources/Sound/Event"));
+        m->audio->settings={audioVolume,presenceGain,impactGain,presenceRange,impactRange};
+    }
+    else m->audio.reset();
+    const auto updateAudio=[&](bool moving)
+    {
+        if(!m->audio || !m->motion.ready()) return;
+        // Emit the rocky presence from the body, not the model's floor origin.
+        const auto local=glm::vec3(m->motion.pose().global[1][3])*m->scale;
+        const auto body=m->motion.position()+glm::dvec3(m->motion.rotation()*local);
+        m->audio->update(dt,body,observer,camera->getDirection(),moving);
+    };
     if(m->effectsReady) m->effects.update(dt,wind);
     if(!impactEffects && m->effectsReady) m->effects.clear();
 
@@ -206,7 +227,7 @@ void EnduranceWorldEventsComponent::update()
         const auto half=(m->asset.boundsMax-m->asset.boundsMin)*.5f;
         m->modelRadius=double(glm::length(half))*m->scale;
         std::array<glm::dvec3,LegCount> bind;
-        if(!bindFootLocations(m->asset,{},0,m->scale,bind))
+        if(!bindFootLocations(m->asset,{},0,m->scale,bind,m->settings.footSpread))
         { m->error="Cannot read colossus foot recipe.";m->state=AppearanceState::Failed;return; }
         m->footprintRadius=0;
         for(const auto& foot:bind)
@@ -230,7 +251,7 @@ void EnduranceWorldEventsComponent::update()
         m->candidates.clear();m->nextCandidate=0;
     }
     if(!terrain)
-    { if(m->motion.ready()) { m->motion.update(dt,false);m->state=AppearanceState::Waiting; }return; }
+    { if(m->motion.ready()) { m->motion.update(dt,false);m->state=AppearanceState::Waiting;updateAudio(false); }return; }
 
     // Delivery is polled, never waited for. Every purpose owns a unique token;
     // cancelled or previous-scene results cannot plant a foot in this event.
@@ -286,7 +307,7 @@ void EnduranceWorldEventsComponent::update()
         if(std::hypot(observer.x-m->candidate.centre.x,observer.z-m->candidate.centre.z)<
             (std::max)(double(minimumAppearanceDistance),m->footprintRadius*2.0)) return;
         std::array<glm::dvec3,LegCount> probes;
-        bindFootLocations(m->asset,m->candidate.centre,m->candidate.yaw,m->scale,probes);
+        bindFootLocations(m->asset,m->candidate.centre,m->candidate.yaw,m->scale,probes,m->settings.footSpread);
         m->queries.clear();
         for(const auto& p:probes)
         {
@@ -332,6 +353,7 @@ void EnduranceWorldEventsComponent::update()
             else { m->motion.acceptStepPlan(m->step.id,{});m->probeStatus=terrain->residentSurfaceError(); }
         }
     }
+    const auto previousPosition=m->motion.position();
     m->motion.update(dt,m->resident);
     m->state=m->motion.blocked() || m->motion.waitingForGround()?AppearanceState::Waiting:AppearanceState::Walking;
     m->renderer.setTransform(m->motion.position(),m->motion.rotation(),m->scale);
@@ -339,20 +361,23 @@ void EnduranceWorldEventsComponent::update()
     const double surfaceDistance=(std::max)(0.0,glm::length(observer-m->motion.position())-m->modelRadius);
     const unsigned lod=appearanceLod(m->renderer.lod(),surfaceDistance,m->worldHeight);
     m->renderer.setLod(lod);
+    updateAudio(glm::length(m->motion.position()-previousPosition)>1.e-6 ||
+        (m->resident && !m->motion.blocked() && m->motion.movingFoot()));
     FootImpact impact;
     while(m->motion.takeImpact(impact))
     {
         const auto sequence=++m->impactSequences[impact.leg];
-        if(!impactEffects || !m->effectsReady) continue;
-        // No ground dust rising through the sea. Water splashes are a separate
-        // event effect; the creature itself remains valid on a loaded seabed.
-        if(impact.position.y<double(terrain->seaLevel)) continue;
         FootImpactEffect effect;
         effect.position=impact.position;effect.normal=impact.normal;effect.wind=wind;
         effect.footRadius=m->footRadius[impact.leg];effect.lod=lod;
         effect.leg=static_cast<unsigned>(impact.leg);effect.sequence=sequence;
         effect.seed=m->asset.params.seed+effect.leg*97u;
-        m->effects.plant(effect,observer);
+        // Audio has its own kilometre range and is not culled by visual LOD,
+        // the dust toggle or a submerged foot contacting the seabed.
+        if(m->audio) m->audio->plant(effect);
+        // No ground dust rising through the sea. Water splashes are separate.
+        if(impactEffects && m->effectsReady && impact.position.y>=double(terrain->seaLevel))
+            m->effects.plant(effect,observer);
     }
 }
 
@@ -362,9 +387,16 @@ void EnduranceWorldEventsComponent::onGUI()
     ImGui::Checkbox("Enable events",&enabled);
     ImGui::Checkbox("Stone colossus",&colossusEnabled);
     ImGui::Checkbox("Foot impacts and camera shake",&impactEffects);
+    ImGui::Checkbox("Colossus spatial audio",&colossusAudio);
     ImGui::Text("State: %s",stateName(m->state));
     if(!m->error.empty()) ImGui::TextWrapped("%s",m->error.c_str());
     if(!m->effectError.empty()) ImGui::TextWrapped("Effects: %s",m->effectError.c_str());
+    if(m->audio)
+    {
+        const auto& audio=m->audio->diagnostics();
+        ImGui::Text("Audio: %u / 5 clips | %u impact voices",audio.readyClips,audio.activeImpacts);
+        if(!audio.warning.empty()) ImGui::TextWrapped("Audio: %s",audio.warning.c_str());
+    }
     if(!m->probeStatus.empty()) ImGui::TextWrapped("Terrain probes: %s",m->probeStatus.c_str());
     if(m->state==AppearanceState::Searching && !m->lastPlacementError.empty())
         ImGui::TextWrapped("Last candidate: %s",m->lastPlacementError.c_str());
@@ -382,9 +414,16 @@ void EnduranceWorldEventsComponent::onGUI()
     ImGui::DragFloat("Foot lift (m)",&footLift,1,1,150);
     ImGui::DragFloat("Foot embed (m)",&footEmbed,1,0,100);
     ImGui::DragFloat("Knee bend reserve (m)",&bodyCrouch,1,0,200);
+    ImGui::DragFloat("Foot spread ratio",&footSpread,.01f,.75f,1.10f);
     ImGui::DragFloat("Maximum body tilt (degrees)",&maximumBodyTiltDegrees,.5f,0,20);
     ImGui::DragFloat("Appearance delay (s)",&appearanceDelay,1,0,300);
     ImGui::DragFloat("Minimum appearance distance (m)",&minimumAppearanceDistance,100,0,30000);
+    ImGui::TextUnformatted("Audio settings apply live:");
+    ImGui::DragFloat("Colossus audio gain",&audioVolume,.01f,0,1);
+    ImGui::DragFloat("Rock presence gain",&presenceGain,.01f,0,2);
+    ImGui::DragFloat("Foot impact gain",&impactGain,.01f,0,2);
+    ImGui::DragFloat("Presence range (m)",&presenceRange,100,100,30000);
+    ImGui::DragFloat("Impact sound range (m)",&impactRange,100,100,30000);
     if(ImGui::Button("Restart appearance event")) start();
 }
 
@@ -393,10 +432,14 @@ void EnduranceWorldEventsComponent::sanitize()
     colossusHeight=bounded(colossusHeight,1000,100,3000);
     appearanceDelay=bounded(appearanceDelay,8,0,300);
     minimumAppearanceDistance=bounded(minimumAppearanceDistance,2500,0,100000);
-    movementSpeed=bounded(movementSpeed,3,0,10);stride=bounded(stride,60,1,300);
+    movementSpeed=bounded(movementSpeed,4,0,10);stride=bounded(stride,60,1,300);
     stepSeconds=bounded(stepSeconds,6,1,30);footLift=bounded(footLift,35,0,150);
     footEmbed=bounded(footEmbed,20,0,100);maximumBodyTiltDegrees=bounded(maximumBodyTiltDegrees,12,0,20);
-    bodyCrouch=bounded(bodyCrouch,60,0,200);
+    bodyCrouch=bounded(bodyCrouch,20,0,200);
+    footSpread=bounded(footSpread,.90f,.75f,1.10f);
+    audioVolume=bounded(audioVolume,.85f,0,1);
+    presenceGain=bounded(presenceGain,.32f,0,2);impactGain=bounded(impactGain,.90f,0,2);
+    presenceRange=bounded(presenceRange,6000,100,30000);impactRange=bounded(impactRange,8000,100,30000);
     planningInterval=bounded(planningInterval,.5f,.2f,5);
     residencyInterval=bounded(residencyInterval,.2f,.1f,2);
 }

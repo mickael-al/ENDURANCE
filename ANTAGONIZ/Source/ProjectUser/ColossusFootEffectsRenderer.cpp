@@ -11,8 +11,7 @@ bool ColossusFootEffects::plant(const FootImpactEffect& impact, const glm::dvec3
 {
     FootEffectRecipe recipe;
     if (!m_policy.accept(impact, listener, recipe)) return false;
-    Endurance::sceneCameraEffects().emitImpact(recipe.camera);
-    bool emitted = false;
+    bool emitted = Endurance::sceneCameraEffects().emitImpact(recipe.camera);
     for (unsigned i = 0; i < recipe.count; ++i)
         emitted = m_particles.emit(recipe.bursts[i]) || emitted;
     return emitted;

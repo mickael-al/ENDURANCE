@@ -10,13 +10,14 @@ namespace EnduranceColossus
 // Pure CPU controller. World distances are metres regardless of authoring scale.
 struct MotionSettings
 {
-    float speed = 3.0f;
+    float speed = 4.0f;
     float stride = 60.0f;
     float stepSeconds = 6.0f;
     float lift = 35.0f;
     float footEmbed = 20.0f;
     float bodyResponse = 0.35f;
-    float bodyCrouch = 60.0f; // Reserve knee flexion for the near-straight authored legs.
+    float bodyCrouch = 20.0f; // A small bend reserve without a wide, crouched stance.
+    float footSpread = 0.90f; // Horizontal sole radius relative to the authored rig.
     float maximumTiltDegrees = 12.0f;
     float minimumGroundNormalY = 0.35f;
 };
@@ -47,9 +48,10 @@ struct MotionFoot
 };
 
 // Probe centres for the six feet in the same angular order as asset.legs.
-// This helper needs only skeleton metadata; meshes are never read.
+// Uses the same radial stance as Motion; meshes are never read.
 bool bindFootLocations(const Colossus& asset,const glm::dvec3& centre,
-    float yawRadians,float scale,std::array<glm::dvec3,LegCount>& feet);
+    float yawRadians,float scale,std::array<glm::dvec3,LegCount>& feet,
+    float footSpread=MotionSettings{}.footSpread);
 
 class Motion
 {

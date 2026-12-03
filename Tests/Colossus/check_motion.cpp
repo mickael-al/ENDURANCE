@@ -41,14 +41,15 @@ Colossus rig()
 GroundContact ground(glm::dvec3 p,glm::dvec3 origin=glm::dvec3(0),double a=0,double b=0)
 { p.y=origin.y+(p.x-origin.x)*a+(p.z-origin.z)*b;
   return {p,glm::normalize(glm::vec3(float(-a),1,float(-b))),true}; }
-Motion setup(const Colossus& asset,const glm::dvec3& origin=glm::dvec3(0),double slopeX=0,double slopeZ=0)
+Motion setup(const Colossus& asset,const glm::dvec3& origin=glm::dvec3(0),double slopeX=0,double slopeZ=0,
+    const MotionSettings& settings=MotionSettings{})
 {
     std::array<glm::dvec3,LegCount> probes;
-    require(bindFootLocations(asset,origin,0,1000,probes),"Bind foot probes failed.");
+    require(bindFootLocations(asset,origin,0,1000,probes,settings.footSpread),"Bind foot probes failed.");
     std::array<GroundContact,LegCount> contacts;
     for(std::size_t i=0;i<LegCount;++i) contacts[i]=ground(probes[i],origin,slopeX,slopeZ);
     Motion motion; std::string error;
-    require(motion.initialize(asset,origin,0,1000,contacts,MotionSettings{},error),error.c_str());
+    require(motion.initialize(asset,origin,0,1000,contacts,settings,error),error.c_str());
     return motion;
 }
 void feetMatch(const Colossus& a,const Motion& m)
@@ -69,6 +70,40 @@ void feetMatch(const Colossus& a,const Motion& m)
         const auto up=m.rotation()*glm::vec3(m.pose().global[j[2]][1]);
         require(glm::dot(glm::normalize(up),glm::vec3(0,1,0))>.99999f,"Foot follows body tilt rather than world floor.");
     }
+}
+void compactStance(const Colossus& a)
+{
+    MotionSettings previous; previous.bodyCrouch=60; previous.footSpread=1;
+    const auto old=setup(a,glm::dvec3(0),0,0,previous),current=setup(a);
+    require(current.position().y>old.position().y+39.99,
+        "The revised stance did not raise the body out of its deep crouch.");
+    for(std::size_t i=0;i<LegCount;++i)
+    {
+        const auto radius=[](glm::dvec3 p) { return glm::length(glm::dvec2(p.x,p.z)); };
+        require(std::abs(radius(current.feet()[i].anchor)/radius(old.feet()[i].anchor)-.9)<1e-6,
+            "Initial support probes did not move inward with the configured stance.");
+        const auto knee=a.legs[i].joints[1];
+        require(radius(glm::dvec3(current.pose().global[knee][3]))<
+                radius(glm::dvec3(old.pose().global[knee][3])),
+            "The raised stance still pushes the knees farther outward.");
+    }
+    feetMatch(a,current);
+
+    // Spawn supports and walking homes must agree for non-default authoring too.
+    // Otherwise an idle colossus immediately requests steps to a different ring.
+    MotionSettings custom; custom.footSpread=.94f;
+    auto alternate=setup(a,glm::dvec3(0),0,0,custom);
+    StepPlan p;
+    require(!alternate.makeStepPlan(p),"Spawn and walking stance radii disagree.");
+    for(unsigned frame=0;frame<9000;++frame)
+    {
+        if(frame%30==0 && alternate.makeStepPlan(p))
+            require(alternate.acceptStepPlan(p.id,ground(p.probe)),"Adjusted stance cannot keep walking.");
+        alternate.update(1.0f/60,true);
+        FootImpact impact; while(alternate.takeImpact(impact)) {}
+    }
+    require(alternate.position().z>450,"Adjusted stance stalled instead of preserving gait reach.");
+    feetMatch(a,alternate);
 }
 void planningAndPause()
 {
@@ -188,10 +223,10 @@ int main()
 {
     try
     {
-        planningAndPause(); changingTerrainAndArc(); unevenAndPrecision(rig());
+        compactStance(rig()); planningAndPause(); changingTerrainAndArc(); unevenAndPrecision(rig());
 #ifdef COLOSSUS_ACTUAL_RIG_FIXTURE
         std::cout<<"Actual baked GLB rig:\n";
-        unevenAndPrecision(actualRigFixture());
+        compactStance(actualRigFixture()); unevenAndPrecision(actualRigFixture());
 #endif
     }
     catch(const std::exception& e) { std::cerr<<"FAIL: "<<e.what()<<'\n'; return 1; }

@@ -34,6 +34,7 @@ MotionSettings sanitize(MotionSettings s)
     s.footEmbed=clampSetting(s.footEmbed,d.footEmbed,0,100);
     s.bodyResponse=clampSetting(s.bodyResponse,d.bodyResponse,.01f,4);
     s.bodyCrouch=clampSetting(s.bodyCrouch,d.bodyCrouch,0,200);
+    s.footSpread=clampSetting(s.footSpread,d.footSpread,.75f,1.10f);
     s.maximumTiltDegrees=clampSetting(s.maximumTiltDegrees,d.maximumTiltDegrees,0,20);
     s.minimumGroundNormalY=clampSetting(s.minimumGroundNormalY,d.minimumGroundNormalY,.05f,1);
     return s;
@@ -53,17 +54,19 @@ glm::quat fromTo(glm::vec3 from,glm::vec3 to)
 }
 
 bool bindFootLocations(const Colossus& asset,const glm::dvec3& centre,
-    float yawRadians,float scale,std::array<glm::dvec3,LegCount>& feet)
+    float yawRadians,float scale,std::array<glm::dvec3,LegCount>& feet,float footSpread)
 {
     if(!finite(centre)||!finite(yawRadians)||!finite(scale)||scale<=0) return false;
     Pose rest;
     if(!restPose(asset,rest)) return false;
     const glm::quat yaw=glm::angleAxis(yawRadians,glm::vec3(0,1,0));
+    footSpread=clampSetting(footSpread,MotionSettings{}.footSpread,.75f,1.10f);
     for(std::size_t i=0;i<LegCount;++i)
     {
         if(asset.legs[i].joints[2]>=rest.global.size()) return false;
-        const auto sole=rest.global[asset.legs[i].joints[2]]*glm::vec4(asset.legs[i].footOffset,1);
-        feet[i]=centre+glm::dvec3(yaw*glm::vec3(sole))*double(scale);
+        glm::vec3 sole(rest.global[asset.legs[i].joints[2]]*glm::vec4(asset.legs[i].footOffset,1));
+        sole.x*=footSpread; sole.z*=footSpread;
+        feet[i]=centre+glm::dvec3(yaw*sole)*double(scale);
     }
     return true;
 }
@@ -107,6 +110,7 @@ bool Motion::initialize(const Colossus& asset,const glm::dvec3& centre,float yaw
         { error="All six initial supports must be loaded, finite and walkable."; return false; }
         const auto j=m_rig.legs[i].joints;
         m_bindSoles[i]=glm::vec3(m_rest.global[j[2]]*glm::vec4(m_rig.legs[i].footOffset,1));
+        m_bindSoles[i].x*=m_settings.footSpread; m_bindSoles[i].z*=m_settings.footSpread;
         const float upper=glm::length(glm::vec3(m_rest.global[j[1]][3]-m_rest.global[j[0]][3]));
         const float lower=glm::length(glm::vec3(m_rest.global[j[2]][3]-m_rest.global[j[1]][3]));
         m_reach[i]=upper+lower-std::min(upper,lower)*.0002f;

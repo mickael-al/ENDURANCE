@@ -20,12 +20,14 @@ public:
     std::string serialize() override;
     void load(std::string data) override;
 
-    bool enabled=true, colossusEnabled=true, impactEffects=true;
+    bool enabled=true, colossusEnabled=true, impactEffects=true, colossusAudio=true;
     std::string colossusFile="../ENDURANCE/Ressources/Model/Colossus/Baked/stone_colossus.glb";
     float colossusHeight=1000.0f;
     float appearanceDelay=8.0f, minimumAppearanceDistance=2500.0f;
-    float movementSpeed=3.0f, stride=60.0f, stepSeconds=6.0f, footLift=35.0f;
-    float footEmbed=20.0f, maximumBodyTiltDegrees=12.0f, bodyCrouch=60.0f;
+    float movementSpeed=4.0f, stride=60.0f, stepSeconds=6.0f, footLift=35.0f;
+    float footEmbed=20.0f, maximumBodyTiltDegrees=12.0f, bodyCrouch=20.0f, footSpread=.90f;
+    float audioVolume=.85f, presenceGain=.32f, impactGain=.90f;
+    float presenceRange=6000.0f, impactRange=8000.0f;
     float planningInterval=.5f, residencyInterval=.2f;
 
 private:

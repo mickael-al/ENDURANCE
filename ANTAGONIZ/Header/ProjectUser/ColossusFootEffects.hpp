@@ -27,7 +27,8 @@ struct FootEffectRecipe
 };
 
 // Pure admission/recipe policy: at most3 compact groups per footplant, no
-// per-particle CPU simulation. Culled impacts are consumed, never replayed.
+// per-particle CPU simulation. Camera reach is independent of the shorter
+// dust range/LOD budget. Culled impacts are consumed, never replayed.
 class FootImpactPolicy
 {
 public:
