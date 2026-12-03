@@ -14,15 +14,24 @@
     "x": 0.0,
     "y": 0.0
   },
-  "skeletonData": [],
-  "bufferData": [],
-  "shaderData": [],
-  "materialData": [],
-  "textureData": [],
-  "modelData": [],
-  "lightData": [],
-  "soundBufferData": [],
-  "audioData": [],
+  "skeletonData": [
+  ],
+  "bufferData": [
+  ],
+  "shaderData": [
+  ],
+  "materialData": [
+  ],
+  "textureData": [
+  ],
+  "modelData": [
+  ],
+  "lightData": [
+  ],
+  "soundBufferData": [
+  ],
+  "audioData": [
+  ],
   "emptyData": [
     {
       "name": "Meteorite Generator Lab",
@@ -49,8 +58,10 @@
           "data": "{\"parameters\":{\"seed\":73421,\"diameter\":20.0,\"subdivisions\":6,\"elongation\":1.35,\"fractureStrength\":0.65,\"erosionStrength\":0.065,\"noiseOctaves\":6,\"craterCount\":14,\"craterStrength\":0.24,\"rockLow\":{\"x\":0.22,\"y\":0.215,\"z\":0.2},\"rockHigh\":{\"x\":0.6,\"y\":0.59,\"z\":0.56}},\"exportPath\":\"../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite.glb\",\"autoGenerate\":true,\"showWindow\":true}"
         }
       ],
-      "collisions": [],
-      "tags": []
+      "collisions": [
+      ],
+      "tags": [
+      ]
     }
   ],
   "path": {
