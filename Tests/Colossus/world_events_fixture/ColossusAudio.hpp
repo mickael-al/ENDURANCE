@@ -23,6 +23,7 @@ public:
     void update(float,const glm::dvec3& b,const glm::dvec3&,const glm::vec3&,bool motion) {
         ++updates;body=b;moving=motion;
     }
+    void clear() { moving=false; }
     bool plant(const FootImpactEffect& impact) { ++plants;last=impact;return true; }
     const ColossusAudioDiagnostics& diagnostics() const { static ColossusAudioDiagnostics d;return d; }
 };

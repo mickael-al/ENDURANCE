@@ -2,11 +2,23 @@
 
 `Terrain.scene` now owns an `EnduranceWorldEventsComponent` on the **World Events** empty. The laboratory remains an offline authoring scene. The runtime reads `ENDURANCE/Ressources/Model/Colossus/Baked/stone_colossus.glb`; it never runs the 512³ generator. The GLB must be downloaded through Git LFS, not left as its small pointer file.
 
+## Event cadence and debug
+
+The director now waits a seeded random **240–360 seconds** (five minutes on average) before reserving an automatic event. It holds at most one reservation/actor; overdue deadlines never build a catch-up queue. Only implemented, enabled kinds enter the weighted selection. The colossus is currently the only enabled kind. The lunar meteor generator prepares assets; a meteor-shower runtime is not selected yet.
+
+The first due event starts asynchronous model/audio loading, then searches existing terrain. A missing placement retains its single slot for at most **120 seconds** before releasing it with a new cooldown. Loading failure similarly reports an error and schedules a later retry; it cannot retry each frame. Once uploaded, the geometry and sound bank stay cached for subsequent appearances in the scene.
+
+An automatic colossus stays at least **180 seconds** after becoming visible. It can retire only when its whole conservative articulated envelope is behind the camera and outside both audible ranges (and the configured retirement distance). A nearby or visible colossus therefore defers the next event instead of disappearing to meet the timer. The next due reservation runs after retirement, without accumulating multiple actors. Disabling automatic events pauses the countdown and automatic retirement.
+
+In **Terrain → World Events**, **Force colossus now (debug)** bypasses the interval and appearance delay, replacing any current actor while still requiring six valid terrain supports. **Cancel current event (debug)** ends the actor and resets cooldown. **Restart event scheduler** resets the seed/timer and releases cached resources. The inspector displays countdown, state and errors. The force controls work with automatic events disabled, but do not enable a disabled colossus or invent a missing meteor-shower runtime.
+
+`WorldEventScheduler` is independent of actor/render/terrain services: it has a fixed eligible-weight array, a local seeded RNG, one clock and one active kind. Idle scheduling adds no scene queries or resource loading. The cadence uses elapsed game time separately from the capped physics step, so low frame rate does not lengthen the five-minute interval.
+
 ## First appearance
 
 One colossus is enabled by default, approximately **1,000 metres high**. Loading, GLB validation, native vertex conversion and footprint measurement run on one temporary CPU worker. Three LODs are uploaded once on the render thread; they share a 20-joint skeleton and exactly one LOD is drawn.
 
-After the configured delay, the event ranks a bounded set of candidates from the **currently published terrain meshes**, farthest first. It reserves room for the footprint inside the terrain view distance and validates all six supports asynchronously before showing the creature. The distance is checked again against the current observer before accepting a result. There is no guaranteed spawn deadline: incomplete terrain, an insufficient view distance or unreachable height differences keep the event waiting. The inspector reports the state and the last failure.
+After an event reservation and the configured appearance delay, the event ranks a bounded set of candidates from the **currently published terrain meshes**, farthest first. It reserves room for the footprint inside the terrain view distance and validates all six supports asynchronously before showing the creature. The distance is checked again against the current observer before accepting a result. There is no guaranteed spawn deadline: incomplete terrain, an insufficient view distance or unreachable height differences keep the event waiting. The inspector reports the state and the last failure.
 
 Marine chunks are eligible. Feet stand on the loaded seabed, not an invented sea-level plane. This version suppresses ground dust below sea level; water splashes are not implemented. No rock shedding, climbing collision or damage behavior is added by this event.
 
@@ -56,10 +68,16 @@ Source positions are converted from double world offsets into listener space bef
 
 ## Controls and extension points
 
-Select **World Events** in the Terrain scene. Settings can be serialized in its script data; the inspector exposes the common controls and **Restart appearance event**. Asset/locomotion changes apply to the next appearance. Audio gains and ranges apply live. The runtime defaults are:
+Select **World Events** in the Terrain scene. Settings can be serialized in its script data; the inspector exposes the common controls and debug event actions. Asset/locomotion changes apply to the next appearance. Interval/seed changes apply on scheduler restart. Audio gains/ranges and retirement limits apply live. The runtime defaults are:
 
 | Setting | Default |
 | --- | ---: |
+| `automaticEvents` | enabled |
+| `minimumEventInterval` / `maximumEventInterval` | 240 / 360 s |
+| `eventSeed` | 1163281742 |
+| `minimumEventLifetime` | 180 s |
+| `appearanceTimeout` | 120 s |
+| `retirementDistance` | 4,000 m, also outside sound ranges |
 | `colossusHeight` | 1,000 m |
 | `appearanceDelay` | 8 s |
 | `minimumAppearanceDistance` | 2,500 m |
@@ -82,6 +100,6 @@ The appearance director owns lifecycle and scheduling. `ColossusAppearance`, `Mo
 
 ## Verification
 
-Focused runners under `Tests/Colossus` cover baked GLB validation (including the real asset), continuous six-leg gait, fixed anchors, unreachable/missing terrain, distant coordinates, appearance/LOD policy, multi-actor rendering origins, skin/shadow shader agreement and bounded camera/dust effects. `Tests/Terrain/check_resident_surface.py` exercises real OpenGL probes, unload, cancellation, LOD handover and the work budgets. Audio regressions cover asynchronous cancellation, mono/shared buffers, overlapping voices, variant selection, pause/SFX bus, distance fades and large-coordinate directional panning. Director integration verifies audio delivery at LOD2 and below sea level with particles disabled. Existing terrain scheduling, sea publication, character particles and deferred-lighting regressions are retained.
+Scheduler regressions cover seeded deadlines, weighted eligibility, forced/cancelled events, no catch-up queues and inactive kinds. Director tests verify idle no-load behavior, cached reappearance, offscreen retirement, search/failure cooldown and debug overrides. Focused runners under `Tests/Colossus` cover baked GLB validation (including the real asset), continuous six-leg gait, fixed anchors, unreachable/missing terrain, distant coordinates, appearance/LOD policy, multi-actor rendering origins, skin/shadow shader agreement and bounded camera/dust effects. `Tests/Terrain/check_resident_surface.py` exercises real OpenGL probes, unload, cancellation, LOD handover and the work budgets. Audio regressions cover asynchronous cancellation, mono/shared buffers, overlapping voices, variant selection, pause/SFX bus, distance fades and large-coordinate directional panning. Director integration verifies audio delivery at LOD2 and below sea level with particles disabled. Existing terrain scheduling, sea publication, character particles and deferred-lighting regressions are retained.
 
 Headless GPU checks use software OpenGL. Walking, scale, perceived impact strength and rendering cost still need an in-game check on the target GPU.

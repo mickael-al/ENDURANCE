@@ -11,6 +11,7 @@ for math in -fno-fast-math -ffast-math; do
         -I "$root/ANTAGONIZ/Header/Struct" -I "$root/ANTAGONIZ/Header/Rendering/Shape" \
         -I "$root/ThirdParty" -I "$root/ThirdParty/glm" \
         "$root/Tests/Colossus/check_world_events.cpp" \
+        "$root/ANTAGONIZ/Source/ProjectUser/WorldEventScheduler.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/ColossusAppearance.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/ColossusBakedAsset.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/ColossusEngineBridge.cpp" \

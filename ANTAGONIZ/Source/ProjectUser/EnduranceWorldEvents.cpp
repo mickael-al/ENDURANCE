@@ -8,6 +8,7 @@
 #include "ColossusRenderer.hpp"
 #include "ColossusFootEffects.hpp"
 #include "ColossusAudio.hpp"
+#include "WorldEventScheduler.hpp"
 #include "StoneColossusMotion.hpp"
 #include "ProceduralTerrain.hpp"
 #include "ProceduralTerrainResidentSurface.hpp"
@@ -29,20 +30,22 @@
 REGISTER(Behaviour,EnduranceWorldEventsComponent,enabled,colossusEnabled,impactEffects,
     colossusFile,colossusHeight,appearanceDelay,minimumAppearanceDistance,movementSpeed,
     stride,stepSeconds,footLift,footEmbed,maximumBodyTiltDegrees,bodyCrouch,footSpread,planningInterval,residencyInterval,
-    colossusAudio,audioVolume,presenceGain,impactGain,presenceRange,impactRange);
+    colossusAudio,audioVolume,presenceGain,impactGain,presenceRange,impactRange,
+    automaticEvents,eventSeed,minimumEventInterval,maximumEventInterval,minimumEventLifetime,retirementDistance,appearanceTimeout);
 
 namespace
 {
 using namespace EnduranceColossus;
 using Query=ProceduralTerrain::ResidentSurfaceQuery;
 EnduranceWorldEventsComponent* activeEvents=nullptr;
-enum class AppearanceState { Dormant,Loading,Searching,Walking,Waiting,Failed };
+enum class AppearanceState { Dormant,Scheduled,Loading,Searching,Walking,Waiting,Failed };
 enum class QueryPurpose { None,Appearance,Step };
 const char* stateName(AppearanceState state)
 {
     switch(state)
     {
     case AppearanceState::Dormant:return "Inactive";
+    case AppearanceState::Scheduled:return "Waiting for the next event";
     case AppearanceState::Loading:return "Loading baked asset";
     case AppearanceState::Searching:return "Waiting for six distant loaded supports";
     case AppearanceState::Walking:return "Walking";
@@ -73,6 +76,13 @@ struct LoadedColossus
 };
 GroundContact contact(const ProceduralTerrain::ResidentSurfaceHit& hit)
 { return {hit.position,hit.normal,hit.available}; }
+EnduranceEvents::Weights availableEvents(bool colossus)
+{
+    EnduranceEvents::Weights weights{};
+    weights[std::size_t(EnduranceEvents::Kind::StoneColossus)]=colossus?1.0f:0.0f;
+    // LunarMeteorShower has no runtime yet, so it cannot consume a random slot.
+    return weights;
+}
 Query nearSupport(const glm::dvec3& surface,double range)
 { return {{surface.x,surface.z},surface.y-range,surface.y+range}; }
 }
@@ -89,6 +99,7 @@ struct EnduranceWorldEventsComponent::Impl
     std::unique_ptr<ColossusAudio> audio;
     Motion motion;
     MotionSettings settings;
+    EnduranceEvents::Scheduler schedule;
     AppearanceState state=AppearanceState::Dormant;
     QueryPurpose queryPurpose=QueryPurpose::None;
     std::vector<AppearanceCandidate> candidates;
@@ -102,7 +113,10 @@ struct EnduranceWorldEventsComponent::Impl
     double footprintRadius=1,modelRadius=1;
     float scale=1,worldHeight=1000;
     std::array<float,LegCount> footRadius{};
-    bool resident=false,effectsReady=false;
+    bool resident=false,effectsReady=false,assetReady=false,forced=false;
+    double eventStarted=0,visibleSince=0;
+    std::string loadedFile;
+    float loadedHeight=0;
     glm::dvec3 searchObserver{0};
     std::string error,effectError,lastPlacementError,probeStatus;
 };
@@ -113,7 +127,7 @@ EnduranceWorldEventsComponent::~EnduranceWorldEventsComponent() { stop(); }
 void EnduranceWorldEventsComponent::start()
 {
     stop();
-    if(!enabled || !colossusEnabled) return;
+    if(!enabled) return;
     if(activeEvents && activeEvents!=this)
     { m->error="Only one appearance-event director may own this scene.";m->state=AppearanceState::Failed;return; }
     sanitize();
@@ -121,12 +135,67 @@ void EnduranceWorldEventsComponent::start()
     if(!m->pc || !m->pc->cameraManager || !m->pc->renderingEngine)
     { m->error="Appearance events require an initialized renderer and camera.";m->state=AppearanceState::Failed;return; }
     activeEvents=this;
+    m->schedule.reset({minimumEventInterval,maximumEventInterval,eventSeed});
+    m->state=AppearanceState::Scheduled;
+}
+
+void EnduranceWorldEventsComponent::clearActor()
+{
+    if(m->cancel) m->cancel->store(true);
+    if(m->loading.valid()) { m->loading.wait(); m->loading={}; }
+    if(m->terrain && m->terrain==ProceduralTerrainComponent::active() && m->queryPurpose!=QueryPurpose::None)
+        m->terrain->cancelResidentSurfaceQueries();
+    m->queryPurpose=QueryPurpose::None;m->submitted=0;
+    // Keep uploaded geometry and the small sound bank across appearances.
+    m->renderer.setVisible(false);m->effects.clear();
+    if(m->audio) m->audio->clear();
+    m->motion=Motion{};m->impactSequences={};m->resident=false;
+    m->candidates.clear();m->queries.clear();m->nextCandidate=0;
+    m->nextPlan=m->nextResidency=m->nextSearch=0;
+    m->lastPlacementError.clear();m->probeStatus.clear();
+    m->state=AppearanceState::Scheduled;
+}
+void EnduranceWorldEventsComponent::failEvent(const std::string& error)
+{
+    m->error=error;clearActor();m->schedule.finish(true);
+}
+bool EnduranceWorldEventsComponent::forceColossus()
+{
+    if(!enabled || !colossusEnabled) return false;
+    if(m->state==AppearanceState::Dormant) start();
+    if(!m->pc || activeEvents!=this) return false;
+    if(!m->schedule.force(EnduranceEvents::Kind::StoneColossus,availableEvents(colossusEnabled))) return false;
+    beginColossus(true);
+    return m->state==AppearanceState::Loading || m->state==AppearanceState::Searching;
+}
+void EnduranceWorldEventsComponent::cancelEvent()
+{
+    if(!m->pc || activeEvents!=this) return;
+    clearActor();m->schedule.finish(true);
+}
+double EnduranceWorldEventsComponent::secondsUntilNextEvent() const { return m->schedule.remaining(); }
+
+void EnduranceWorldEventsComponent::beginColossus(bool forced)
+{
+    clearActor();sanitize();m->error.clear();
+    m->forced=forced;m->eventStarted=m->seconds;m->visibleSince=0;
     m->worldHeight=colossusHeight;
     m->settings.speed=movementSpeed;m->settings.stride=stride;
     m->settings.stepSeconds=stepSeconds;m->settings.lift=footLift;
     m->settings.footEmbed=footEmbed;m->settings.maximumTiltDegrees=maximumBodyTiltDegrees;
     m->settings.bodyCrouch=bodyCrouch;m->settings.footSpread=footSpread;
     m->queries.reserve(LegCount);
+    if(m->assetReady && m->loadedFile==colossusFile && m->loadedHeight==colossusHeight)
+    {
+        std::array<glm::dvec3,LegCount> bind;
+        if(!bindFootLocations(m->asset,{},0,m->scale,bind,m->settings.footSpread))
+        { failEvent("Cannot read cached colossus foot recipe.");return; }
+        m->footprintRadius=0;
+        for(const auto& foot:bind)
+            m->footprintRadius=(std::max)(m->footprintRadius,std::hypot(foot.x,foot.z));
+        m->state=AppearanceState::Searching;return;
+    }
+    m->renderer.release();m->assetReady=false;m->loadedFile=colossusFile;
     m->cancel=std::make_shared<std::atomic_bool>(false);
     m->state=AppearanceState::Loading;
     try
@@ -160,7 +229,7 @@ void EnduranceWorldEventsComponent::start()
             return result;
         });
     }
-    catch(const std::exception& e) { m->error=e.what();m->state=AppearanceState::Failed; }
+    catch(const std::exception& e) { failEvent(e.what()); }
 }
 
 void EnduranceWorldEventsComponent::stop()
@@ -182,15 +251,44 @@ void EnduranceWorldEventsComponent::stop()
 
 void EnduranceWorldEventsComponent::update()
 {
-    if(!enabled || !colossusEnabled)
+    if(!enabled)
     { if(m->state!=AppearanceState::Dormant) stop();return; }
     if(m->state==AppearanceState::Dormant) { start();return; }
     if(m->state==AppearanceState::Failed || !m->pc) return;
-    const float dt=bounded(m->pc->time?m->pc->time->getDeltaTime():0.0f,0.0f,0.0f,.1f);
-    m->seconds+=dt;
+    const float elapsed=bounded(m->pc->time?m->pc->time->getDeltaTime():0.0f,0.0f,0.0f,3600.0f);
+    const float dt=(std::min)(elapsed,.1f); // Motion cannot catch up a long stalled frame.
+    m->seconds+=elapsed;
+    if(automaticEvents) m->schedule.update(elapsed);
+    if(!colossusEnabled && m->schedule.active()==EnduranceEvents::Kind::StoneColossus) cancelEvent();
+    if(m->state==AppearanceState::Scheduled)
+    {
+        if(automaticEvents && m->schedule.takeDue(availableEvents(colossusEnabled))==EnduranceEvents::Kind::StoneColossus)
+            beginColossus(false);
+        if(m->state==AppearanceState::Scheduled) return;
+    }
     auto* camera=m->pc->cameraManager->getCurrentCamera();
     if(!camera) return;
     const glm::dvec3 observer(camera->getPosition());
+    // An abandoned placement releases its slot only at a bounded timeout.
+    // Do not wait on a still-running CPU loader from an ordinary frame.
+    if(m->state==AppearanceState::Searching && m->seconds-m->eventStarted>=appearanceTimeout)
+    { failEvent("No six loaded/reachable supports before appearance timeout; waiting for the next event.");return; }
+    if(automaticEvents && m->motion.ready() && m->seconds-m->visibleSince>=minimumEventLifetime)
+    {
+        const auto local=(m->asset.boundsMin+m->asset.boundsMax)*(.5f*m->scale);
+        const auto centre=m->motion.position()+glm::dvec3(m->motion.rotation()*local);
+        const auto delta=centre-observer;
+        const auto direction=glm::dvec3(camera->getDirection());
+        const auto length=glm::length(direction);
+        // Match the renderer's conservative envelope for articulated legs.
+        const double retirementRadius=m->modelRadius*1.5;
+        const double quietRange=(std::max)(double(retirementDistance),
+            colossusAudio?double((std::max)(presenceRange,impactRange)):0.0)+retirementRadius;
+        // Conservative: the entire actor is behind the camera and outside
+        // both sound ranges. Never pop a visible/nearby creature to meet a timer.
+        if(length>.001 && glm::length(delta)>quietRange && glm::dot(delta,direction/length)<-retirementRadius)
+        { clearActor();m->schedule.finish();return; }
+    }
     glm::vec3 wind(3,0,1);
     if(auto* environment=EnduranceBiomeEffectsComponent::active()) wind=environment->airVelocity();
     // Begin the small asynchronous sound bank while the model is loading.
@@ -218,17 +316,17 @@ void EnduranceWorldEventsComponent::update()
         if(!m->loading.valid() || m->loading.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
         auto loaded=m->loading.get();
         if(!loaded.ready)
-        { m->error=loaded.error.empty()?"Colossus loading was cancelled.":loaded.error;m->state=AppearanceState::Failed;return; }
+        { failEvent(loaded.error.empty()?"Colossus loading was cancelled.":loaded.error);return; }
         m->asset=std::move(loaded.rig);
         const float modelHeight=m->asset.boundsMax.y-m->asset.boundsMin.y;
         if(modelHeight<=1e-5f)
-        { m->error="Baked colossus has invalid height.";m->state=AppearanceState::Failed;return; }
+        { failEvent("Baked colossus has invalid height.");return; }
         m->scale=m->worldHeight/modelHeight;
         const auto half=(m->asset.boundsMax-m->asset.boundsMin)*.5f;
         m->modelRadius=double(glm::length(half))*m->scale;
         std::array<glm::dvec3,LegCount> bind;
         if(!bindFootLocations(m->asset,{},0,m->scale,bind,m->settings.footSpread))
-        { m->error="Cannot read colossus foot recipe.";m->state=AppearanceState::Failed;return; }
+        { failEvent("Cannot read colossus foot recipe.");return; }
         m->footprintRadius=0;
         for(const auto& foot:bind)
             m->footprintRadius=(std::max)(m->footprintRadius,std::hypot(foot.x,foot.z));
@@ -239,7 +337,8 @@ void EnduranceWorldEventsComponent::update()
                                       130.0f,1.0f,600.0f);
         if(!m->renderer.initialize(m->pc,std::move(loaded.engine),m->asset.boundsMin,m->asset.boundsMax,
                                   glm::mix(m->asset.params.rockLow,m->asset.params.rockHigh,.58f),m->error))
-        { m->state=AppearanceState::Failed;return; }
+        { failEvent(m->error);return; }
+        m->assetReady=true;m->loadedHeight=m->worldHeight;
         m->state=AppearanceState::Searching;
     }
     auto* terrain=ProceduralTerrainComponent::active();
@@ -268,7 +367,7 @@ void EnduranceWorldEventsComponent::update()
             for(std::size_t i=0;i<LegCount;++i) contacts[i]=contact(result.hits[i]);
             if(m->motion.initialize(m->asset,m->candidate.centre,m->candidate.yaw,m->scale,contacts,m->settings,m->lastPlacementError))
             {
-                m->resident=true;m->nextResidency=0;m->state=AppearanceState::Walking;
+                m->resident=true;m->nextResidency=0;m->state=AppearanceState::Walking;m->visibleSince=m->seconds;
                 m->renderer.setTransform(m->motion.position(),m->motion.rotation(),m->scale);
                 m->renderer.setPose(m->motion.pose().global);
                 m->renderer.setVisible(true);
@@ -288,7 +387,7 @@ void EnduranceWorldEventsComponent::update()
 
     if(!m->motion.ready())
     {
-        if(m->seconds<appearanceDelay || m->queryPurpose!=QueryPurpose::None || m->seconds<m->nextSearch) return;
+        if((!m->forced && m->seconds-m->eventStarted<appearanceDelay) || m->queryPurpose!=QueryPurpose::None || m->seconds<m->nextSearch) return;
         const double observerTravel=std::hypot(observer.x-m->searchObserver.x,observer.z-m->searchObserver.z);
         if(m->nextCandidate>=m->candidates.size() || observerTravel>m->worldHeight*.25)
         {
@@ -385,7 +484,13 @@ void EnduranceWorldEventsComponent::onGUI()
 {
     ImGui::TextUnformatted("World appearance events / Stone colossus");
     ImGui::Checkbox("Enable events",&enabled);
+    ImGui::Checkbox("Automatic events",&automaticEvents);
+    ImGui::Text("Next event: %.1f s%s",secondsUntilNextEvent(),
+        m->schedule.active()!=EnduranceEvents::Kind::None?" (waiting for active event to finish)":"");
     ImGui::Checkbox("Stone colossus",&colossusEnabled);
+    ImGui::TextUnformatted("Lunar meteor shower: asset preparation only; runtime not enabled.");
+    if(ImGui::Button("Force colossus now (debug)")) forceColossus();
+    if(ImGui::Button("Cancel current event (debug)")) cancelEvent();
     ImGui::Checkbox("Foot impacts and camera shake",&impactEffects);
     ImGui::Checkbox("Colossus spatial audio",&colossusAudio);
     ImGui::Text("State: %s",stateName(m->state));
@@ -407,6 +512,12 @@ void EnduranceWorldEventsComponent::onGUI()
         ImGui::Text("Loaded supports: %s",m->resident?"yes":"no (frozen)");
     }
     ImGui::TextWrapped("Settings below apply at the next appearance. Contacts only use already published terrain; no terrain loading is requested.");
+    ImGui::DragFloat("Minimum event interval (s)",&minimumEventInterval,5,1,3600);
+    ImGui::DragFloat("Maximum event interval (s)",&maximumEventInterval,5,1,3600);
+    ImGui::DragFloat("Minimum event lifetime (s)",&minimumEventLifetime,5,10,3600);
+    ImGui::DragFloat("Retirement distance (m)",&retirementDistance,100,1000,100000);
+    ImGui::DragFloat("Appearance search timeout (s)",&appearanceTimeout,5,10,600);
+    ImGui::TextUnformatted("Interval/seed changes apply on Restart event scheduler.");
     ImGui::DragFloat("Height (m)",&colossusHeight,10,100,3000);
     ImGui::DragFloat("Speed (m/s)",&movementSpeed,.1f,0,10);
     ImGui::DragFloat("Stride (m)",&stride,1,1,300);
@@ -424,11 +535,17 @@ void EnduranceWorldEventsComponent::onGUI()
     ImGui::DragFloat("Foot impact gain",&impactGain,.01f,0,2);
     ImGui::DragFloat("Presence range (m)",&presenceRange,100,100,30000);
     ImGui::DragFloat("Impact sound range (m)",&impactRange,100,100,30000);
-    if(ImGui::Button("Restart appearance event")) start();
+    if(ImGui::Button("Restart event scheduler")) start();
 }
 
 void EnduranceWorldEventsComponent::sanitize()
 {
+    minimumEventInterval=bounded(minimumEventInterval,240,1,3600);
+    maximumEventInterval=bounded(maximumEventInterval,360,1,3600);
+    if(minimumEventInterval>maximumEventInterval) std::swap(minimumEventInterval,maximumEventInterval);
+    minimumEventLifetime=bounded(minimumEventLifetime,180,10,3600);
+    retirementDistance=bounded(retirementDistance,4000,1000,100000);
+    appearanceTimeout=bounded(appearanceTimeout,120,10,600);
     colossusHeight=bounded(colossusHeight,1000,100,3000);
     appearanceDelay=bounded(appearanceDelay,8,0,300);
     minimumAppearanceDistance=bounded(minimumAppearanceDistance,2500,0,100000);

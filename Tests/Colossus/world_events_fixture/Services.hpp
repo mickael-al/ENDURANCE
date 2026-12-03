@@ -9,7 +9,7 @@
 #include <glm/gtc/quaternion.hpp>
 struct ptrClass;
 namespace Ge {
-struct Camera { glm::vec3 position{0}; glm::vec3 getPosition() const { return position; } glm::vec3 getDirection() const { return {0,0,-1}; } };
+struct Camera { glm::vec3 position{0},direction{0,0,-1}; glm::vec3 getPosition() const { return position; } glm::vec3 getDirection() const { return direction; } };
 class SoundManager {};
 struct CameraManager { Camera* current=nullptr; Camera* getCurrentCamera() const { return current; } };
 struct Time { float dt=.1f; float getDeltaTime() const { return dt; } };
@@ -62,10 +62,10 @@ namespace EnduranceColossus {
 class ColossusRenderer {
 public:
     bool visible=false,initialized=false;
-    unsigned currentLod=2,poses=0;
+    unsigned currentLod=2,poses=0,initializations=0;
     glm::dvec3 position{0};glm::quat rotation{1,0,0,0};
     bool initialize(const ptrClass*,EngineAsset&& asset,const glm::vec3&,const glm::vec3&,const glm::vec3&,std::string& error) {
-        initialized=!asset.lods[0].vertices.empty();if(!initialized) error="empty fixture renderer";return initialized;
+        ++initializations;initialized=!asset.lods[0].vertices.empty();if(!initialized) error="empty fixture renderer";return initialized;
     }
     bool setPose(const std::vector<glm::mat4>& globals) { ++poses;return globals.size()==20; }
     void setTransform(const glm::dvec3& p,const glm::quat& r,float) { position=p;rotation=r; }

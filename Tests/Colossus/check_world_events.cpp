@@ -112,7 +112,17 @@ void run(const std::filesystem::path& directory)
     requireEvent(settingsCopy.footSpread==.87f && !settingsCopy.colossusAudio && settingsCopy.impactRange==9000,
         "Stance/audio settings not serialized");
     event.colossusFile=path.string();event.start();
-    requireEvent(event.m->state==AppearanceState::Loading && event.m->loading.valid(),"start() did not schedule CPU load");
+    requireEvent(event.m->state==AppearanceState::Scheduled && !event.m->loading.valid() &&
+        event.secondsUntilNextEvent()>=240 && event.secondsUntilNextEvent()<=360,
+        "Start must schedule a random future event without loading assets");
+    const auto countdown=event.secondsUntilNextEvent();ticks(event,10);
+    requireEvent(!event.m->loading.valid() && scene.terrain.submits==0 &&
+        event.secondsUntilNextEvent()<countdown,"Idle scheduling generated terrain/model work");
+    event.automaticEvents=false;
+    const auto pausedCountdown=event.secondsUntilNextEvent();ticks(event,10);
+    requireEvent(event.secondsUntilNextEvent()==pausedCountdown,"Disabled automatic cadence advanced");
+    requireEvent(event.forceColossus(),"Debug force did not bypass the paused schedule");
+    requireEvent(event.m->state==AppearanceState::Loading && event.m->loading.valid(),"Forced event did not schedule CPU load");
     loaded(event);
     requireEvent(event.m->renderer.initialized && !event.m->renderer.visible,"Loading displayed creature before supports");
     requireEvent(scene.terrain.submits==1 && scene.terrain.pending.size()==6 &&
@@ -175,8 +185,35 @@ void run(const std::filesystem::path& directory)
     requireEvent(!event.m->audio && EnduranceColossus::ColossusAudio::live==0,"Audio toggle retained sources");
     event.colossusAudio=true;event.update();
     requireEvent(event.m->audio && EnduranceColossus::ColossusAudio::live==1,"Audio toggle failed to restart bank");
+    // A due automatic event cannot replace a visible actor. Retirement waits
+    // for a quiet rear-hemisphere location, then reuses uploaded geometry/bank.
+    event.automaticEvents=true;scene.terrain.available=false;
+    scene.time.dt=400;event.update();scene.time.dt=.1f;
+    requireEvent(event.m->motion.ready() && event.m->renderer.visible && event.secondsUntilNextEvent()==0,
+        "Due timer replaced an existing near/visible actor");
+    const auto gpuBuilds=event.m->renderer.initializations;
+    auto* cachedAudio=event.m->audio.get();
+    scene.camera.position={-12000,0,12000};scene.camera.direction={-1,0,1};
+    event.update();
+    requireEvent(event.m->state==AppearanceState::Scheduled && !event.m->renderer.visible &&
+        !event.m->motion.ready() && event.m->assetReady && event.m->audio.get()==cachedAudio,
+        "Far unseen actor did not retire into retained resources");
+    event.update();
+    requireEvent(event.m->state==AppearanceState::Searching && !event.m->loading.valid() &&
+        event.m->renderer.initializations==gpuBuilds && event.m->audio.get()==cachedAudio,
+        "Next due appearance redundantly loaded/uploaded cached assets");
+    // Missing placement eventually relinquishes the reservation with cooldown.
+    scene.time.dt=121;event.update();scene.time.dt=.1f;
+    requireEvent(event.m->state==AppearanceState::Scheduled && !event.m->error.empty() &&
+        event.secondsUntilNextEvent()>=240 && event.m->schedule.active()==EnduranceEvents::Kind::None,
+        "Missing terrain left the scheduler permanently reserved");
+    event.automaticEvents=false;scene.terrain.available=true;scene.camera.position={0,0,0};
+    scene.camera.direction={0,0,-1};
+    requireEvent(event.forceColossus(),"Cached debug replay failed");event.update();
+    scene.terrain.deliver(true,-80);event.update();
+    requireEvent(event.m->motion.ready(),"Forced cached appearance failed");
     // Stop while another query is pending must discard the result ownership.
-    for(unsigned i=0;i<20 && event.m->queryPurpose==QueryPurpose::None;++i) event.update();
+    for(unsigned i=0;i<4000 && event.m->queryPurpose==QueryPurpose::None;++i) event.update();
     requireEvent(event.m->queryPurpose==QueryPurpose::Step,"Failed landing was not retryable");
     const auto cancellations=scene.terrain.cancels;
     event.stop();
@@ -184,7 +221,7 @@ void run(const std::filesystem::path& directory)
         event.m->state==AppearanceState::Dormant && EnduranceColossus::ColossusAudio::live==0,"Stop failed to cancel pending scene query");
     // Deterministically pending CPU work is polled without waiting; stop sets
     // its cancellation flag before joining. No GPU/service callback is needed.
-    event.start();loaded(event);event.stop();
+    event.start();event.forceColossus();loaded(event);event.stop();
     event.m->pc=&scene.services;event.m->state=AppearanceState::Loading;activeEvents=&event;
     event.m->cancel=std::make_shared<std::atomic_bool>(false);
     std::promise<LoadedColossus> promised;event.m->loading=promised.get_future();
@@ -195,12 +232,12 @@ void run(const std::filesystem::path& directory)
     event.stop();worker.join();
     requireEvent(cancellation->load() && activeEvents==nullptr,"Stop failed CPU loader cancellation/join");
     // Failure is reported once, not automatically relaunched every frame.
-    event.colossusFile=(directory/"missing.glb").string();event.start();
+    event.colossusFile=(directory/"missing.glb").string();event.start();event.forceColossus();
     for(unsigned i=0;i<2000 && event.m->state==AppearanceState::Loading;++i) {
         event.update();std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    requireEvent(event.m->state==AppearanceState::Failed && !event.m->error.empty(),"Missing GLB did not become a visible failure state");
-    ticks(event,10);requireEvent(event.m->state==AppearanceState::Failed,"Failed loading was silently retried each frame");
+    requireEvent(event.m->state==AppearanceState::Scheduled && !event.m->error.empty() && event.secondsUntilNextEvent()>=240,"Missing GLB did not release its slot with a visible error");
+    ticks(event,10);requireEvent(event.m->state==AppearanceState::Scheduled && !event.m->loading.valid(),"Failed loading was silently retried each frame");
     event.stop();
     std::cout<<"PASS real event director: Factory/JSON, asynchronous GLB load, farthest six-support appearance, stale/missing queries, seabed/embed, freeze/retry and cancellation\n";
 }
