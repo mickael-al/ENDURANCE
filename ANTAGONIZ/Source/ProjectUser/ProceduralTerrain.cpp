@@ -45,6 +45,8 @@ const std::vector<ProceduralTerrain::MeshHandle>& ProceduralTerrainComponent::re
 }
 std::uint64_t ProceduralTerrainComponent::residentSurfaceRevision() const noexcept
 { return m_generator ? m_generator->getCoverageRevision() : 0; }
+unsigned ProceduralTerrainComponent::residentSurfaceVertexBuffer() const noexcept
+{ return m_generator ? m_generator->residentSurfaceVertexBuffer() : 0; }
 const std::string& ProceduralTerrainComponent::residentSurfaceError() const noexcept
 {
     static const std::string empty;

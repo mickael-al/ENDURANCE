@@ -41,6 +41,7 @@ public:
     bool residentSurfaceAvailable(const ProceduralTerrain::ResidentSurfaceQuery& query) const;
     // Borrowed published metadata; invalidated by terrain update or shutdown.
     const std::vector<ProceduralTerrain::MeshHandle>& residentSurfaceMeshes() const noexcept;
+    unsigned residentSurfaceVertexBuffer() const noexcept;
     std::uint64_t residentSurfaceRevision() const noexcept;
     const std::string& residentSurfaceError() const noexcept;
 

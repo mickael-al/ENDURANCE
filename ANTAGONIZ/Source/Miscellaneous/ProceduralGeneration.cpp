@@ -1268,6 +1268,8 @@ const std::string& ProceduralGeneration::residentSurfaceError() const noexcept
     static const std::string empty;
     return m_impl ? m_impl->surfaceSampler.lastError() : empty;
 }
+unsigned ProceduralGeneration::residentSurfaceVertexBuffer() const noexcept
+{ return m_impl && m_impl->active ? m_impl->gpu.vertexBuffer() : 0; }
 
 unsigned int ProceduralGeneration::getObjectInstanceBuffer() const noexcept
 { return m_impl ? m_impl->gpu.objectInstanceBuffer() : 0; }

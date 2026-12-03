@@ -1,14 +1,14 @@
 #pragma once
 
 #include "Behaviour.hpp"
+#include "StoneColossusEvent.hpp"
 #include <memory>
 #include <cstdint>
 #include <string>
 
-// Scene-owned appearance events. The first event is the wandering stone
-// colossus; its actor, contacts and effects have separate, reusable owners.
-// No event may create terrain loading interest on behalf of the player.
-class EnduranceWorldEventsComponent final : public Behaviour
+// A scene owns one scheduler and at most one triggered event. Actors own
+// their own completion rules and do not exist before they are selected.
+class EnduranceWorldEventsComponent final : public Behaviour, public EnduranceColossus::EventSettings
 {
 public:
     EnduranceWorldEventsComponent();
@@ -20,29 +20,26 @@ public:
     void onGUI() override;
     std::string serialize() override;
     void load(std::string data) override;
-    bool forceColossus(); // Debug: bypass cadence, replace the current event.
+    bool forceColossus();
+    bool forceMeteorShower();
     void cancelEvent();
     double secondsUntilNextEvent() const;
 
-    bool enabled=true, colossusEnabled=true, impactEffects=true, colossusAudio=true;
+    bool enabled=true, colossusEnabled=true, meteorShowerEnabled=true;
     bool automaticEvents=true;
     std::uint32_t eventSeed=1163281742u;
     float minimumEventInterval=240.0f, maximumEventInterval=360.0f;
-    float minimumEventLifetime=180.0f, retirementDistance=4000.0f, appearanceTimeout=120.0f;
-    std::string colossusFile="../ENDURANCE/Ressources/Model/Colossus/Baked/stone_colossus.glb";
-    float colossusHeight=1000.0f;
-    float appearanceDelay=8.0f, minimumAppearanceDistance=2500.0f;
-    float movementSpeed=4.0f, stride=60.0f, stepSeconds=6.0f, footLift=35.0f;
-    float footEmbed=20.0f, maximumBodyTiltDegrees=12.0f, bodyCrouch=20.0f, footSpread=.90f;
-    float audioVolume=.85f, presenceGain=.32f, impactGain=.90f;
-    float presenceRange=6000.0f, impactRange=8000.0f;
-    float planningInterval=.5f, residencyInterval=.2f;
-
+    bool meteorEffects=true;
+    float meteorDuration=90.0f, meteorMinimumSize=20.0f, meteorMaximumSize=500.0f;
+    float meteorSpeed=300.0f, meteorSpawnInterval=4.5f;
+    std::string meteorFile1="../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_1.glb";
+    std::string meteorFile2="../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_2.glb";
+    std::string meteorFile3="../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_3.glb";
 private:
     void sanitize();
-    void beginColossus(bool forced);
-    void clearActor();
-    void failEvent(const std::string& error);
+    bool beginEvent(bool colossus,bool forced);
+    bool forceEvent(bool colossus);
+    void clearActive();
     struct Impl;
     std::unique_ptr<Impl> m;
 };

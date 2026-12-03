@@ -131,6 +131,7 @@ public:
     void cancelResidentSurfaceQueries();
     bool residentSurfaceAvailable(const ProceduralTerrain::ResidentSurfaceQuery& query) const;
     const std::vector<ProceduralTerrain::MeshHandle>& residentSurfaceMeshes() const noexcept;
+    unsigned residentSurfaceVertexBuffer() const noexcept;
     const std::string& residentSurfaceError() const noexcept;
     void shutdown() noexcept;
     void prepareRenderer() override;

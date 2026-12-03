@@ -1,0 +1,45 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+struct ptrClass;
+
+namespace EnduranceMeteor
+{
+struct EventSettings
+{
+    std::array<std::string, 3> files{{
+        "../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_1.glb",
+        "../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_2.glb",
+        "../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_3.glb"}};
+    float duration = 90.0f;
+    float minSize = 20.0f, maxSize = 500.0f;
+    float speed = 300.0f, spawnInterval = 4.5f;
+    std::uint32_t seed = 1;
+    bool effects = true;
+};
+
+// Created by the director only when this event is selected. Loading, drawing,
+// terrain queries and effect lifetimes belong to the event, never to its timer.
+class LunarMeteorShowerEvent final
+{
+public:
+    LunarMeteorShowerEvent();
+    ~LunarMeteorShowerEvent();
+    LunarMeteorShowerEvent(const LunarMeteorShowerEvent&) = delete;
+    LunarMeteorShowerEvent& operator=(const LunarMeteorShowerEvent&) = delete;
+    void start(const ptrClass* engine, const EventSettings& settings);
+    void update(float elapsed);
+    void stop();
+    bool finished() const;
+    bool failed() const;
+    const std::string& error() const;
+    void onGUI();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> m;
+};
+}
