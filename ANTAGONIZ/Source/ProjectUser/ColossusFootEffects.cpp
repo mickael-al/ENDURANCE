@@ -73,7 +73,7 @@ bool FootImpactPolicy::accept(const FootImpactEffect& input, const glm::dvec3& l
         burst.lift = .25f;
         burst.spread = .45f;
         burst.speedStrength = .8f * strength;
-        burst.density = .25f; // 20 billows; count never scales with giant size.
+        burst.density = 1.0f; // 80 billows per group (4x); count stays independent of giant size.
         burst.grains = 0;
     }
     return true;
