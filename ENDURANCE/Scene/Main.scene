@@ -58,7 +58,8 @@
       "collisions": [
       ],
       "tags": [
-      ]
+      ],
+      "immutableShadowContent": false
     }
   ],
   "lightData": [
@@ -95,7 +96,9 @@
       "collisions": [
       ],
       "tags": [
-      ]
+      ],
+      "shadowDepthBias": 0.5,
+      "shadowNormalBias": 1.5
     }
   ],
   "soundBufferData": [
@@ -159,6 +162,7 @@
     "tint_saturation": 1.0,
     "tint_contrast": 1.0,
     "oil_painting": false,
-    "oilp_radius": 1
+    "oilp_radius": 1,
+    "oilp_strength": 0.65
   }
 }
