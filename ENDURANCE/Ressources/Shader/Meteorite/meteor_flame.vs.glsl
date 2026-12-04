@@ -31,7 +31,8 @@ void main()
     float tailLength=clamp(diameter*5.0+speed*.45,110.0,5600.0);
     float plume=pow(t,.75);
     vec3 wobble=right*sin(t*19.0-animationTime*5.0+angle)+up*cos(t*25.0-animationTime*6.0+angle);
-    vec3 centre=head.positionAge.xyz+direction*(diameter*.55-tailLength*t);
+    // Start inside the rock so its opaque surface hides the leading quad edges.
+    vec3 centre=head.positionAge.xyz+direction*(diameter*.15-tailLength*t);
     centre+=wobble*diameter*.10*plume;
     // Four crossed planes at 0, pi/4, pi/2 and 3pi/4 share one centreline.
     // Their frame follows the flight direction, never the observing camera.
