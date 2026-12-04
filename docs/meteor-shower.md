@@ -48,6 +48,14 @@ The event loads the supplied files from `ENDURANCE/Ressources/Sound/Event` only 
 | `explosion_debris_short_0.wav`, `_1.wav`, `_2.wav` | Varied short impact detail, overlapping the boom |
 | `gravat_asteroid.wav` | Closer rock/debris aftermath |
 
+The authored impact balance includes a +6.02 dB (x2 PCM amplitude) boost to
+`huge_explosion_asteroid.wav` and x1.2 (+1.58 dB) to the three short debris files.
+Their peaks remain below full scale (0.752 for the boom, at most 0.916 for debris).
+This boosts the actual samples rather than relying on an OpenAL source gain above
+its default maximum, and preserves the existing ranges, loops and source budget.
+`Tools/Audio/amplify_wav.py` is an offline PCM16 gain tool that preserves RIFF
+metadata and refuses clipping; the committed files already contain this boost.
+
 Sound is independent of the **Meteor fire, smoke and impacts** switch and render LOD. Missing sounds produce an audio diagnostic without cancelling the visual event. Cancellation releases voices before their buffers; a completed event releases its audio bank as well.
 
 In **Terrain → World Events → Meteor audio settings apply live**, gains and ranges can be adjusted without restarting the shower:
