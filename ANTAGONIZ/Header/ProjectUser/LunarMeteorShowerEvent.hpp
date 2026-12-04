@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include "MeteorShowerAudio.hpp"
 
 struct ptrClass;
 
@@ -20,6 +21,8 @@ struct EventSettings
     float speed = 600.0f, spawnInterval = 3.0f;
     std::uint32_t seed = 1;
     bool effects = true;
+    bool audio = true;
+    MeteorAudioSettings audioSettings;
 };
 
 // Created by the director only when this event is selected. Loading, drawing,
@@ -33,6 +36,7 @@ public:
     LunarMeteorShowerEvent& operator=(const LunarMeteorShowerEvent&) = delete;
     void start(const ptrClass* engine, const EventSettings& settings);
     void update(float elapsed);
+    void setAudioSettings(bool enabled, const MeteorAudioSettings& settings);
     void stop();
     bool finished() const;
     bool failed() const;

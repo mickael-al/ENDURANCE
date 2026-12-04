@@ -32,20 +32,42 @@ namespace Test
 {
 unsigned rendererStarts=0,effectStarts=0,samplerStarts=0,liveRenderers=0,liveEffects=0,liveSamplers=0;
 unsigned snapshots=0,raySubmits=0,rayPolls=0;
+unsigned audioStarts=0,liveAudio=0,audioUpdates=0,audioImpacts=0;
+std::vector<std::uint64_t> heardImpacts;
 bool missing=false,stale=false,coverage=true,hold=false,rendererFailure=false,effectFailure=false,samplerFailure=false;
 std::vector<EnduranceMeteor::ImpactEffect> impacts;
 std::set<std::uint64_t> seen;
 void require(bool condition,const std::string& message){if(!condition)throw std::runtime_error(message);}
 void reset()
 {
-    require(liveRenderers+liveEffects+liveSamplers==0,"Previous event leaked resource ownership");
+    require(liveRenderers+liveEffects+liveSamplers+liveAudio==0,"Previous event leaked resource ownership");
     rendererStarts=effectStarts=samplerStarts=snapshots=raySubmits=rayPolls=0;
     missing=stale=hold=rendererFailure=effectFailure=samplerFailure=false;coverage=true;
     impacts.clear();seen.clear();
+    audioStarts=audioUpdates=audioImpacts=0;heardImpacts.clear();
 }
 }
 namespace EnduranceMeteor
 {
+struct MeteorShowerAudio::Impl { float tail=0;unsigned flights=0;MeteorAudioDiagnostics stats; };
+MeteorShowerAudio::MeteorShowerAudio(Ge::SoundManager*,const std::string&):m(std::make_unique<Impl>())
+{ ++Test::audioStarts;++Test::liveAudio; }
+MeteorShowerAudio::~MeteorShowerAudio(){--Test::liveAudio;}
+void MeteorShowerAudio::update(float dt,const Instance* rocks,std::size_t count,const glm::dvec3&,const glm::vec3&)
+{
+    ++Test::audioUpdates;m->tail=(std::max)(0.0f,m->tail-dt);m->flights=0;
+    for(std::size_t i=0;i<count;++i)if(rocks[i].id&&rocks[i].airborne)++m->flights;
+}
+bool MeteorShowerAudio::impact(const Impact& hit)
+{
+    Test::require(Test::audioUpdates>0,"Impact delivered before listener update");
+    Test::require(std::find(Test::heardImpacts.begin(),Test::heardImpacts.end(),hit.id)==Test::heardImpacts.end(),"Audio impact duplicated");
+    Test::heardImpacts.push_back(hit.id);++Test::audioImpacts;m->tail=25;return true;
+}
+void MeteorShowerAudio::clear(){m->tail=0;m->flights=0;}
+bool MeteorShowerAudio::active()const{return m->tail>0||m->flights>0;}
+const MeteorAudioDiagnostics& MeteorShowerAudio::diagnostics()const{return m->stats;}
+
 struct MeteorShowerRenderer::Impl
 {
     bool ready=false;
@@ -156,11 +178,11 @@ namespace
 {
 struct Fixture
 {
-    Ge::Camera camera;Ge::CameraManager cameras;Ge::RenderingEngine renderer;ptrClass engine;
+    Ge::Camera camera;Ge::CameraManager cameras;Ge::RenderingEngine renderer;Ge::SoundManager sound;ptrClass engine;
     ProceduralTerrainComponent terrain;
     Fixture()
     {
-        cameras.current=&camera;engine={&cameras,&renderer};ProceduralTerrainComponent::current=&terrain;
+        cameras.current=&camera;engine={&cameras,&renderer,&sound};ProceduralTerrainComponent::current=&terrain;
         ProceduralTerrain::MeshHandle mesh;mesh.slot=1;mesh.vertexCount=3;mesh.extent=512;mesh.baseChunkCoordinate={0,-1,0};
         terrain.meshes.push_back(mesh);
     }
@@ -179,7 +201,7 @@ void drain(LunarMeteorShowerEvent& event)
 {
     for(unsigned i=0;i<2000&&!event.finished();++i)event.update(.1f);
     Test::require(event.finished()&&!event.failed(),"Finite meteor event failed to drain: "+event.error());
-    Test::require(Test::liveRenderers+Test::liveEffects+Test::liveSamplers==0,"Completed event retained callbacks or ray buffers");
+    Test::require(Test::liveRenderers+Test::liveEffects+Test::liveSamplers+Test::liveAudio==0,"Completed event retained presentation resources");
 }
 void run(const std::filesystem::path& repository)
 {
@@ -188,9 +210,11 @@ void run(const std::filesystem::path& repository)
     Test::reset();
     LunarMeteorShowerEvent event;
     for(unsigned i=0;i<10;++i)event.update(1);
-    Test::require(event.m->state==State::Dormant&&!event.m->loading.valid()&&Test::rendererStarts+Test::effectStarts+Test::samplerStarts+Test::raySubmits==0,
+    event.setAudioSettings(true,{});
+    Test::require(event.m->state==State::Dormant&&!event.m->loading.valid()&&Test::rendererStarts+Test::effectStarts+Test::samplerStarts+Test::raySubmits+Test::audioStarts==0,
         "Dormant event loaded resources or performed work");
     event.start(&scene.engine,settings);
+    Test::require(Test::audioStarts==1&&Test::audioUpdates==0,"Audio did not prewarm only after trigger");
     Test::require(event.m->state==State::Loading&&event.m->loading.valid()&&Test::rendererStarts==0,"start did not defer GPU upload until CPU load completed");
     load(event);Test::require(!event.failed(),event.error());
     Test::require(event.m->motion.settings().maximumDiameter==1000 &&
@@ -221,6 +245,7 @@ void run(const std::filesystem::path& repository)
     Test::require(event.finished()&&!event.failed(),"Valid shower never finished");
     Test::require(variants.size()==3&&peak>=3&&sawSpin,"Three rotating simultaneous model variants not exercised");
     Test::require(sawSettled&&!Test::impacts.empty()&&event.m->impacts==Test::impacts.size(),"Impacts/half-buried settled models missing");
+    Test::require(Test::audioImpacts==event.m->impacts&&Test::liveAudio==0,"Audio contacts missing or completed event retained sources");
     for(const auto& impact:Test::impacts)Test::require(std::abs(impact.position.y)<.001,"Impact used embedded centre instead of ground surface");
     Test::require(Test::liveRenderers+Test::liveEffects+Test::liveSamplers==0,"Duration completion leaked callbacks");
     const auto oldSnapshots=Test::snapshots,oldSubmits=Test::raySubmits;
@@ -230,12 +255,23 @@ void run(const std::filesystem::path& repository)
     event.stop();Test::reset();settings.duration=10;settings.effects=false;
     event.start(&scene.engine,settings);load(event);Test::require(!event.failed(),event.error());
     drain(event);Test::require(event.m->accepted>0&&event.m->impacts>0&&Test::snapshots>0&&Test::effectStarts==0,"Disabling effects disabled geometry or still created particles");
+    Test::require(Test::audioImpacts>0,"Visual effect toggle disabled audio");
+
+    event.stop();Test::reset();settings.audio=false;
+    event.start(&scene.engine,settings);load(event);
+    Test::require(Test::audioStarts==0,"Muted event loaded audio resources");
+    event.setAudioSettings(true,{});event.update(.1f);
+    Test::require(Test::audioStarts==1&&Test::audioUpdates>0,"Live audio enable failed");
+    event.setAudioSettings(false,{});
+    Test::require(Test::liveAudio==0,"Live mute retained audio resources");
+    drain(event);settings.audio=true;
 
     for(unsigned mode=0;mode<4;++mode)
     {
         event.stop();Test::reset();settings.effects=true;Test::missing=mode==0;Test::stale=mode==1;Test::coverage=mode!=2;Test::hold=mode==3;
         event.start(&scene.engine,settings);load(event);drain(event);
         Test::require(Test::impacts.empty()&&event.m->impacts==0&&event.m->refused>0,"Missing/stale/unloaded contact produced a phantom impact");
+        Test::require(Test::audioImpacts==0,"Missing terrain produced a phantom sound");
     }
     event.stop();Test::reset();event.start(&scene.engine,settings);load(event);event.update(.1f);
     Test::require(event.m->accepted>0,"Long-frame impact setup did not launch flights");

@@ -77,6 +77,7 @@ struct LunarMeteorShowerEvent::Impl
     std::future<LoadedModels> loading;
     MeteorShowerRenderer renderer;
     MeteorShowerEffects effects;
+    std::unique_ptr<MeteorShowerAudio> audio;
     MeteorTerrainSampler sampler;
     Motion motion;
     ProceduralTerrainComponent* terrain = nullptr;
@@ -101,7 +102,7 @@ struct LunarMeteorShowerEvent::Impl
     void fail(std::string message)
     {
         error = std::move(message); abandonQueries(); sampler.shutdown();
-        motion.clear(); effects.release(); renderer.release();
+        audio.reset(); motion.clear(); effects.release(); renderer.release();
         state = State::Failed;
     }
 };
@@ -125,6 +126,7 @@ void LunarMeteorShowerEvent::start(const ptrClass* engine, const EventSettings& 
     m->rays.reserve(MaxWave);
     m->cancel = std::make_shared<std::atomic_bool>(false);
     m->state = State::Loading;
+    setAudioSettings(settings.audio, settings.audioSettings);
     try
     {
         const auto files = settings.files;
@@ -148,6 +150,18 @@ void LunarMeteorShowerEvent::start(const ptrClass* engine, const EventSettings& 
         });
     }
     catch(const std::exception& e) { m->fail(e.what()); }
+}
+
+void LunarMeteorShowerEvent::setAudioSettings(bool enabled, const MeteorAudioSettings& settings)
+{
+    m->settings.audio = enabled;
+    m->settings.audioSettings = settings;
+    if(!enabled) { m->audio.reset(); return; }
+    if(m->state == State::Dormant || finished() || !m->engine || !m->engine->soundManager) return;
+    // Prewarm only after this event is triggered, alongside model loading.
+    if(!m->audio) m->audio = std::make_unique<MeteorShowerAudio>(m->engine->soundManager,
+        resourcePath("../ENDURANCE/Ressources/Sound/Event"));
+    m->audio->settings = settings;
 }
 
 void LunarMeteorShowerEvent::update(float elapsed)
@@ -273,12 +287,23 @@ void LunarMeteorShowerEvent::update(float elapsed)
         if(!terrain || !meteorSurfaceAvailable(terrain->residentSurfaceMeshes(), impact.position))
         { m->motion.discard(impact.id); ++m->refused; continue; }
         ++m->impacts;
-        if(camera && m->effectsReady && frameImpactCount < frameImpacts.size())
+        if(camera && frameImpactCount < frameImpacts.size())
             frameImpacts[frameImpactCount++] = impact;
     }
 
     const auto& instances = m->motion.instances();
     m->renderer.setInstances(instances.data(), instances.size());
+    if(m->audio)
+    {
+        if(camera)
+        {
+            // Audio uses every flight, independently of particle budgets/LOD.
+            // Update listener and old tails before delivering fresh contacts.
+            m->audio->update(elapsed, instances.data(), instances.size(), observer, camera->getDirection());
+            for(std::size_t i = 0; i < frameImpactCount; ++i) m->audio->impact(frameImpacts[i]);
+        }
+        else m->audio->clear();
+    }
     if(m->effectsReady)
     {
         std::size_t count = 0;
@@ -307,10 +332,11 @@ void LunarMeteorShowerEvent::update(float elapsed)
         }
     }
     if(!m->motion.emitting()) m->state = State::Draining;
-    if(m->motion.finished() && (!m->effectsReady || !m->effects.active()))
+    if(m->motion.finished() && (!m->effectsReady || !m->effects.active()) &&
+        (!m->audio || !m->audio->active()))
     {
         m->abandonQueries(); m->sampler.shutdown();
-        m->effects.release(); m->renderer.release();
+        m->audio.reset(); m->effects.release(); m->renderer.release();
         m->state = State::Finished;
     }
 }
@@ -318,6 +344,7 @@ void LunarMeteorShowerEvent::update(float elapsed)
 void LunarMeteorShowerEvent::stop()
 {
     if(!m) return;
+    m->audio.reset();
     if(m->cancel) m->cancel->store(true);
     if(m->loading.valid()) m->loading.wait(); // The worker never calls GL or scene services.
     m->sampler.shutdown(); m->effects.release(); m->renderer.release();
@@ -345,6 +372,13 @@ void LunarMeteorShowerEvent::onGUI()
             const auto effects = m->effects.stats();
             ImGui::Text("Effects: %u fire heads, %u smoke knots, %u impact clouds",
                 effects.flights, effects.smokeKnots, effects.impacts);
+        }
+        if(m->audio)
+        {
+            const auto& audio = m->audio->diagnostics();
+            ImGui::Text("Meteor audio: %u / 7 clips | %u flight loops | %u impact voices%s",
+                audio.readyClips, audio.activeFlights, audio.activeImpacts, audio.loading ? " (loading)" : "");
+            if(!audio.warning.empty()) ImGui::TextWrapped("Audio: %s", audio.warning.c_str());
         }
     }
 }

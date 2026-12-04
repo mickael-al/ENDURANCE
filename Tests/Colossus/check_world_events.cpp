@@ -126,6 +126,19 @@ void run(const std::filesystem::path& directory)
     settingsCopy.load(roundTrip.serialize());
     requireEvent(settingsCopy.meteorMinimumSize==900 && settingsCopy.meteorMaximumSize==1000,
         "Kilometre-scale shower bounds did not survive serialization");
+    requireEvent(event.meteorAudio && event.meteorAudioVolume==.85f && event.meteorFlightRange==12000 &&
+        event.meteorImpactRange==24000 && event.meteorRubbleRange==4000 && event.meteorDopplerScale==.15f,
+        "Meteor audio defaults missing for existing scenes");
+    roundTrip.load("{\"meteorAudio\":false,\"meteorAudioVolume\":0.6,\"meteorFlightGain\":0.4,\"meteorImpactGain\":0.8,\"meteorRubbleGain\":0.3,\"meteorFlightRange\":9000,\"meteorImpactRange\":18000,\"meteorRubbleRange\":2000,\"meteorDopplerScale\":0.2}");
+    settingsCopy.load(roundTrip.serialize());
+    requireEvent(!settingsCopy.meteorAudio && settingsCopy.meteorAudioVolume==.6f && settingsCopy.meteorFlightGain==.4f &&
+        settingsCopy.meteorImpactGain==.8f && settingsCopy.meteorRubbleGain==.3f && settingsCopy.meteorFlightRange==9000 &&
+        settingsCopy.meteorImpactRange==18000 && settingsCopy.meteorRubbleRange==2000 && settingsCopy.meteorDopplerScale==.2f,
+        "Meteor audio settings did not round-trip");
+    roundTrip.load("{\"meteorAudioVolume\":10,\"meteorFlightGain\":-2,\"meteorImpactGain\":10,\"meteorRubbleGain\":-1,\"meteorFlightRange\":-2,\"meteorImpactRange\":200000,\"meteorDopplerScale\":-2}");
+    requireEvent(roundTrip.meteorAudioVolume==1 && roundTrip.meteorFlightGain==0 && roundTrip.meteorImpactGain==2 &&
+        roundTrip.meteorRubbleGain==0 && roundTrip.meteorFlightRange==100 && roundTrip.meteorImpactRange==100000 &&
+        roundTrip.meteorDopplerScale==0,"Invalid meteor audio values escaped sanitization");
     event.colossusFile=path.string();event.start();
     requireEvent(event.m->started && !event.m->colossus && !event.m->meteor &&
         event.secondsUntilNextEvent()>=240 && event.secondsUntilNextEvent()<=360,
@@ -239,6 +252,16 @@ void run(const std::filesystem::path& directory)
         event.m->meteor->settings.speed==600 && event.m->meteor->settings.spawnInterval==3 &&
         event.m->meteor->settings.duration==10 && event.m->meteor->settings.files[2]==event.meteorFile3,
         "Meteor configuration was not forwarded");
+    requireEvent(event.m->meteor->settings.audio && event.m->meteor->settings.audioSettings.flightRange==12000 &&
+        event.m->meteor->settings.audioSettings.impactRange==24000 && event.m->meteor->settings.audioSettings.dopplerVelocityScale==.15f,
+        "Meteor audio configuration was not forwarded at launch");
+    event.meteorAudioVolume=.4f;event.meteorFlightRange=8000;event.meteorDopplerScale=.1f;
+    event.meteorAudio=false;event.update();
+    requireEvent(!event.m->meteor->settings.audio && event.m->meteor->settings.audioSettings.volume==.4f &&
+        event.m->meteor->settings.audioSettings.flightRange==8000 && event.m->meteor->settings.audioSettings.dopplerVelocityScale==.1f,
+        "Meteor audio toggle/gain/range/Doppler did not propagate live");
+    event.meteorAudio=true;event.update();
+    requireEvent(event.m->meteor->settings.audio,"Meteor audio failed to re-enable live");
     const auto firstSeed=event.m->meteor->settings.seed;
     ticks(event,101);
     requireEvent(!event.m->meteor && !event.m->colossus && EnduranceMeteor::LunarMeteorShowerEvent::live==0,

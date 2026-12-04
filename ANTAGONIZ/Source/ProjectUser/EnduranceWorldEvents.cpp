@@ -19,7 +19,9 @@ REGISTER(Behaviour,EnduranceWorldEventsComponent,enabled,colossusEnabled,impactE
     colossusAudio,audioVolume,presenceGain,impactGain,presenceRange,impactRange,
     automaticEvents,eventSeed,minimumEventInterval,maximumEventInterval,minimumEventLifetime,retirementDistance,appearanceTimeout,
     meteorShowerEnabled,meteorEffects,meteorDuration,meteorMinimumSize,meteorMaximumSize,meteorSpeed,meteorSpawnInterval,
-    meteorFile1,meteorFile2,meteorFile3);
+    meteorFile1,meteorFile2,meteorFile3,
+    meteorAudio,meteorAudioVolume,meteorFlightGain,meteorImpactGain,meteorRubbleGain,
+    meteorFlightRange,meteorImpactRange,meteorRubbleRange,meteorDopplerScale);
 
 namespace
 {
@@ -28,6 +30,19 @@ float eventBounded(float value,float fallback,float minimum,float maximum)
 {
     std::uint32_t bits=0;std::memcpy(&bits,&value,sizeof bits);
     return (bits&0x7f800000u)==0x7f800000u ? fallback : std::clamp(value,minimum,maximum);
+}
+EnduranceMeteor::MeteorAudioSettings meteorAudioOptions(const EnduranceWorldEventsComponent& event)
+{
+    EnduranceMeteor::MeteorAudioSettings settings;
+    settings.volume=eventBounded(event.meteorAudioVolume,settings.volume,0,1);
+    settings.flightGain=eventBounded(event.meteorFlightGain,settings.flightGain,0,2);
+    settings.impactGain=eventBounded(event.meteorImpactGain,settings.impactGain,0,2);
+    settings.rubbleGain=eventBounded(event.meteorRubbleGain,settings.rubbleGain,0,2);
+    settings.flightRange=eventBounded(event.meteorFlightRange,settings.flightRange,100,100000);
+    settings.impactRange=eventBounded(event.meteorImpactRange,settings.impactRange,100,100000);
+    settings.rubbleRange=eventBounded(event.meteorRubbleRange,settings.rubbleRange,100,100000);
+    settings.dopplerVelocityScale=eventBounded(event.meteorDopplerScale,settings.dopplerVelocityScale,0,1);
+    return settings;
 }
 EnduranceEvents::Weights availableEvents(bool colossus,bool meteor)
 {
@@ -95,6 +110,7 @@ bool EnduranceWorldEventsComponent::beginEvent(bool colossus,bool forced)
         settings.duration=meteorDuration;settings.minSize=meteorMinimumSize;settings.maxSize=meteorMaximumSize;
         settings.speed=meteorSpeed;settings.spawnInterval=meteorSpawnInterval;settings.effects=meteorEffects;
         settings.seed=eventSeed^(m->sequence*0x9e3779b9u);
+        settings.audio=meteorAudio;settings.audioSettings=meteorAudioOptions(*this);
         m->meteor=std::make_unique<EnduranceMeteor::LunarMeteorShowerEvent>();
         m->meteor->start(m->pc,settings);
         if(!m->meteor->failed()) return true;
@@ -154,6 +170,7 @@ void EnduranceWorldEventsComponent::update()
     }
     else if(m->meteor)
     {
+        m->meteor->setAudioSettings(meteorAudio,meteorAudioOptions(*this));
         m->meteor->update(elapsed);
         finished=m->meteor->finished();failed=m->meteor->failed();
         if(finished) m->error=m->meteor->error();
@@ -187,6 +204,17 @@ void EnduranceWorldEventsComponent::onGUI()
     ImGui::DragFloat("Meteor maximum size (m)",&meteorMaximumSize,1,20,1000);
     ImGui::DragFloat("Meteor speed (m/s)",&meteorSpeed,5,50,1500);
     ImGui::DragFloat("Meteor spawn interval (s)",&meteorSpawnInterval,.1f,1,30);
+    ImGui::TextUnformatted("Meteor audio settings apply live:");
+    ImGui::Checkbox("Meteor spatial audio",&meteorAudio);
+    ImGui::DragFloat("Meteor audio gain",&meteorAudioVolume,.01f,0,1);
+    ImGui::DragFloat("Meteor flight gain",&meteorFlightGain,.01f,0,2);
+    ImGui::DragFloat("Meteor impact gain",&meteorImpactGain,.01f,0,2);
+    ImGui::DragFloat("Meteor rubble gain",&meteorRubbleGain,.01f,0,2);
+    ImGui::DragFloat("Maximum flight sound range (m)",&meteorFlightRange,100,100,100000);
+    ImGui::DragFloat("Maximum impact sound range (m)",&meteorImpactRange,100,100,100000);
+    ImGui::DragFloat("Maximum rubble sound range (m)",&meteorRubbleRange,100,100,100000);
+    ImGui::DragFloat("Meteor Doppler velocity scale",&meteorDopplerScale,.01f,0,1);
+    ImGui::TextUnformatted("Ranges scale with fragment size and fade to silence; Doppler 0 disables the pitch shift.");
     ImGui::TextUnformatted("Colossus settings apply at the next appearance:");
     ImGui::Checkbox("Foot impacts and camera shake",&impactEffects);
     ImGui::Checkbox("Colossus spatial audio",&colossusAudio);
@@ -224,6 +252,11 @@ void EnduranceWorldEventsComponent::sanitize()
     if(meteorMinimumSize>meteorMaximumSize) std::swap(meteorMinimumSize,meteorMaximumSize);
     meteorSpeed=eventBounded(meteorSpeed,600,50,1500);
     meteorSpawnInterval=eventBounded(meteorSpawnInterval,3.0f,1,30);
+    const auto audio=meteorAudioOptions(*this);
+    meteorAudioVolume=audio.volume;meteorFlightGain=audio.flightGain;meteorImpactGain=audio.impactGain;
+    meteorRubbleGain=audio.rubbleGain;meteorFlightRange=audio.flightRange;
+    meteorImpactRange=audio.impactRange;meteorRubbleRange=audio.rubbleRange;
+    meteorDopplerScale=audio.dopplerVelocityScale;
 }
 std::string EnduranceWorldEventsComponent::serialize() { sanitize();return JS::serializeStruct(*this); }
 void EnduranceWorldEventsComponent::load(std::string data)

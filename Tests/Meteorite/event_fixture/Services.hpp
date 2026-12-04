@@ -4,15 +4,18 @@
 #include <vector>
 namespace Ge
 {
-struct Camera { glm::vec3 position{0,100,0};glm::vec3 getPosition()const{return position;} };
+struct Camera { glm::vec3 position{0,100,0};glm::vec3 getPosition()const{return position;}
+    glm::vec3 getDirection()const{return {0,0,-1};} };
 struct CameraManager { Camera* current=nullptr;Camera* getCurrentCamera()const{return current;} };
 struct RenderingEngine {};
+class SoundManager {};
 class CameraRelativeModelFrame {};
 }
 struct ptrClass
 {
     Ge::CameraManager* cameraManager=nullptr;
     Ge::RenderingEngine* renderingEngine=nullptr;
+    Ge::SoundManager* soundManager=nullptr;
 };
 class ProceduralTerrainComponent
 {
