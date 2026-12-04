@@ -31,9 +31,9 @@ void main()
     vec3 wobble=right*sin(t*19.0-uTime*5.0+angle)+up*cos(t*25.0-uTime*6.0+angle);
     vec3 centre=head.positionAge.xyz+direction*(diameter*.55-tailLength*t);
     centre+=wobble*diameter*.10*plume;
-    if(strand>0)centre+=(right*cos(angle)+up*sin(angle))*diameter*.24*smoothstep(0,.1,t)*(1.0-t);
+    if(strand>0)centre+=(right*cos(angle)+up*sin(angle))*diameter*.24*smoothstep(0.0,.1,t)*(1.0-t);
     vec3 widthAxis=meteorUnit(cross(direction,-centre),right);
-    float width=diameter*(strand==0?.58:.22)*pow(1.0-t,1.15)*smoothstep(0,.035,t);
+    float width=diameter*(strand==0?.58:.22)*pow(1.0-t,1.15)*smoothstep(0.0,.035,t);
     width*=1.0+.12*sin(t*35.0-uTime*9.0+angle);
     vec3 viewCentre=mat3(ubc.view)*centre;
     float pixelRadius=max(-viewCentre.z,0.0)*uInvResolution.y/max(abs(ubc.proj[1][1]),.001);

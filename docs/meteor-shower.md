@@ -63,7 +63,7 @@ Terrain publication changes are validated against the meshes actually intersecti
 - `bash Tests/Meteorite/check_event.sh`: real event wrapper, real motion and real GLBs with narrow rendering/query service fixtures, including dormant behavior, loading, missing terrain/camera, cancellation and long frames.
 - `python3 Tests/Meteorite/check_terrain.py [--fast-math]`: actual GPU nearest-hit queries, oblique obstacles, distant coordinates, stale publication, cancellation and budgets.
 - `python3 Tests/Meteorite/check_renderer.py [--fast-math]`: actual instancing/shaders, nine buckets, 64 instances in one batch, culling, shadows, cleanup and equivalent rendering at distant coordinates.
-- `python3 Tests/Meteorite/check_effects.py [--fast-math] [--capture-dir PATH]`: actual GPU effects, state restoration, depth, camera impulses and drainage, with native image captures.
+- `python3 Tests/Meteorite/check_effects.py [--fast-math] [--capture-dir PATH]`: floating-literal portability guard (NVIDIA C1101), actual GPU effects, state restoration, depth, camera impulses and drainage, with native image captures.
 - `bash Tests/Colossus/check_world_events.sh`: director and extracted colossus lifecycle regressions.
 
 Headless rendering uses Mesa. These checks do not replace a Windows game playtest or measure the frame cost on the target GPU.

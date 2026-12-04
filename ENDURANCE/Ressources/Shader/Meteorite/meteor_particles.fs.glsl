@@ -29,12 +29,15 @@ void main()
     if(fs_in.kind==1u)
         {
         float n=noise(p*10.0+fs_in.variation*7.0);
-        coverage=exp(-pow((r-.78+(n-.5)*.10)/.12,2.0))*(1.0-smoothstep(.91,1.0,r))*mix(.2,1.0,n);
+        // Squaring explicitly also handles the negative side of the ring.
+        float ringDistance=(r-.78+(n-.5)*.10)/.12;
+        coverage=exp(-ringDistance*ringDistance)*(1.0-smoothstep(.91,1.0,r))*mix(.2,1.0,n);
     }
     else if(fs_in.kind==4u)
     {
         float n=noise(p*9.0+fs_in.variation*7.0);
-        coverage=exp(-pow((r-.78+(n-.5)*.045)/.16,2.0))*(1.0-smoothstep(.92,1.0,r))*mix(.55,1.0,n);
+        float ringDistance=(r-.78+(n-.5)*.045)/.16;
+        coverage=exp(-ringDistance*ringDistance)*(1.0-smoothstep(.92,1.0,r))*mix(.55,1.0,n);
     }
     else if(fs_in.kind==2u)
         {
@@ -69,6 +72,6 @@ void main()
         geAtmSample(gl_FragCoord.xy*uInvResolution,fs_in.cameraDistance,scattering,transmission);
         vec3 color=max(fs_in.color.rgb*daylight,vec3(0))*transmission;
         if(uAtmosphereActive)color+=geAtmSaturate(scattering,geAtmArt.y);
-        o_FragColor=vec4(color,clamp(alpha,0,.8));
+        o_FragColor=vec4(color,clamp(alpha,0.0,.8));
     }
 }

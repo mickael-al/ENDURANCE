@@ -47,15 +47,15 @@ void main()
         float curl=diameter*.18*(1.0-exp(-age));
         local+=right*(sin(turn+age*.8)-sin(turn))*curl+forward*(cos(turn+age*.6)-cos(turn))*curl;
         radius=diameter*mix(.26,.95,1.0-exp(-age*.45))*mix(.65,1.05,variation);
-        alpha=.26*(1.0-smoothstep(.35,1.0,phase))*smoothstep(0,.08,age);
-        color=mix(vec3(.055,.042,.032),vec3(.025,.027,.03),smoothstep(0,.6,age));
+        alpha=.26*(1.0-smoothstep(.35,1.0,phase))*smoothstep(0.0,.08,age);
+        color=mix(vec3(.055,.042,.032),vec3(.025,.027,.03),smoothstep(0.0,.6,age));
     }
     else if(id==0u)
     {
         kind=1u;
         radius=diameter*(.28+3.4*(1.0-exp(-time*1.6)));
         alpha=(1.0-smoothstep(.015,.38,time))*.45;
-        color=mix(vec3(2.2,.9,.16),vec3(.5,.08,.008),clamp(time*3.0,0,1));
+        color=mix(vec3(2.2,.9,.16),vec3(.5,.08,.008),clamp(time*3.0,0.0,1.0));
         local=normal*diameter*.022;
     }
     else if(id==1u)
@@ -72,7 +72,7 @@ void main()
         local=launch*diameter*.55*time+normal*(-diameter*.30*time*time);
         radius=diameter*mix(.007,.023,variation)*(1.0-smoothstep(1.0,3.8,time));
         alpha=(1.0-smoothstep(.7,3.8,time));
-        color=mix(vec3(3.0,1.5,.25),vec3(1.2,.12,.01),clamp(time/3.0,0,1));
+        color=mix(vec3(3.0,1.5,.25),vec3(1.2,.12,.01),clamp(time/3.0,0.0,1.0));
     }
     else if(id==18u)
     {
@@ -80,7 +80,7 @@ void main()
         // billows into one expanding circular shock rather than loose dots.
         kind=4u;radius=diameter*(.25+3.4*(1.0-exp(-time*1.6)));
         local=normal*diameter*.035;
-        alpha=.62*(1.0-smoothstep(.35,4.5,time))*smoothstep(0,.04,age);
+        alpha=.62*(1.0-smoothstep(.35,4.5,time))*smoothstep(0.0,.04,age);
         color=vec3(.18,.15,.115);
     }
     else
@@ -95,7 +95,7 @@ void main()
             local+=normal*diameter*(.12+time*.72)*level;
             local+=radial*sin(turn+time*.65)*diameter*.10;
             radius=diameter*mix(.30,.85,1.0-exp(-time*.9))*mix(.78,1.13,variation);
-            alpha=mix(.58,.78,variation)*(1.0-smoothstep(.40,1.0,phase))*smoothstep(0,.025,age);
+            alpha=mix(.58,.78,variation)*(1.0-smoothstep(.40,1.0,phase))*smoothstep(0.0,.025,age);
             color=mix(vec3(.032,.030,.028),vec3(.12,.10,.08),variation);
         }
         else
@@ -105,9 +105,9 @@ void main()
             float launchIntegral=(1.0-exp(-time*1.4))/1.4;
             local=radial*diameter*(.35+mix(2.4,2.9,variation)*launchIntegral);
             local+=normal*diameter*(.09+time*.10);
-            local+=radial*sin(turn+time*.8)*diameter*.12*smoothstep(0,.5,time);
+            local+=radial*sin(turn+time*.8)*diameter*.12*smoothstep(0.0,.5,time);
             radius=diameter*mix(.25,.95,1.0-exp(-time*.9))*mix(.8,1.15,variation);
-            alpha=mix(.52,.72,variation)*(1.0-smoothstep(.30,1.0,phase))*smoothstep(0,.025,age);
+            alpha=mix(.52,.72,variation)*(1.0-smoothstep(.30,1.0,phase))*smoothstep(0.0,.025,age);
             color=mix(vec3(.12,.095,.07),vec3(.31,.255,.19),variation);
         }
         local+=source.windDiameter.xyz*.45;

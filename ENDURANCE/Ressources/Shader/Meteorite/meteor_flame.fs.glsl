@@ -30,7 +30,7 @@ void main()
     float tendril=mix(.4,1.0,n)*mix(.7,1.0,detail);
     float core=exp(-side*side*15.0)*(1.0-smoothstep(.03,.5,t));
     float flame=pow(1.0-t,1.1)*edge*tendril;
-    flame*=smoothstep(0,.018,t);
+    flame*=smoothstep(0.0,.018,t);
     if(t>.4)flame*=smoothstep(.20,.65,n+.12*sin(t*90.0-uTime*12.0));
     float brightness=fs_in.strength*(fs_in.strand<.5?1.0:.5);
     float soft=1.0;
