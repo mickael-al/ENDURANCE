@@ -16,6 +16,9 @@ struct CameraImpact
     float strength = 1.0f;
     float frequency = 3.2f;
     std::uint32_t seed = 1;
+    // Applied after the legacy strength limit; 1 preserves existing effects.
+    // The total offset limit scales with the strongest contributing multiplier.
+    float intensityMultiplier = 1.0f;
 };
 
 struct CameraEffectOffset
@@ -30,7 +33,7 @@ struct CameraEffectOffset
 class CameraEffects
 {
 public:
-    static constexpr std::size_t MaxImpacts = 8;
+    static constexpr std::size_t MaxImpacts = 16;
     bool emitImpact(const CameraImpact& impact);
     void advance(float seconds);
     CameraEffectOffset sample(const glm::dvec3& listener,

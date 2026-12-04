@@ -64,6 +64,45 @@ int main()
     require(glm::length(slow.sample({}, identity).rotation - fast.sample({}, identity).rotation) < 1.e-6f,
         "Shake depends on frame cadence");
 
+    // A meteor's gain must double the visible response even when its size
+    // already saturates the legacy strength cap. No effect on other callers.
+    CameraImpact strong;
+    strong.radius = 70000;
+    strong.duration = 18.4f;
+    strong.strength = 10.0f;
+    CameraEffects baseMeteor, amplifiedMeteor;
+    require(baseMeteor.emitImpact(strong), "Base meteor refused");
+    strong.intensityMultiplier = 2.0f;
+    require(amplifiedMeteor.emitImpact(strong), "Amplified meteor refused");
+    baseMeteor.advance(.25f); amplifiedMeteor.advance(.25f);
+    const auto baseMotion = baseMeteor.sample({}, identity);
+    const auto amplifiedMotion = amplifiedMeteor.sample({}, identity);
+    require(glm::length(amplifiedMotion.translation - 2.0f * baseMotion.translation) < 1.e-7f &&
+        glm::length(glm::eulerAngles(amplifiedMotion.rotation) - 2.0f * glm::eulerAngles(baseMotion.rotation)) < 1.e-6f,
+        "Meteor multiplier was lost to the original strength/offset limits");
+    require(amount(amplifiedMeteor.sample(glm::dvec3(50000, 0, 0), identity)) > 0 &&
+        amount(amplifiedMeteor.sample(glm::dvec3(70000, 0, 0), identity)) == 0,
+        "Long-range meteor radius was truncated or leaked past its boundary");
+    baseMeteor.advance(13.0f); amplifiedMeteor.advance(13.0f);
+    require(amplifiedMeteor.liveCount() == 1 && amount(amplifiedMeteor.sample({}, identity)) > 0,
+        "Long meteor shake was cut at the former 12-second cap");
+    amplifiedMeteor.advance(6.0f);
+    require(amplifiedMeteor.liveCount() == 0, "Long meteor shake did not drain");
+    CameraEffects amplifiedPool;
+    for (unsigned i = 0; i < CameraEffects::MaxImpacts; ++i)
+        require(amplifiedPool.emitImpact(strong), "Amplified pool rejected available slot");
+    require(!amplifiedPool.emitImpact(strong), "Amplified pool exceeded its bound");
+    amplifiedPool.advance(.1f);
+    const auto amplifiedCombined = amplifiedPool.sample({}, identity);
+    require(glm::length(amplifiedCombined.translation) <= .05001f &&
+        glm::length(glm::eulerAngles(amplifiedCombined.rotation)) <= .05237f &&
+        glm::length(amplifiedCombined.translation) > .025f,
+        "Amplified overlap did not use the bounded doubled offset cap");
+    CameraEffects invalidGain;
+    for (float gain : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
+            std::numeric_limits<float>::quiet_NaN()})
+    { strong.intensityMultiplier = gain; require(!invalidGain.emitImpact(strong), "Invalid multiplier accepted"); }
+
     using namespace EnduranceColossus;
     FootImpactPolicy policy;
     FootImpactEffect step;

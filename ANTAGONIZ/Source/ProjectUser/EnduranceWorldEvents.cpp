@@ -183,8 +183,8 @@ void EnduranceWorldEventsComponent::onGUI()
     ImGui::TextUnformatted("Meteor settings apply at the next shower:");
     ImGui::Checkbox("Meteor fire, smoke and impacts",&meteorEffects);
     ImGui::DragFloat("Meteor shower duration (s)",&meteorDuration,1,10,600);
-    ImGui::DragFloat("Meteor minimum size (m)",&meteorMinimumSize,1,20,500);
-    ImGui::DragFloat("Meteor maximum size (m)",&meteorMaximumSize,1,20,500);
+    ImGui::DragFloat("Meteor minimum size (m)",&meteorMinimumSize,1,20,1000);
+    ImGui::DragFloat("Meteor maximum size (m)",&meteorMaximumSize,1,20,1000);
     ImGui::DragFloat("Meteor speed (m/s)",&meteorSpeed,5,50,1500);
     ImGui::DragFloat("Meteor spawn interval (s)",&meteorSpawnInterval,.1f,1,30);
     ImGui::TextUnformatted("Colossus settings apply at the next appearance:");
@@ -219,11 +219,11 @@ void EnduranceWorldEventsComponent::sanitize()
     maximumEventInterval=eventBounded(maximumEventInterval,360,1,3600);
     if(minimumEventInterval>maximumEventInterval) std::swap(minimumEventInterval,maximumEventInterval);
     meteorDuration=eventBounded(meteorDuration,90,10,600);
-    meteorMinimumSize=eventBounded(meteorMinimumSize,20,20,500);
-    meteorMaximumSize=eventBounded(meteorMaximumSize,500,20,500);
+    meteorMinimumSize=eventBounded(meteorMinimumSize,20,20,1000);
+    meteorMaximumSize=eventBounded(meteorMaximumSize,1000,20,1000);
     if(meteorMinimumSize>meteorMaximumSize) std::swap(meteorMinimumSize,meteorMaximumSize);
-    meteorSpeed=eventBounded(meteorSpeed,300,50,1500);
-    meteorSpawnInterval=eventBounded(meteorSpawnInterval,4.5f,1,30);
+    meteorSpeed=eventBounded(meteorSpeed,600,50,1500);
+    meteorSpawnInterval=eventBounded(meteorSpawnInterval,3.0f,1,30);
 }
 std::string EnduranceWorldEventsComponent::serialize() { sanitize();return JS::serializeStruct(*this); }
 void EnduranceWorldEventsComponent::load(std::string data)

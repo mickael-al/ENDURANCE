@@ -8,23 +8,24 @@
 
 namespace EnduranceMeteor
 {
-constexpr std::size_t MaxMeteors = 64;
+constexpr std::size_t MaxMeteors = 96;
 constexpr std::size_t VariantCount = 3;
 constexpr std::size_t MaxWave = 4;
 
 struct MotionSettings
 {
     float duration = 90.0f;          // Emission interval; flights finish afterwards.
-    float waveInterval = 4.5f;
-    float minimumDiameter = 20.0f, maximumDiameter = 500.0f;
-    float minimumSpeed = 320.0f, maximumSpeed = 520.0f;
+    float waveInterval = 3.0f;
+    float minimumDiameter = 20.0f, maximumDiameter = 1000.0f;
+    float minimumSpeed = 540.0f, maximumSpeed = 660.0f;
     float minimumDistance = 400.0f, spawnRadius = 4500.0f;
     float launchHeight = 3500.0f, maximumRayDistance = 30000.0f;
-    float planTimeout = 8.0f, settleSeconds = .45f, fadeSeconds = 12.0f;
+    float planTimeout = 8.0f, fadeSeconds = 12.0f;
 };
 
 // Both geometry and motion use bounds-centred models, scaled by the authored
-// longest extent. A landed centre on the surface buries half of that extent.
+// longest extent. The centre follows the incoming ray into the surface, then
+// stops there, burying half the bounds without a separate vertical settling phase.
 struct Instance
 {
     std::uint64_t id = 0;
@@ -42,7 +43,7 @@ struct SpawnPlan
     unsigned variant = 0;
     glm::dvec3 rayOrigin{0};
     glm::vec3 direction{0, -1, 0};
-    float maxDistance = 0, diameter = 20, speed = 400;
+    float maxDistance = 0, diameter = 20, speed = 600;
     std::uint32_t seed = 1;
 };
 struct GroundContact
@@ -95,11 +96,11 @@ private:
     {
         SpawnPlan plan;
         GroundContact contact;
-        glm::dvec3 from{0}, firstContactCentre{0};
+        glm::dvec3 from{0}, impactPosition{0};
         glm::quat initial{1, 0, 0, 0}, landingRotation{1, 0, 0, 0};
         glm::vec3 spinAxis{0, 1, 0};
         float spinSpeed = 0;
-        double requestedAt = 0, launchedAt = 0, flightSeconds = 0;
+        double requestedAt = 0, launchedAt = 0, flightSeconds = 0, contactSeconds = 0;
         bool pending = false, impacted = false;
     };
     float randomUnit();

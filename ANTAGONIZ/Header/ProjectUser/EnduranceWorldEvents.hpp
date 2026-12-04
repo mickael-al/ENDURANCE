@@ -30,8 +30,8 @@ public:
     std::uint32_t eventSeed=1163281742u;
     float minimumEventInterval=240.0f, maximumEventInterval=360.0f;
     bool meteorEffects=true;
-    float meteorDuration=90.0f, meteorMinimumSize=20.0f, meteorMaximumSize=500.0f;
-    float meteorSpeed=300.0f, meteorSpawnInterval=4.5f;
+    float meteorDuration=90.0f, meteorMinimumSize=20.0f, meteorMaximumSize=1000.0f;
+    float meteorSpeed=600.0f, meteorSpawnInterval=3.0f;
     std::string meteorFile1="../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_1.glb";
     std::string meteorFile2="../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_2.glb";
     std::string meteorFile3="../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_3.glb";

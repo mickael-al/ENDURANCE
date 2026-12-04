@@ -193,6 +193,10 @@ void run(const std::filesystem::path& repository)
     event.start(&scene.engine,settings);
     Test::require(event.m->state==State::Loading&&event.m->loading.valid()&&Test::rendererStarts==0,"start did not defer GPU upload until CPU load completed");
     load(event);Test::require(!event.failed(),event.error());
+    Test::require(event.m->motion.settings().maximumDiameter==1000 &&
+        event.m->motion.settings().minimumSpeed==540 && event.m->motion.settings().maximumSpeed==660 &&
+        event.m->motion.settings().waveInterval==settings.spawnInterval,
+        "Event settings were not passed to motion at the revised size/speed");
     Test::require(Test::rendererStarts==1&&Test::effectStarts==1&&Test::samplerStarts==1,"Active event setup did not initialize exactly once");
     std::set<unsigned> variants;unsigned peak=0;bool sawSettled=false,sawSpin=false;
     std::array<glm::quat,MaxMeteors> oldRotation{};std::array<std::uint64_t,MaxMeteors> oldId{};
@@ -203,7 +207,7 @@ void run(const std::filesystem::path& repository)
         {
             const auto& instance=slots[i];if(!instance.id)continue;
             ++alive;variants.insert(instance.variant);
-            Test::require(instance.diameter>=20&&instance.diameter<=500,"Model diameter escaped user bounds");
+            Test::require(instance.diameter>=20&&instance.diameter<=settings.maxSize,"Model diameter escaped user bounds");
             if(instance.airborne)
             {
                 Test::require(glm::dot(glm::normalize(instance.velocity),event.m->motion.direction())>.9999f,"Meteors do not share radiant direction");

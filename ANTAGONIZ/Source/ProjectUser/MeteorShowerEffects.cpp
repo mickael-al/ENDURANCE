@@ -20,7 +20,7 @@
 namespace
 {
 constexpr char ShaderRoot[]="../ENDURANCE/Ressources/Shader/Meteorite/";
-constexpr unsigned FlameSegments=24, FlameStrands=5;
+constexpr unsigned FlameSegments=24, FlameStrands=4;
 bool finite(float v) { std::uint32_t bits;std::memcpy(&bits,&v,sizeof bits);return (bits&0x7f800000u)!=0x7f800000u; }
 bool finite(double v) { std::uint64_t bits;std::memcpy(&bits,&v,sizeof bits);return (bits&0x7ff0000000000000ull)!=0x7ff0000000000000ull; }
 bool finite(glm::dvec3 v) {return finite(v.x)&&finite(v.y)&&finite(v.z);}
@@ -136,7 +136,7 @@ struct MeteorShowerEffects::Impl
  std::array<Cloud,MaxSmokeKnots> smoke{};
  std::array<Cloud,MaxImpacts> blasts{};
  std::array<std::uint64_t,MaxImpacts*4> impactIds{};
- unsigned nextImpactId=0;
+ unsigned nextImpactId=0, nextSmokeSlot=0;
  std::array<GpuRecord,MaxFlights+MaxSmokeKnots+MaxImpacts> upload{};
  std::array<std::pair<double,unsigned>,MaxSmokeKnots+MaxImpacts> order{};
  glm::dvec3 windDisplacement{0},listener{0};
@@ -161,7 +161,7 @@ struct MeteorShowerEffects::Impl
  }
  void clear()
  {
-  registration(false);heads={};smoke={};blasts={};impactIds={};nextImpactId=0;
+  registration(false);heads={};smoke={};blasts={};impactIds={};nextImpactId=0;nextSmokeSlot=0;
   windDisplacement=glm::dvec3(0);seconds=0;stats.flights=stats.smokeKnots=stats.impacts=0;
  }
  void release()
@@ -182,18 +182,17 @@ struct MeteorShowerEffects::Impl
   // with translucent quads. This bounds both CPU admission and overdraw.
   const double distance=glm::length(position-listener);
   if(distance>18000.0 || double(head.diameter)/std::max(distance,1.0)<.0008)return;
-  auto* slot=&smoke.front();
-  for(auto& cloud:smoke) if(cloud.age<0){slot=&cloud;break;}
-  if(slot->age>=0)
-  {
-   slot=&*std::max_element(smoke.begin(),smoke.end(),[](const Cloud& a,const Cloud& b){return a.age/a.life<b.age/b.life;});
-   if(slot->age/slot->life<.7f){++stats.dropped;return;}
-  }
+  // Keep the full authored lifetime even under pressure. The expanded fixed
+  // pool drops new knots rather than visibly removing an existing smoke trail.
+  if(stats.smokeKnots>=MaxSmokeKnots){++stats.dropped;return;}
+  while(smoke[nextSmokeSlot].age>=0)nextSmokeSlot=(nextSmokeSlot+1)%MaxSmokeKnots;
+  auto* slot=&smoke[nextSmokeSlot];nextSmokeSlot=(nextSmokeSlot+1)%MaxSmokeKnots;
+  ++stats.smokeKnots;
   const float d=head.diameter;
   slot->position=position-glm::dvec3(unit(head.velocity,{0,-1,0}))*double(d*.2f);
   slot->birthWind=windDisplacement;slot->direction=-unit(head.velocity,{0,-1,0});
   slot->velocity=-head.velocity*.055f;
-  slot->age=0;slot->life=std::clamp(3.0f+d*.012f,3.0f,9.0f);
+  slot->age=0;slot->life=3.0f*std::clamp(3.0f+d*.012f,3.0f,9.0f);
   slot->diameter=d;slot->strength=head.strength;
   slot->seed=hash(std::uint32_t(head.id)^std::uint32_t(++stats.emittedSmoke));
  }
@@ -307,7 +306,7 @@ void MeteorShowerEffects::update(float seconds,const FlightEmitter* flights,std:
  if(!m->particles)return;
  const float dt=bound(seconds,0,30,0);if(finite(listener))m->listener=listener;
  m->seconds+=dt;m->windDisplacement+=glm::dvec3(limit(wind,150.f))*double(dt);
- for(auto& cloud:m->smoke)if(cloud.age>=0){cloud.age+=dt;if(cloud.age>=cloud.life)cloud.age=-1;}
+ for(auto& cloud:m->smoke)if(cloud.age>=0){cloud.age+=dt;if(cloud.age>=cloud.life){cloud.age=-1;--m->stats.smokeKnots;}}
  for(auto& cloud:m->blasts)if(cloud.age>=0){cloud.age+=dt;if(cloud.age>=cloud.life)cloud.age=-1;}
  for(auto& head:m->heads)head.seen=false;
  count=flights?std::min(count,std::size_t(MaxFlights)):0;
@@ -315,7 +314,7 @@ void MeteorShowerEffects::update(float seconds,const FlightEmitter* flights,std:
  {
   FlightEmitter value=flights[i];
   if(!value.id||!finite(value.position)||!finite(value.velocity))continue;
-  value.diameter=bound(value.diameter,20,500,20);value.strength=bound(value.strength,0,2,1);value.velocity=limit(value.velocity,3000);
+  value.diameter=bound(value.diameter,20,1000,20);value.strength=bound(value.strength,0,2,1);value.velocity=limit(value.velocity,3000);
   if(value.strength<=0||glm::length(value.velocity)<1)continue;
   Impl::Head* slot=nullptr;
   for(auto& head:m->heads)if(head.value.id==value.id){slot=&head;break;}
@@ -344,11 +343,12 @@ bool MeteorShowerEffects::impact(const ImpactEffect& source,const glm::dvec3& li
  if(!m->particles||!source.id||!finite(source.position)||!finite(listener))return false;
  for(auto id:m->impactIds)if(id==source.id)return false;
  m->impactIds[m->nextImpactId++%m->impactIds.size()]=source.id;
- const float diameter=bound(source.diameter,20,500,20),strength=bound(source.strength,0,2,1);
+ const float diameter=bound(source.diameter,20,1000,20),strength=bound(source.strength,0,2,1);
  const double distance=glm::length(source.position-listener);
  Endurance::CameraImpact shake;
- shake.position=source.position;shake.radius=std::clamp(1800.f+diameter*22.f,2000.f,12800.f);
- shake.duration=2.2f+diameter*.007f;shake.strength=(.7f+std::sqrt(diameter/20.f)*.6f)*strength;
+ shake.position=source.position;shake.radius=3.f*std::clamp(1800.f+diameter*22.f,2000.f,23800.f);
+ shake.duration=2.f*(2.2f+diameter*.007f);shake.strength=(.7f+std::sqrt(diameter/20.f)*.6f)*strength;
+ shake.intensityMultiplier=2.f;
  shake.frequency=std::clamp(5.f-diameter*.006f,1.7f,5.f);shake.seed=source.seed;
  bool admitted=Endurance::sceneCameraEffects().emitImpact(shake);
  if(distance>18000.0||strength<=0)return admitted;

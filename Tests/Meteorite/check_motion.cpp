@@ -47,8 +47,9 @@ int main()
     {
         assert(plans[i].id==other[i].id && plans[i].variant==other[i].variant);
         assert(plans[i].diameter==other[i].diameter && plans[i].speed==other[i].speed);
-        assert(plans[i].rayOrigin==other[i].rayOrigin && plans[i].direction==direction);
-        assert(plans[i].variant<3 && plans[i].diameter>=20 && plans[i].diameter<=500);
+        assert(plans[i].rayOrigin==other[i].rayOrigin && plans[i].direction==other[i].direction);
+        assert(glm::dot(plans[i].direction,direction)>.99999f);
+        assert(plans[i].variant<3 && plans[i].diameter>=20 && plans[i].diameter<=1000);
         assert(plans[i].rayOrigin.y>=4999.999);
         assert(a.resolvePlan(plans[i].id,floorHit(plans[i])));
         assert(!a.resolvePlan(plans[i].id,floorHit(plans[i])));
@@ -83,24 +84,46 @@ int main()
     assert(!absent.resolvePlan(plans[0].id,wrong));
     assert(!absent.takeImpact(impact));
 
-    // Hit only once at the authoritative first ray surface, then half burial.
+    // Hit once at the first rotated-bounds contact, penetrate on the original
+    // trajectory, then stop dead at half burial (never a vertical settling lerp).
     Motion single;
     const std::array<glm::vec3,VariantCount> shapes{{{.5f,.2f,.3f},{.5f,.2f,.3f},{.5f,.2f,.3f}}};
     auto singleSettings=shortSettings(); singleSettings.duration=30;
+    singleSettings.minimumDiameter=singleSettings.maximumDiameter=1000;
     single.start(singleSettings,7,direction,shapes);
     assert(single.makePlans({},5000,plans,1)==1);
     const auto hit=floorHit(plans[0]);
     assert(single.resolvePlan(plans[0].id,hit));
     const double flight=glm::length(hit.position-plans[0].rayOrigin)/plans[0].speed;
-    single.update(float(flight-.01));
+    assert(plans[0].diameter==1000 && close(first(single).position,plans[0].rayOrigin));
+    const double approach=-glm::dot(glm::dvec3(direction),glm::dvec3(hit.normal));
+    const double contactBound=glm::length(shapes[plans[0].variant])*plans[0].diameter/(plans[0].speed*approach);
+    single.update(float(flight-contactBound-.01));
     assert(!single.takeImpact(impact) && first(single).airborne);
-    single.update(.011f);
-    assert(single.takeImpact(impact) && impact.id==plans[0].id && close(impact.position,hit.position));
+    bool hitOnce=false;
+    for(unsigned frame=0;frame<10000 && !hitOnce;++frame)
+    {
+        single.update(.001f);
+        assert(close(first(single).position,plans[0].rayOrigin+glm::dvec3(plans[0].direction)*
+            (double(plans[0].speed)*single.elapsed()),.001));
+        hitOnce=single.takeImpact(impact);
+    }
+    assert(hitOnce && impact.id==plans[0].id && std::abs(impact.position.y)<.001);
+    assert(glm::dot(impact.position-hit.position,glm::dvec3(direction.x,0,direction.z))<0);
     assert(!single.takeImpact(impact) && !first(single).airborne);
     const auto landing=first(single);
     const auto localNormal=glm::conjugate(landing.rotation)*hit.normal;
     const float support=glm::dot(glm::abs(localNormal),shapes[plans[0].variant])*plans[0].diameter;
-    assert(std::abs(landing.position.y-support)<.01);
+    assert(std::abs(landing.position.y-support)<.5); // At most one 1 ms frame of penetration.
+    assert(close(impact.position+glm::dvec3(hit.normal)*double(support),landing.position,.5));
+    assert(glm::length(impact.position-hit.position)>10); // Burst precedes the final centre anchor.
+    assert(single.elapsed()<flight && glm::length(landing.velocity)>399.9f);
+    single.update(.05f);
+    assert(close(first(single).position-landing.position,glm::dvec3(landing.velocity)*.05,.001));
+    assert(std::abs(glm::dot(landing.rotation,first(single).rotation))>.99999f);
+    assert(!single.takeImpact(impact));
+    single.update(float(flight-single.elapsed()+.001));
+    assert(close(first(single).position,hit.position) && first(single).velocity==glm::vec3(0));
     single.update(.5f);
     assert(close(first(single).position,hit.position));
     assert(!single.takeImpact(impact));
@@ -108,6 +131,24 @@ int main()
     assert(first(single).visibility>0 && first(single).visibility<1);
     single.update(2);
     assert(single.finished() && !single.active() && !single.liveCount());
+
+    // A tilted surface must not bend the final approach along its normal.
+    Motion slope; slope.start(singleSettings,8,direction,shapes);
+    slope.makePlans({},5000,plans,1);
+    auto slopeHit=floorHit(plans[0]); slopeHit.normal=glm::normalize(glm::vec3(.3f,1.f,-.2f));
+    assert(slope.resolvePlan(plans[0].id,slopeHit));
+    const double slopeFlight=glm::length(slopeHit.position-plans[0].rayOrigin)/plans[0].speed;
+    slope.update(float(slopeFlight-.05));
+    assert(slope.takeImpact(impact) && !slope.takeImpact(impact));
+    assert(std::abs(glm::dot(impact.position-slopeHit.position,glm::dvec3(slopeHit.normal)))<.001);
+    const auto tangentDirection=glm::dvec3(direction)-glm::dvec3(slopeHit.normal)*
+        glm::dot(glm::dvec3(direction),glm::dvec3(slopeHit.normal));
+    assert(glm::dot(impact.position-slopeHit.position,tangentDirection)<0);
+    const auto remaining=slopeHit.position-first(slope).position;
+    assert(glm::dot(glm::normalize(remaining),glm::dvec3(direction))>.99999);
+    assert(glm::length(first(slope).velocity)>399.9f);
+    slope.update(.06f);
+    assert(close(first(slope).position,slopeHit.position) && first(slope).velocity==glm::vec3(0));
 
     // The total motion is independent of frame subdivisions, including spin.
     Motion coarse,fine;
@@ -171,5 +212,5 @@ int main()
     assert(invalid.elapsed()==0);
     assert(invalid.makePlans({std::numeric_limits<double>::quiet_NaN(),0,0},0,plans,1)==0);
     invalid.clear(); assert(!invalid.active() && !invalid.liveCount() && !invalid.pendingCount());
-    std::cout << "meteor motion: deterministic waves, spin, nearest-contact landing, half burial, lifecycle and bounds passed\n";
+    std::cout << "meteor motion: deterministic waves, spin, first-contact impacts, straight penetration/stop, half burial, lifecycle and bounds passed\n";
 }

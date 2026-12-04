@@ -168,7 +168,7 @@ void run()
  require(!effects.initialize(nullptr),"Accepted missing renderer");
  require(effects.initialize(&f.pointers),effects.error().c_str());
  require(f.renderer.callbacks.empty()&&!effects.active(),"Initialization drew an inactive effect");
- require(effects.stats().bufferBytes<20000,"Unbounded effects GPU memory");
+ require(effects.stats().bufferBytes<90000,"Unbounded effects GPU memory");
  auto render=[&]() {
   f.bind();glClearColor(.10f,.15f,.23f,1);glClear(GL_COLOR_BUFFER_BIT);
   bool depth=true;const auto before=state();const auto calls=effects.stats().drawCalls;
@@ -211,14 +211,58 @@ void run()
  advance(30.f,nullptr,0);render();require(!effects.active()&&f.renderer.callbacks.empty(),"Expired event retained callbacks or clouds");
  // Maximum size/density stays within fixed storage and draw budgets; finite raster.
  std::array<FlightEmitter,48> many;
- for(unsigned i=0;i<many.size();++i){many[i].id=1000+i;many[i].diameter=i%2?500:20;many[i].position={double(i%8)*200-700,600+double(i/8)*150,-6000};many[i].velocity={220,-300,-50};}
+ for(unsigned i=0;i<many.size();++i){many[i].id=1000+i;many[i].diameter=i%2?1000:20;many[i].position={double(i%8)*200-700,600+double(i/8)*150,-6000};many[i].velocity={220,-300,-50};}
  f.camera({0,0,0},{0,100,-6000});
  for(unsigned frame=0;frame<120;++frame){for(auto& meteor:many)meteor.position+=glm::dvec3(meteor.velocity)/60.;advance(1.f/60,many.data(),many.size());}
- require(effects.stats().flights<=48&&effects.stats().smokeKnots<=128,"Flight/smoke pool overflow");
+ require(effects.stats().flights<=MeteorShowerEffects::MaxFlights&&effects.stats().smokeKnots<=MeteorShowerEffects::MaxSmokeKnots,"Flight/smoke pool overflow");
  f.camera({0,0,0},{0,100,-6000});render();Image giant;
  unsigned white=0;for(unsigned i=0;i<giant.rgba.size();i+=4)if(giant.rgba[i]>3.f&&giant.rgba[i+1]>3.f)++white;
  require(white<Fixture::Width*Fixture::Height/3,"Large meteors create opaque whiteout cards");
  if(const char* directory=std::getenv("ENDURANCE_METEOR_EFFECT_PREVIEW"))giant.save((std::string(directory)+"/shower.ppm").c_str());
+ // Small smoke persists beyond its old ~3s lifetime; a 1000m trail survives
+ // for the capped 27s. Saturation must not shorten either authored lifetime.
+ effects.clear();
+ head.id=7001;head.diameter=20;head.position={0,0,-3000};head.velocity={0,-600,0};
+ advance(0,&head,1);require(effects.stats().smokeKnots==1,"Smoke birth missing");
+ advance(9.f,nullptr,0);require(effects.stats().smokeKnots==1,"Small smoke did not live three times longer");
+ advance(1.f,nullptr,0);require(!effects.active(),"Small smoke exceeded its finite lifetime");
+ head.id=7002;head.diameter=1000;advance(0,&head,1);
+ advance(26.f,nullptr,0);require(effects.stats().smokeKnots==1,"Giant trail expired before 27 seconds");
+ advance(1.1f,nullptr,0);require(!effects.active(),"Giant smoke did not drain");
+ // Filling the pool may refuse new knots, but must never recycle living ones.
+ effects.clear();const auto admittedBefore=effects.stats().emittedSmoke;
+ for(auto& meteor:many){meteor.diameter=1000;meteor.position={0,0,-3000};}
+ for(unsigned tick=0;tick<30;++tick)advance(.24f,many.data(),many.size());
+ require(effects.stats().smokeKnots==MeteorShowerEffects::MaxSmokeKnots,"Smoke saturation fixture did not fill the pool");
+ require(effects.stats().emittedSmoke-admittedBefore==MeteorShowerEffects::MaxSmokeKnots,"Saturation recycled live smoke");
+ advance(10.f,nullptr,0);require(effects.stats().smokeKnots==MeteorShowerEffects::MaxSmokeKnots,"Full pool shortened smoke lifetime");
+ advance(30.f,nullptr,0);require(!effects.active(),"Saturated smoke pool did not drain");
+ // Representative default shower: three meteors every3s,600m/s,3500m launch
+ // height. The bounded pool must retain old clouds without starving new ones.
+ effects.clear();
+ const auto droppedBefore=effects.stats().dropped;
+ std::array<FlightEmitter,12> normalShower{};
+ unsigned peakSmoke=0;
+ for(unsigned tick=0;tick<3600;++tick) {
+  if(tick%180==0) for(unsigned j=0;j<3;++j) {
+   const unsigned generation=tick/180*3+j;
+   auto& meteor=normalShower[generation%normalShower.size()];
+   meteor.id=20000+generation;
+   const float u=float((generation*37u)%101u)/100.f;
+   meteor.diameter=20.f*std::pow(50.f,u*u);
+   meteor.position={double(j)*1300-1300,3500,-3500};meteor.velocity={300,-520,0};
+  }
+  std::array<FlightEmitter,12> flying{};unsigned count=0;
+  for(auto& meteor:normalShower) if(meteor.id) {
+   meteor.position+=glm::dvec3(meteor.velocity)/60.;
+   if(meteor.position.y<0)meteor={};else flying[count++]=meteor;
+  }
+  advance(1.f/60,flying.data(),count);peakSmoke=std::max(peakSmoke,effects.stats().smokeKnots);
+ }
+ require(effects.stats().dropped==droppedBefore,"Default shower starves new smoke before old clouds expire");
+ require(peakSmoke<=MeteorShowerEffects::MaxSmokeKnots,"Smoke pool overflow");
+ std::cout<<"Default shower peak smoke knots: "<<peakSmoke<<'\n';
+ effects.clear();
  // The actual upload/draw must preserve sub-metre geometry at1e9m.
  f.camera({0,0,0},{0,0,-1200});
  auto shiftedImpact=[&](glm::dvec3 offset) {
@@ -231,7 +275,7 @@ void run()
  require(discrepancy<.0001f,"Far-world effects lost precise relative coordinates");
  effects.clear();
  for(unsigned i=0;i<64;++i){impact.id=9000+i;effects.impact(impact,{});}
- require(effects.stats().impacts<=16&&Endurance::sceneCameraEffects().liveCount()<=8,"Impact pools exceeded fixed bounds");
+ require(effects.stats().impacts<=16&&Endurance::sceneCameraEffects().liveCount()<=Endurance::CameraEffects::MaxImpacts,"Impact pools exceeded fixed bounds");
  effects.release();effects.release();
  require(f.renderer.callbacks.empty()&&f.pipelines.GetPipelines().empty(),"Event teardown leaked pipelines/callbacks");
  require(effects.initialize(&f.pointers),"Cannot restart effects");require(!effects.active(),"Restart preserved old effects");effects.release();

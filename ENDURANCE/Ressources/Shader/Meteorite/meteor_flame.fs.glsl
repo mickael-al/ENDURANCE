@@ -9,7 +9,6 @@ in VS_OUT
     float strength;
     flat float seed;
     flat float diameter;
-    flat float strand;
 } fs_in;
 layout(binding=0) uniform sampler2D uOpaqueDepth;
 uniform vec2 uInvResolution;
@@ -24,15 +23,17 @@ float noise(vec2 p)
 void main()
 {
     float t=fs_in.uv.x,side=fs_in.uv.y;
-    float n=noise(vec2(t*36.0-uTime*7.0,side*3.0+fs_in.seed*11.0));
-    float detail=noise(vec2(t*78.0-uTime*12.0,side*7.0+fs_in.seed*19.0));
+    float animationTime=uTime*2.0;
+    float n=noise(vec2(t*36.0-animationTime*7.0,side*3.0+fs_in.seed*11.0));
+    float detail=noise(vec2(t*78.0-animationTime*12.0,side*7.0+fs_in.seed*19.0));
     float edge=1.0-smoothstep(.35,.99,abs(side)+(.5-n)*.34);
     float tendril=mix(.4,1.0,n)*mix(.7,1.0,detail);
     float core=exp(-side*side*15.0)*(1.0-smoothstep(.03,.5,t));
     float flame=pow(1.0-t,1.1)*edge*tendril;
     flame*=smoothstep(0.0,.018,t);
-    if(t>.4)flame*=smoothstep(.20,.65,n+.12*sin(t*90.0-uTime*12.0));
-    float brightness=fs_in.strength*(fs_in.strand<.5?1.0:.5);
+    if(t>.4)flame*=smoothstep(.20,.65,n+.12*sin(t*90.0-animationTime*12.0));
+    // Crossed planes overlap; keep their summed light close to the old plume.
+    float brightness=fs_in.strength*.72;
     float soft=1.0;
     ivec2 pixel=clamp(ivec2(gl_FragCoord.xy),ivec2(0),textureSize(uOpaqueDepth,0)-1);
     vec2 opaque=texelFetch(uOpaqueDepth,pixel,0).rg;

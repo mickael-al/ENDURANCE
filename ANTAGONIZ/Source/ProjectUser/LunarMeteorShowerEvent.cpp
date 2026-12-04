@@ -117,10 +117,10 @@ void LunarMeteorShowerEvent::start(const ptrClass* engine, const EventSettings& 
     { m->fail("Meteor shower requires initialized rendering and camera services."); return; }
     auto& settings = m->settings;
     settings.duration = bounded(settings.duration, 90, 10, 600);
-    settings.minSize = bounded(settings.minSize, 20, 20, 500);
-    settings.maxSize = bounded(settings.maxSize, 500, settings.minSize, 500);
-    settings.speed = bounded(settings.speed, 300, 50, 1500);
-    settings.spawnInterval = bounded(settings.spawnInterval, 4.5f, .5f, 30);
+    settings.minSize = bounded(settings.minSize, 20, 20, 1000);
+    settings.maxSize = bounded(settings.maxSize, 1000, settings.minSize, 1000);
+    settings.speed = bounded(settings.speed, 600, 50, 1500);
+    settings.spawnInterval = bounded(settings.spawnInterval, 3.0f, .5f, 30);
     if(!settings.seed) settings.seed = 1;
     m->rays.reserve(MaxWave);
     m->cancel = std::make_shared<std::atomic_bool>(false);

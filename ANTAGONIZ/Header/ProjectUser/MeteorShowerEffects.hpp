@@ -32,7 +32,7 @@ struct ImpactEffect
 class MeteorShowerEffects final
 {
 public:
-    static constexpr unsigned MaxFlights=48, MaxSmokeKnots=128, MaxImpacts=16;
+    static constexpr unsigned MaxFlights=48, MaxSmokeKnots=1024, MaxImpacts=16;
     struct Stats
     {
         unsigned flights=0, smokeKnots=0, impacts=0;

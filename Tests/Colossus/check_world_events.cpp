@@ -100,6 +100,9 @@ void run(const std::filesystem::path& directory)
     std::unique_ptr<Behaviour> registered(Factory<Behaviour>::getInstance().create("EnduranceWorldEventsComponent"));
     requireEvent(bool(registered),"Event component was not registered with engine Factory");
     auto& event=*dynamic_cast<EnduranceWorldEventsComponent*>(registered.get());
+    requireEvent(event.meteorMinimumSize==20 && event.meteorMaximumSize==1000 &&
+        event.meteorSpeed==600 && event.meteorSpawnInterval==3,
+        "Revised shower defaults are missing from the director");
     event.load("{\"colossusHeight\":1000,\"footEmbed\":20,\"planningInterval\":0.5,\"appearanceDelay\":0,\"impactEffects\":false}");
     EnduranceWorldEventsComponent roundTrip;roundTrip.load(event.serialize());
     requireEvent(roundTrip.colossusHeight==1000 && roundTrip.footEmbed==20 &&
@@ -119,6 +122,10 @@ void run(const std::filesystem::path& directory)
     requireEvent(settingsCopy.meteorShowerEnabled && settingsCopy.meteorDuration==75 &&
         settingsCopy.meteorMinimumSize==20 && settingsCopy.meteorMaximumSize==500 && settingsCopy.meteorSpawnInterval==1,
         "Meteor settings were not clamped and serialized");
+    roundTrip.load("{\"meteorMinimumSize\":900,\"meteorMaximumSize\":2000}");
+    settingsCopy.load(roundTrip.serialize());
+    requireEvent(settingsCopy.meteorMinimumSize==900 && settingsCopy.meteorMaximumSize==1000,
+        "Kilometre-scale shower bounds did not survive serialization");
     event.colossusFile=path.string();event.start();
     requireEvent(event.m->started && !event.m->colossus && !event.m->meteor &&
         event.secondsUntilNextEvent()>=240 && event.secondsUntilNextEvent()<=360,
@@ -228,7 +235,8 @@ void run(const std::filesystem::path& directory)
     requireEvent(scene.terrain.cancels==cancellations+1 && !event.m->colossus && event.m->meteor &&
         EnduranceColossus::ColossusAudio::live==0 && EnduranceMeteor::LunarMeteorShowerEvent::live==1,
         "Replacement left the previous event alive");
-    requireEvent(event.m->meteor->settings.minSize==20 && event.m->meteor->settings.maxSize==500 &&
+    requireEvent(event.m->meteor->settings.minSize==20 && event.m->meteor->settings.maxSize==1000 &&
+        event.m->meteor->settings.speed==600 && event.m->meteor->settings.spawnInterval==3 &&
         event.m->meteor->settings.duration==10 && event.m->meteor->settings.files[2]==event.meteorFile3,
         "Meteor configuration was not forwarded");
     const auto firstSeed=event.m->meteor->settings.seed;

@@ -16,8 +16,8 @@ struct EventSettings
         "../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_2.glb",
         "../ENDURANCE/Ressources/Model/Meteorite/Baked/lunar_meteorite_3.glb"}};
     float duration = 90.0f;
-    float minSize = 20.0f, maxSize = 500.0f;
-    float speed = 300.0f, spawnInterval = 4.5f;
+    float minSize = 20.0f, maxSize = 1000.0f;
+    float speed = 600.0f, spawnInterval = 3.0f;
     std::uint32_t seed = 1;
     bool effects = true;
 };

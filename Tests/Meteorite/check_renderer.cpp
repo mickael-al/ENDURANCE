@@ -111,16 +111,16 @@ void run()
         check(bounds.size()==9,"Shadow bounds omitted instances");
         for(auto& bounds:bounds)check(Ge::validShadowCasterBounds(bounds),"Invalid shadow bounds");
     }
-    // Sixty-four fragments still use one instance batch when mesh/LOD agree.
+    // The full fragment pool still uses one instance batch when mesh/LOD agree.
     const auto origin=glm::dvec3(1.e9+.125,-1.e9+.375,1.e9+.625);
     for(unsigned i=0;i<poses.size();++i)
     {poses[i]=poses[0];poses[i].id=100+i;poses[i].variant=0;poses[i].position=origin+glm::dvec3((int(i%8)-4)*10,(int(i/8)-4)*10,-400);}
     renderer.setInstances(poses.data(),poses.size());frame(origin,false);
-    check(renderer.diagnostics().visibleInstances==64&&renderer.diagnostics().opaqueDrawCalls==1,"Repeated mesh was not instanced");
+    check(renderer.diagnostics().visibleInstances==EnduranceMeteor::MaxMeteors&&renderer.diagnostics().opaqueDrawCalls==1,"Repeated mesh was not instanced");
     // Hide one instance, put one behind camera and reject invalid values.
     poses[0].visibility=0;poses[1].position.z=origin.z+400;poses[2].diameter=std::numeric_limits<float>::quiet_NaN();
     renderer.setInstances(poses.data(),poses.size());frame(origin,false);
-    check(renderer.diagnostics().visibleInstances==61,"Visibility/frustum/invalid input filtering failed");
+    check(renderer.diagnostics().visibleInstances==EnduranceMeteor::MaxMeteors-3,"Visibility/frustum/invalid input filtering failed");
     const auto token=pipelines.renderers.back()->shadowContentRevision();renderer.setInstances(poses.data(),poses.size());
     check(pipelines.renderers.back()->shadowContentRevision()==token,"Identical static poses invalidate shadow cache");
     renderer.clear();frame(origin,false);check(renderer.diagnostics().opaqueDrawCalls==0,"Cleared event still draws");
@@ -132,6 +132,6 @@ void run()
 extern "C" int meteor_renderer_tests()
 {
     glewExperimental=GL_TRUE;glewInit();while(glGetError()!=GL_NO_ERROR){}
-    try{run();std::cout<<"PASS native instanced meteor renderer, nine buckets, 64 instances, far precision, culling, shadows, cleanup\n";return 0;}
+    try{run();std::cout<<"PASS native instanced meteor renderer, nine buckets, full instance pool, far precision, culling, shadows, cleanup\n";return 0;}
     catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}
 }

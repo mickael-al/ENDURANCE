@@ -28,8 +28,8 @@ MotionSettings sanitize(MotionSettings s)
     const MotionSettings d;
     s.duration=bounded(s.duration,d.duration,1,600);
     s.waveInterval=bounded(s.waveInterval,d.waveInterval,.3f,30);
-    s.minimumDiameter=bounded(s.minimumDiameter,d.minimumDiameter,20,500);
-    s.maximumDiameter=bounded(s.maximumDiameter,d.maximumDiameter,20,500);
+    s.minimumDiameter=bounded(s.minimumDiameter,d.minimumDiameter,20,1000);
+    s.maximumDiameter=bounded(s.maximumDiameter,d.maximumDiameter,20,1000);
     if(s.minimumDiameter>s.maximumDiameter) std::swap(s.minimumDiameter,s.maximumDiameter);
     s.minimumSpeed=bounded(s.minimumSpeed,d.minimumSpeed,50,2000);
     s.maximumSpeed=bounded(s.maximumSpeed,d.maximumSpeed,50,2000);
@@ -39,7 +39,6 @@ MotionSettings sanitize(MotionSettings s)
     s.launchHeight=bounded(s.launchHeight,d.launchHeight,500,20000);
     s.maximumRayDistance=bounded(s.maximumRayDistance,d.maximumRayDistance,1000,100000);
     s.planTimeout=bounded(s.planTimeout,d.planTimeout,.25f,30);
-    s.settleSeconds=bounded(s.settleSeconds,d.settleSeconds,.1f,3);
     s.fadeSeconds=bounded(s.fadeSeconds,d.fadeSeconds,2,30);
     return s;
 }
@@ -133,11 +132,41 @@ bool Motion::resolvePlan(std::uint64_t id,const GroundContact& input)
         body.contact=input; body.contact.normal=glm::normalize(input.normal);
         if(glm::dot(body.contact.normal,body.plan.direction)>0) body.contact.normal=-body.contact.normal;
         body.flightSeconds=distance/body.plan.speed;
-        body.launchedAt=m_clock; body.landingRotation=rotationAt(body,body.flightSeconds);
-        const auto localNormal=glm::conjugate(body.landingRotation)*body.contact.normal;
-        const float support=glm::dot(glm::abs(localNormal),m_halfExtents[body.plan.variant])*body.plan.diameter;
-        const auto shift=glm::dvec3(body.contact.normal)*double(support);
-        body.from=body.plan.rayOrigin+shift; body.firstContactCentre=body.contact.position+shift;
+        body.launchedAt=m_clock; body.from=body.plan.rayOrigin;
+        const double approach=-glm::dot(direction,glm::dvec3(body.contact.normal));
+        if(approach<=1.e-6) return false;
+        const auto halfExtents=m_halfExtents[body.plan.variant]*body.plan.diameter;
+        auto clearance=[&](double age) {
+            const auto localNormal=glm::conjugate(rotationAt(body,age))*body.contact.normal;
+            const double support=glm::dot(glm::abs(localNormal),halfExtents);
+            return (distance-double(body.plan.speed)*age)*approach-support;
+        };
+        if(clearance(0)<=0) return false; // The launch envelope must start in clear air.
+        // Find first contact with the sampled surface plane once, at launch.
+        // A sphere bound narrows the interval; fixed subdivisions handle spin,
+        // then bisection locates the rotated-bounds contact. No per-frame probe.
+        double low=(std::max)(0.0,(distance-double(glm::length(halfExtents))/approach)/body.plan.speed);
+        double high=body.flightSeconds;
+        const double begin=low,span=high-low;
+        for(unsigned sample=1;sample<=16;++sample)
+        {
+            high=begin+span*double(sample)/16.0;
+            if(clearance(high)<=0) break;
+            low=high;
+        }
+        for(unsigned iteration=0;iteration<24;++iteration)
+        {
+            const double middle=(low+high)*.5;
+            if(clearance(middle)>0) low=middle; else high=middle;
+        }
+        body.contactSeconds=high;
+        body.landingRotation=rotationAt(body,body.contactSeconds);
+        // Put the burst beneath the block at first contact, not at the later
+        // centre anchor. This projects onto the sampled local plane; it is a
+        // bounds/plane approximation, not an additional triangle collision.
+        const auto centreAtContact=body.from+direction*(double(body.plan.speed)*body.contactSeconds);
+        const auto normal=glm::dvec3(body.contact.normal);
+        body.impactPosition=centreAtContact-normal*glm::dot(centreAtContact-body.contact.position,normal);
         auto& instance=m_instances[i]; instance=Instance{};
         instance.id=id; instance.variant=body.plan.variant; instance.diameter=body.plan.diameter;
         instance.position=instance.previousPosition=body.from; instance.rotation=body.initial;
@@ -159,7 +188,7 @@ void Motion::emitImpact(std::size_t index)
         m_impactCount-=m_impactRead; m_impactRead=0;
     }
     if(m_impactCount<MaxMeteors)
-        m_impacts[m_impactCount++]={body.plan.id,body.contact.position,body.contact.normal,
+        m_impacts[m_impactCount++]={body.plan.id,body.impactPosition,body.contact.normal,
             body.plan.direction*body.plan.speed,body.plan.diameter,body.plan.seed};
 }
 
@@ -167,8 +196,8 @@ void Motion::update(float seconds)
 {
     if(!m_active || !finite(seconds) || seconds<0) return;
     m_clock+=double((std::min)(seconds,3600.0f));
-    bool settling=false;
-    double latestSettle=m_settings.duration;
+    bool moving=false;
+    double latestStop=m_settings.duration;
     for(std::size_t i=0;i<MaxMeteors;++i)
     {
         auto& body=m_bodies[i]; auto& instance=m_instances[i];
@@ -176,26 +205,32 @@ void Motion::update(float seconds)
         if(!instance.id) continue;
         instance.previousPosition=instance.position;
         const double age=m_clock-body.launchedAt;
-        latestSettle=(std::max)(latestSettle,body.launchedAt+body.flightSeconds+m_settings.settleSeconds);
+        latestStop=(std::max)(latestStop,body.launchedAt+body.flightSeconds);
+        instance.airborne=age<body.contactSeconds;
+        if(instance.airborne) instance.rotation=rotationAt(body,age);
+        else
+        {
+            emitImpact(i);
+            instance.rotation=body.landingRotation;
+        }
+        // The impact arrests spin and fire at first contact. The centre still
+        // penetrates along the original velocity to half burial, then stops
+        // immediately: no normal-directed shift, easing or post-impact drift.
         if(age<body.flightSeconds)
         {
-            instance.position=glm::mix(body.from,body.firstContactCentre,age/body.flightSeconds);
-            instance.rotation=rotationAt(body,age); instance.heat=1;
-            instance.visibility=ease(float(age/.35)); settling=true;
+            instance.position=glm::mix(body.from,body.contact.position,age/body.flightSeconds);
+            moving=true;
         }
         else
         {
-            emitImpact(i); instance.airborne=false; instance.velocity=glm::vec3(0);
-            instance.rotation=body.landingRotation;
-            const float landedAge=float(age-body.flightSeconds);
-            const float settle=ease(landedAge/m_settings.settleSeconds);
-            instance.position=glm::mix(body.firstContactCentre,body.contact.position,double(settle));
-            instance.heat=1.0f-ease(landedAge/18.0f); instance.visibility=1;
-            settling|=settle<1;
+            instance.position=body.contact.position;
+            instance.velocity=glm::vec3(0);
         }
+        instance.heat=1.0f-ease(float((std::max)(0.0,age-body.contactSeconds)/18.0));
+        instance.visibility=ease(float(age/.35));
     }
-    if(m_clock>=m_settings.duration && !settling && !pendingCount() && m_drainStarted<0)
-        m_drainStarted=(std::min)(m_clock,latestSettle);
+    if(m_clock>=m_settings.duration && !moving && !pendingCount() && m_drainStarted<0)
+        m_drainStarted=(std::min)(m_clock,latestStop);
     if(m_drainStarted>=0)
     {
         const float visibility=1.0f-ease(float((m_clock-m_drainStarted)/m_settings.fadeSeconds));
