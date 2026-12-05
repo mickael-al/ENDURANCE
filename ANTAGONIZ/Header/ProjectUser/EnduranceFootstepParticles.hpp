@@ -19,6 +19,9 @@ struct FootstepBurst
     float initialRadius = .025f, finalRadius = .28f;
     float lift = .25f, spread = .35f; // Metres per second.
     float speedStrength = 1.0f, density = 1.0f;
+    // Scale a recipe for a giant contact without multiplying particle counts.
+    // Character footsteps retain their existing behaviour with both at1.
+    float spatialScale = 1.0f, timeScale = 1.0f;
     unsigned grains = 4;
     bool sliding = false;
 };

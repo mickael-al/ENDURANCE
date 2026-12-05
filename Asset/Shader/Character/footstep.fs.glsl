@@ -8,6 +8,7 @@ in VS_OUT
     float viewDepth;
     flat float variation;
     flat uint grain;
+    flat float softDistance;
 } fs_in;
 layout(binding=0) uniform sampler2D uFootstepOpaqueDepth;
 uniform vec2 uFootstepInvResolution;
@@ -35,7 +36,7 @@ void main()
     if(alpha<.0001) discard;
     ivec2 pixel=clamp(ivec2(gl_FragCoord.xy),ivec2(0),textureSize(uFootstepOpaqueDepth,0)-1);
     vec2 opaque=texelFetch(uFootstepOpaqueDepth,pixel,0).rg;
-    float soft=opaque.y==-2.0?1.0:clamp((-opaque.x-fs_in.viewDepth)/.08,0.0,1.0);
+    float soft=opaque.y==-2.0?1.0:clamp((-opaque.x-fs_in.viewDepth)/max(fs_in.softDistance,.008),0.0,1.0);
     alpha*=soft;
     if(alpha<.0001) discard;
     float daylight=uAtmosphereActive

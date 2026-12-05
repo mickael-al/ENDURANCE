@@ -832,6 +832,7 @@ namespace Ge
 		
         m_gpuFrameProfiler.mark(FrameGpuProfiler::Stage::PostProcess);
 		m_hud->render();
+        m_postProcess->renderScreenFade(m_modelManager->getDefferedQuad());
         m_gpuFrameProfiler.end(m_frameTimingsEnabled, m_frameTimingEpoch);
 		if (transparency)
 		{

@@ -11,6 +11,11 @@
 #include "EnduranceFootstepProfiles.hpp"
 #include "EnduranceFootstepContact.hpp"
 #include "EnduranceParticleWind.hpp"
+#include "EnduranceCameraEffects.hpp"
+#include "EnduranceCharacterHazards.hpp"
+#include "EnduranceCharacterRecovery.hpp"
+#include "EnduranceCharacterRagdoll.hpp"
+#include "PostProcess.hpp"
 #include "Engine.hpp"
 #include "PointeurClass.hpp"
 #include "GraphicsDataMisc.hpp"
@@ -41,6 +46,7 @@
 
 REGISTER(Behaviour, EnduranceCharacterComponent, enabled, hairPhysics, clothPhysics,
     preciseRendering,
+    failureEnabled, checkpointDelay, failureFadeOut, failureFadeIn, ragdollRecoveryLead,
     characterAudio, soundEffectRoot, characterVolume, footstepVolume, characterVoiceVolume,
     movementEnabled, footstepParticles, footstepDensity, footstepBiomeOverride, maximumRunSpeed, accelerationSeconds, jumpHeight, airTurnRateDegrees, airTurnAcceleration,
     speedTrail, speedTrailLifetime, speedTrailLength, speedTrailWidth, speedTrailIntensity,
@@ -119,6 +125,7 @@ struct EnduranceCharacterComponent::Impl
         EnduranceCharacter::LocomotionState previous, published;
         EnduranceCharacter::LocomotionSettings settings;
         glm::vec3 resetPosition{0.0f}, cameraOffset{0.0f, 0.0f, 3.0f};
+        glm::vec3 resetForward{0, 0, 1};
         glm::quat cameraRotation{1.0f, 0.0f, 0.0f, 0.0f}, checkedCameraRotation{1.0f, 0.0f, 0.0f, 0.0f};
         glm::quat previousCameraRotation{1.0f, 0.0f, 0.0f, 0.0f};
         glm::vec3 previousCameraOrigin{0.0f};
@@ -129,6 +136,8 @@ struct EnduranceCharacterComponent::Impl
         bool cameraChecked = false;
         std::uint64_t resetRevision = 0;
         bool enabled = false, reset = false, findGround = true;
+        bool frozen = false, launchPending = false;
+        glm::vec3 launchVelocity{0}, publishedLaunchVelocity{0};
         std::chrono::steady_clock::time_point publishedAt = std::chrono::steady_clock::now();
     };
     const ptrClass* pc = nullptr;
@@ -140,6 +149,15 @@ struct EnduranceCharacterComponent::Impl
     Ge::CharacterTaskToken motionTask;
     EnduranceCharacter::CharacterAnimation animation;
     EnduranceCharacter::LocomotionPose locomotionPose;
+    EnduranceCharacter::CharacterRecovery recovery;
+    EnduranceCharacter::RagdollPose ragdoll;
+    glm::vec3 ragdollImpulse{0};
+    glm::vec3 sampledLaunchImpulse{0};
+    std::uint64_t seenLaunch = 0;
+    bool ragdollLaunchPending = false;
+    float ragdollBlend = 0, shockGrace = 0;
+    float ragdollRecoveryDuration = .45f;
+    bool ragdollRecovering = false;
     std::unique_ptr<EnduranceFootstepParticles> footsteps;
     std::unique_ptr<EnduranceCharacterAudio::Player> audio;
     std::unique_ptr<EnduranceSpeedTrail> speedTrail;
@@ -214,6 +232,7 @@ void EnduranceCharacterComponent::start()
     stop();
     if (!enabled) return;
     if (activeCharacter) { m->error = "Only one ENDURANCE character camera may own this scene."; return; }
+    Endurance::sceneCameraEffects().clear();
     m->pc = Ge::Engine::getPtrClassAddr();
     if (!m->pc || !m->pc->gdm || !m->pc->modelManager || !m->pc->skinnedTransformManager)
     { m->error = "Character requires an initialized renderer."; return; }
@@ -278,6 +297,8 @@ void EnduranceCharacterComponent::start()
         if (!m->animation.pose().empty()) m->basePose = m->animation.pose();
         if (!m->locomotionPose.bind(m->buffer->getSkeleton()))
         { fail("Cannot initialize additive foot IK."); return; }
+        if (!m->ragdoll.bind(m->buffer->getSkeleton()))
+        { fail("Cannot initialize airborne articulated pose."); return; }
         m->hairBones = m->hair->simulatedBoneCount();
         m->head = boneIndex(m->buffer->getSkeleton(), "J_Bip_C_Head");
         const int hips = boneIndex(m->buffer->getSkeleton(), "J_Bip_C_Hips");
@@ -435,12 +456,12 @@ void EnduranceCharacterComponent::start()
                 {
                     LocomotionInput input;
                     LocomotionSettings settings;
-                    glm::vec3 cameraOffset, resetPosition;
+                    glm::vec3 cameraOffset, resetPosition, resetForward, launchVelocity(0);
                     glm::vec3 previousCameraOrigin;
                     glm::quat cameraRotation, previousCameraRotation;
                     float cameraHeight;
                     std::uint64_t resetRevision;
-                    bool enabled, reset, findGround, cameraChecked;
+                    bool enabled, reset, findGround, cameraChecked, frozen, launch;
                     {
                         std::lock_guard<std::mutex> guard(motion->mutex);
                         input = motion->input;
@@ -452,7 +473,11 @@ void EnduranceCharacterComponent::start()
                         motion->input.movePressed = motion->input.jumpPressed = motion->input.releasePressed = false;
                         settings = motion->settings;
                         enabled = motion->enabled; reset = motion->reset;
+                        frozen = motion->frozen;
+                        launch = motion->launchPending && enabled && !frozen && !reset && input.collisionReady;
+                        if (launch) { launchVelocity = motion->launchVelocity; motion->launchPending = false; }
                         resetPosition = motion->resetPosition; findGround = motion->findGround;
+                        resetForward = motion->resetForward;
                         resetRevision = motion->resetRevision;
                         motion->reset = false;
                         cameraOffset = motion->cameraOffset; cameraHeight = motion->cameraHeight;
@@ -463,8 +488,15 @@ void EnduranceCharacterComponent::start()
                     }
                     motion->controller.settings = settings;
                     const bool wasSpawnPending = motion->controller.state().spawnPending;
-                    if (reset) motion->controller.reset(resetPosition, glm::vec3(0.0f), findGround);
-                    if (enabled) motion->controller.step(dt, input, query);
+                    if (reset) motion->controller.reset(resetPosition, glm::vec3(0.0f), findGround, resetForward);
+                    const bool launched = launch && motion->controller.launch(launchVelocity);
+                    if (motion->controller.state().externallyLaunched)
+                    {
+                        input.wishMove = glm::vec3(0);
+                        input.movePressed = input.jumpPressed = input.grabHeld = input.releasePressed = input.aiming = false;
+                        input.usePoseFootProbes = false;
+                    }
+                    if (enabled && !frozen) motion->controller.step(dt, input, query);
                     const auto state = motion->controller.state();
                     const bool relocated = reset || (wasSpawnPending && !state.spawnPending);
                     float clearance = glm::length(cameraOffset);
@@ -509,7 +541,8 @@ void EnduranceCharacterComponent::start()
                     {
                         std::lock_guard<std::mutex> guard(motion->mutex);
                         if (resetRevision != motion->resetRevision) return;
-                        motion->previous = relocated ? state : motion->published;
+                        if (launched) motion->publishedLaunchVelocity = launchVelocity;
+                        motion->previous = relocated || launched ? state : motion->published;
                         motion->published = state;
                         motion->cameraClearance = clearance;
                         motion->previousCameraRotation = relocated || !cameraChecked ? cameraRotation : previousCameraRotation;
@@ -527,6 +560,7 @@ void EnduranceCharacterComponent::start()
             [this](float dt) { afterPose(dt); })) { fail("Cannot register character pose composition."); return; }
         m->registered = true;
         activeCharacter = this;
+        Endurance::sceneCharacterHazards().setEnabled(movementEnabled && failureEnabled);
         scrollDelta = 0.0;
         previousScroll = glfwSetScrollCallback(m->pc->gdm->str_window, characterScroll);
         update();
@@ -552,6 +586,9 @@ void EnduranceCharacterComponent::stop()
         ProceduralTerrainComponent::active()->clearCollisionInterest();
     if (activeCharacter == this)
     {
+        Endurance::sceneCameraEffects().clear();
+        Endurance::sceneCharacterHazards().setEnabled(false);
+        if (m->pc && m->pc->postProcess) m->pc->postProcess->setScreenFade(0);
         if (m->pc && m->pc->gdm && m->pc->gdm->str_window)
             glfwSetScrollCallback(m->pc->gdm->str_window, previousScroll);
         activeCharacter = nullptr; previousScroll = nullptr; scrollDelta = 0.0;
@@ -588,6 +625,7 @@ void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosi
 {
     const glm::vec3 position(precisePosition);
     if (!finite(position)) return;
+    if (teleport && activeCharacter == this) Endurance::sceneCameraEffects().clear();
     m->gripYawOffset = 0.0f;
     if (m->audio) m->audio->reset();
     if (m->footsteps) m->footsteps->clear();
@@ -604,8 +642,11 @@ void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosi
     {
         std::lock_guard<std::mutex> guard(m->motion->mutex);
         m->motion->resetPosition = position;
+        m->motion->resetForward = m->displayedMotion.forward;
         m->motion->findGround = false;
         m->motion->reset = true;
+        m->motion->launchPending = false;
+        m->motion->publishedLaunchVelocity = glm::vec3(0);
         ++m->motion->resetRevision;
         m->motion->cameraChecked = false;
         const bool terrain = movementEnabled && ProceduralTerrainComponent::active();
@@ -616,6 +657,7 @@ void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosi
         m->motion->input.usePoseFootProbes = false;
         m->motion->published = {};
         m->motion->published.position = position;
+        m->motion->published.forward = m->motion->resetForward;
         m->motion->published.spawnPending = false;
         m->motion->published.waitingForCollision = terrain;
         m->motion->published.mode = terrain ? LocomotionMode::WaitingForCollision : LocomotionMode::Airborne;
@@ -623,6 +665,11 @@ void EnduranceCharacterComponent::setRootPositionD(const glm::dvec3& precisePosi
     }
     if (teleport)
     {
+        m->ragdoll.reset();
+        m->ragdollLaunchPending = m->ragdollRecovering = false;
+        m->ragdollBlend = 0;
+        m->seenLaunch = 0;
+        if (activeCharacter == this) Endurance::sceneCharacterHazards().clearPending();
         m->animation.reset();
         m->locomotionPose.reset();
         m->hasPoseProbes = false;
@@ -688,6 +735,105 @@ void EnduranceCharacterComponent::resetSecondaryMotion()
     for (auto& c : m->clothes) c.simulation->reset();
 }
 
+void EnduranceCharacterComponent::updateRecovery(float dt, LocomotionState& state)
+{
+    auto& hazards = Endurance::sceneCharacterHazards();
+    const bool active = movementEnabled && failureEnabled && bool(m->motion);
+    hazards.setEnabled(active);
+    if (!active)
+    {
+        m->recovery.reset();
+        m->ragdoll.reset();
+        m->ragdollLaunchPending = m->ragdollRecovering = false;
+        if (m->pc->postProcess) m->pc->postProcess->setScreenFade(0);
+        return;
+    }
+    hazards.advance(dt);
+    m->shockGrace = (std::max)(0.0f, m->shockGrace - dt);
+    const float radius = .22f * height / 1.70f;
+    const auto rewindUnsafe = [&]()
+    {
+        // A newly landed meteor can invalidate yesterday's safe footprint.
+        // Only previously validated points are candidates; never invent ground.
+        while (m->recovery.hasCheckpoint() &&
+            hazards.isUnsafe(m->recovery.checkpoint().position, radius, height) &&
+            m->recovery.rewindCheckpoint()) {}
+    };
+    rewindUnsafe();
+    auto* terrain = ProceduralTerrainComponent::active();
+    const bool placed = !state.spawnPending && finite(state.position);
+    const bool dry = !terrain || state.position.y > terrain->seaLevel + .05f;
+    const bool supported = placed && state.grounded && !state.waitingForCollision &&
+        state.support.anchor.id && state.support.kind == Ge::SurfaceKind::ProceduralTerrain &&
+        state.support.normal.y >= std::cos(glm::radians(58.0f));
+    RecoveryObservation observation;
+    observation.position = glm::dvec3(state.position);
+    observation.forward = state.forward;
+    observation.simulationSeconds = state.seconds;
+    observation.checkpointAllowed = supported && dry && !state.externallyLaunched &&
+        !hazards.isUnsafe(observation.position, radius, height);
+    // Waist immersion avoids failing on a toe grazing the sea surface.
+    observation.drowned = placed && terrain && state.position.y + height * .45f < terrain->seaLevel;
+    observation.terrainReady = supported && dry;
+    observation.paused = dt <= 0;
+    m->recovery.settings.checkpointHoldSeconds = checkpointDelay;
+    m->recovery.settings.fadeOutSeconds = failureFadeOut;
+    m->recovery.settings.fadeInSeconds = failureFadeIn;
+    m->recovery.update(dt, observation);
+
+    Endurance::CharacterHazard hit;
+    glm::vec3 impulse(0);
+    while (hazards.take(hit))
+    {
+        if (m->recovery.invulnerable() || !placed) continue;
+        const auto response = Endurance::evaluateHazard(hit, observation.position, radius, height);
+        if (response.response == Endurance::CharacterHazardResponseKind::Fatal)
+        {
+            rewindUnsafe();
+            m->recovery.requestFailure(hit.kind == Endurance::CharacterHazardKind::Meteor
+                ? FailureReason::Meteor : FailureReason::Colossus);
+        }
+        else if (response.response == Endurance::CharacterHazardResponseKind::Launch &&
+            glm::dot(response.velocity, response.velocity) > glm::dot(impulse, impulse))
+            impulse = response.velocity;
+    }
+    if (!m->recovery.invulnerable() && m->shockGrace <= 0 && glm::dot(impulse, impulse) > 0)
+    {
+        // One strongest kick per impact batch, not a sum of all six feet.
+        // A fast downward fall must still visibly rebound upward.
+        impulse.y -= (std::min)(0.0f, state.velocity.y);
+        std::lock_guard<std::mutex> guard(m->motion->mutex);
+        m->motion->launchVelocity = impulse;
+        m->motion->launchPending = true;
+        m->shockGrace = .35f;
+    }
+    if (state.externalLaunchSequence != m->seenLaunch)
+    {
+        m->seenLaunch = state.externalLaunchSequence;
+        if (state.externallyLaunched)
+        {
+            m->ragdollImpulse = m->sampledLaunchImpulse;
+            m->ragdollLaunchPending = true;
+            m->ragdollRecovering = false;
+            m->ragdollBlend = 0;
+            m->locomotionPose.reset();
+            m->hasPoseProbes = false;
+        }
+    }
+    RecoveryCheckpoint destination;
+    if (m->recovery.consumeRespawn(destination))
+    {
+        m->displayedMotion.forward = destination.forward;
+        setRootPositionD(destination.position, true);
+        state = locomotionState();
+        m->displayedMotion = state;
+        m->visualYaw = std::atan2(destination.forward.x, destination.forward.z);
+        m->displayedCameraDistance = .12f;
+        m->displayedFov = safe(cameraFov, 55, 25, 90);
+    }
+    if (m->pc->postProcess) m->pc->postProcess->setScreenFade(m->recovery.fade());
+}
+
 void EnduranceCharacterComponent::update()
 {
     if (!m->registered)
@@ -748,6 +894,7 @@ void EnduranceCharacterComponent::update()
     {
         std::lock_guard<std::mutex> guard(m->motion->mutex);
         state = m->motion->published;
+        m->sampledLaunchImpulse = m->motion->publishedLaunchVelocity;
         m->displayedMotion = state;
         const float age = std::chrono::duration<float>(std::chrono::steady_clock::now() - m->motion->publishedAt).count();
         const float alpha = std::clamp(age / (std::max)(m->motion->stepSeconds, .001f), 0.0f, 1.0f);
@@ -770,6 +917,7 @@ void EnduranceCharacterComponent::update()
         checkedCameraHeight = glm::mix(m->motion->previousCameraHeight, m->motion->checkedCameraHeight, alpha);
         cameraChecked = m->motion->cameraChecked;
     }
+    updateRecovery(dt, state);
     // Compile and allocate once while entering gameplay, never on an individual
     // foot impact. A failed initialization remains visible in the inspector.
     if (speedTrail && movementEnabled)
@@ -890,7 +1038,20 @@ void EnduranceCharacterComponent::update()
     const glm::vec3 cameraPosition(0.0f, 0.0f, m->displayedCameraDistance);
     if (m->pivot->getLocalPosition() != pivotPosition) m->pivot->setLocalPosition(pivotPosition);
     if (m->pivot->getLocalRotation() != pivotRotation) m->pivot->setLocalRotation(pivotRotation);
-    if (m->camera->getLocalPosition() != cameraPosition) m->camera->setLocalPosition(cameraPosition);
+    // Cosmetic impulses are sampled from an unshaken pose, then replace the
+    // previous local offset. Orbit controls and collision sweeps remain clean.
+    auto& cameraEffects = Endurance::sceneCameraEffects();
+    cameraEffects.advance(safe(m->pc->time ? m->pc->time->getDeltaTime() : 0.0f, 0.0f, 0.0f, 10.0f));
+    const glm::dvec3 cameraOrigin = (m->relativeFrame ? m->relativeFrame->anchorPosition()
+        : glm::dvec3(m->root->getPosition())) + glm::dvec3(pivotPosition + pivotRotation * cameraPosition);
+    const auto cameraEffect = cameraEffects.sample(cameraOrigin, pivotRotation);
+    if (m->camera->getLocalRotation() != cameraEffect.rotation)
+        m->camera->setLocalRotation(cameraEffect.rotation);
+    // Rotation is the main effect. Translation stays below the camera sweep's
+    // safety sphere and is suppressed when an obstacle brings it to the pivot.
+    const float translationRoom = glm::smoothstep(.15f, .6f, m->displayedCameraDistance);
+    const glm::vec3 shakenPosition = cameraPosition + cameraEffect.translation * translationRoom;
+    if (m->camera->getLocalPosition() != shakenPosition) m->camera->setLocalPosition(shakenPosition);
     // Until now all gameplay audio was non-spatial. The listener must follow
     // the displayed camera, including free-camera inspection and orbit/zoom.
     // Leave velocities at zero: no artificial Doppler pitch during 40 m/s runs.
@@ -910,6 +1071,14 @@ void EnduranceCharacterComponent::update()
         viewForward = viewLength > 1.e-6f ? viewForward / viewLength : glm::vec3(0, 0, -1);
         const glm::vec3 viewRight = glm::cross(viewForward, glm::vec3(0, 1, 0));
         input.wishMove = viewRight * keyboardWish.x - viewForward * keyboardWish.z;
+    }
+    const bool controlsLocked = m->recovery.inputLocked() || m->ragdoll.active() ||
+        m->ragdollLaunchPending || state.externallyLaunched;
+    if (controlsLocked)
+    {
+        input.wishMove = glm::vec3(0);
+        input.movePressed = input.jumpPressed = input.grabHeld = input.releasePressed = input.aiming = false;
+        input.usePoseFootProbes = false;
     }
     if (movementEnabled && m->motion)
         if (auto* terrain = ProceduralTerrainComponent::active())
@@ -935,10 +1104,14 @@ void EnduranceCharacterComponent::update()
         input.movePressed |= m->motion->input.movePressed;
         input.jumpPressed |= m->motion->input.jumpPressed;
         input.releasePressed |= m->motion->input.releasePressed;
+        if (controlsLocked)
+            input.movePressed = input.jumpPressed = input.releasePressed = false;
         m->motion->input = input;
         m->motion->terrainGate = terrainGate;
         m->motion->coverageSeconds = .0667f;
         m->motion->enabled = movementEnabled;
+        m->motion->frozen = m->recovery.phase() == RecoveryPhase::FadeOut;
+        if (m->recovery.inputLocked()) m->motion->launchPending = false;
         m->motion->settings.maximumRunSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
         m->motion->settings.accelerationSeconds = safe(accelerationSeconds, 15.0f, .1f, 60.0f);
         m->motion->settings.facingResponse = safe(facingResponse, 12.0f, 1.0f, 40.0f);
@@ -1048,14 +1221,39 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         poseState.aiming = false; // Ease the additive look away during authored inversions.
     m->locomotionPose.setFootContactWeights(animation.contactWeights,
         automaticAnimation && animation.hasContactWeights);
+    if (m->ragdollLaunchPending)
+    {
+        const auto& launchPose = m->composedPose.size() == base->size() ? m->composedPose : *base;
+        if (!m->ragdoll.launch(launchPose, m->skeleton->getModelMatrix(), m->ragdollImpulse))
+            m->warning = "Invalid airborne pose; using authored fall animation for this impact.";
+        m->ragdollLaunchPending = false;
+    }
     bool correctedFeet = false;
-    if (movementEnabled && !poseState.spawnPending &&
+    if (movementEnabled && !poseState.spawnPending && !m->ragdoll.active() && !m->recovery.inputLocked() &&
         m->locomotionPose.update(*base, poseState, m->skeleton->getModelMatrix(), poseDt))
     {
         correctedFeet = true;
         base = &m->locomotionPose.pose();
         m->poseProbeReferencePosition = m->displayedMotion.position;
         m->hasPoseProbes = true;
+    }
+    if (m->ragdoll.active())
+    {
+        const bool approaching = poseState.velocity.y <= 0 && poseState.landingPredicted &&
+            poseState.predictedLandingSeconds >= 0 &&
+            poseState.predictedLandingSeconds <= safe(ragdollRecoveryLead, .65f, .15f, 1.0f);
+        if (!m->ragdollRecovering && (approaching || poseState.grounded))
+        {
+            m->ragdollRecovering = true;
+            m->ragdollRecoveryDuration = poseState.grounded ? .08f
+                : std::clamp(poseState.predictedLandingSeconds * .75f, .08f, .45f);
+        }
+        if (m->ragdollRecovering)
+            m->ragdollBlend = (std::min)(1.0f, m->ragdollBlend + poseDt /
+                (poseState.grounded ? .08f : m->ragdollRecoveryDuration));
+        if (m->ragdoll.update(*base, m->skeleton->getModelMatrix(), poseState.velocity,
+            poseDt, glm::smoothstep(0.0f, 1.0f, m->ragdollBlend))) base = &m->ragdoll.pose();
+        m->hasPoseProbes = false;
     }
     // Audio and dust share the same asynchronous ground-biome sample. Neither
     // feature depends on the other being enabled, and neither adds a raycast.
@@ -1225,6 +1423,7 @@ void EnduranceCharacterComponent::afterPose(float deltaSeconds)
         input.speed = glm::length(m->displayedMotion.relativeVelocity);
         input.maximumSpeed = safe(maximumRunSpeed, 40.0f, 1.0f, 100.0f);
         input.emit = !m->displayedMotion.spawnPending && !m->displayedMotion.waitingForCollision &&
+            !m->recovery.inputLocked() && !m->ragdoll.active() &&
             m->displayedMotion.mode != LocomotionMode::Hanging;
         const float trailDt = safe(deltaSeconds, 0.0f, 0.0f, 10.0f);
         // Dampen the animated offset in the current body-facing frame. Apply
@@ -1299,6 +1498,27 @@ void EnduranceCharacterComponent::onGUI()
     ImGui::SliderFloat("Speed FOV increase", &speedFovIncrease, 0.0f, 30.0f);
     ImGui::SliderFloat("Camera orbit response", &cameraOrbitResponse, 1.0f, 25.0f);
     ImGui::SliderFloat("Low-speed facing response", &facingResponse, 1.0f, 25.0f);
+    if (ImGui::TreeNode("Failure and shockwaves"))
+    {
+        ImGui::Checkbox("Failure and knockback enabled", &failureEnabled);
+        ImGui::SliderFloat("Safe point validation (s)", &checkpointDelay, .2f, 3.0f);
+        ImGui::SliderFloat("Fade to black (s)", &failureFadeOut, .1f, 1.5f);
+        ImGui::SliderFloat("Fade from black (s)", &failureFadeIn, .1f, 1.5f);
+        ImGui::SliderFloat("Ragdoll recovery lead (s)", &ragdollRecoveryLead, .15f, 1.0f);
+        ImGui::Text("Safe point: %s; phase %d; airborne joints %u",
+            m->recovery.hasCheckpoint() ? "ready" : "waiting for dry terrain",
+            static_cast<int>(m->recovery.phase()), m->ragdoll.active() ? m->ragdoll.diagnostics().joints : 0);
+        if (ImGui::Button("Test return to safe point") && failureEnabled && movementEnabled)
+            m->recovery.requestFailure(FailureReason::Debug);
+        if (ImGui::Button("Test shockwave launch") && failureEnabled && movementEnabled &&
+            m->motion && !m->recovery.invulnerable())
+        {
+            std::lock_guard<std::mutex> guard(m->motion->mutex);
+            m->motion->launchVelocity = m->displayedMotion.forward * 20.0f + glm::vec3(0, 20, 0);
+            m->motion->launchPending = true;
+        }
+        ImGui::TreePop();
+    }
     if (ImGui::TreeNode("Character sound"))
     {
         ImGui::Checkbox("Character audio enabled", &characterAudio);

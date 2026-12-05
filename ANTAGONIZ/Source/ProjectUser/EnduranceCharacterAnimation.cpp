@@ -297,7 +297,7 @@ void CharacterAnimation::reset()
     m_blendAge = m_previousSpeed = m_slowAge = 0;
     m_blendDuration = settings.blendSeconds;
     m_landingAge = m_predictionLostAge = 0;
-    m_lastJumpSequence = m_lastLandingSequence = 0;
+    m_lastJumpSequence = m_lastLandingSequence = m_lastExternalLaunchSequence = 0;
     m_contactDown = {{false, false}};
     m_gaitCycle = m_footstepSequence = 0;
     m_lastFootstepCycle = {{UINT64_MAX, UINT64_MAX}};
@@ -676,12 +676,12 @@ void CharacterAnimation::beginAerial(CharacterAnimationMode mode, ClipId id, flo
     else switchTo(mode, id);
     m_time = time;
 }
-bool CharacterAnimation::evaluateAirborne(const LocomotionState& state, float dt, bool jumpEdge)
+bool CharacterAnimation::evaluateAirborne(const LocomotionState& state, float dt, bool jumpEdge, bool launchEdge)
 {
     if (!available(ClipId::Leap) && !available(ClipId::DiveStart)) return false;
-    if (!m_wasAirborne || jumpEdge || !aerialMode(m_mode))
+    if (!m_wasAirborne || jumpEdge || launchEdge || !aerialMode(m_mode))
     {
-        if (jumpEdge && state.velocity.y > .1f && available(ClipId::Leap))
+        if (jumpEdge && !state.externallyLaunched && state.velocity.y > .1f && available(ClipId::Leap))
             beginAerial(CharacterAnimationMode::Takeoff, ClipId::Leap, settings.leapTakeoffStart);
         else if (available(ClipId::DiveStart))
             beginAerial(CharacterAnimationMode::FallTuck, ClipId::DiveStart, settings.aerialReferenceFirstFrame);
@@ -809,14 +809,20 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     const bool airborne = !state.grounded && !isHanging;
     m_publishFootsteps = !forceReset && dt > 0 && state.grounded && !state.spawnPending &&
         !isHanging && state.mode == LocomotionMode::Grounded;
-    const bool jumpEdge = state.jumpSequence != m_lastJumpSequence;
+    // A shockwave is not a voluntary leap or a brief terrain crest. Restart
+    // the authored fall behind the physical ragdoll, including a second hit
+    // while airborne; landing prediction can still select feet-down recovery.
+    const bool launchEdge = state.externallyLaunched &&
+        state.externalLaunchSequence != m_lastExternalLaunchSequence;
+    const bool jumpEdge = !state.externallyLaunched && state.jumpSequence != m_lastJumpSequence;
     const bool justLanded = state.grounded && (m_wasAirborne || state.landingSequence != m_lastLandingSequence);
     const float offGroundSeconds = (std::max)(settings.offGroundBlendSeconds, 0.0f);
     const bool briefGroundLoss = justLanded && !jumpEdge && m_offGroundActive &&
         m_offGroundAge < offGroundSeconds - .00001f;
-    if (jumpEdge || !airborne || m_offGroundAge >= offGroundSeconds)
+    if (jumpEdge || state.externallyLaunched || !airborne || m_offGroundAge >= offGroundSeconds)
         m_offGroundActive = false;
-    const bool startedOffGround = airborne && !m_wasAirborne && m_wasGrounded && !jumpEdge && offGroundSeconds > 0;
+    const bool startedOffGround = airborne && !m_wasAirborne && m_wasGrounded &&
+        !jumpEdge && !state.externallyLaunched && offGroundSeconds > 0;
     if (startedOffGround)
     {
         // A terrain crest is not an intentional jump. Keep evaluating the
@@ -838,7 +844,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
 
     if (airborne)
     {
-        if (!evaluateAirborne(state, dt, jumpEdge))
+        if (!evaluateAirborne(state, dt, jumpEdge, launchEdge))
         {
             // Optional authored actions may be absent in another character.
             // Preserve the last pose rather than fabricating an airborne gait.
@@ -848,6 +854,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
             m_wasAirborne = true; m_lastJumpSequence = state.jumpSequence;
             m_wasGrounded = false; m_offGroundActive = false;
             m_lastLandingSequence = state.landingSequence;
+            m_lastExternalLaunchSequence = state.externalLaunchSequence;
             return true;
         }
         if (startedOffGround)
@@ -993,6 +1000,7 @@ bool CharacterAnimation::update(const LocomotionState& state, float deltaSeconds
     m_wasAirborne = airborne; m_lastJumpSequence = state.jumpSequence;
     m_wasGrounded = state.grounded && !isHanging;
     m_lastLandingSequence = state.landingSequence;
+    m_lastExternalLaunchSequence = state.externalLaunchSequence;
     return true;
 }
 }

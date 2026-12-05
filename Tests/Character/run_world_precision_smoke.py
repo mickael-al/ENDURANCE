@@ -21,7 +21,7 @@ from run_engine_smoke import ROOT, compile_smoke, start_display
 
 def verify(report: dict) -> dict:
     assert report["completed"]
-    assert report["duplicate_frame_rejected"]
+    assert report["multiple_relative_frames"]
     precise = {name: result for name, result in report["comparisons"].items()
                if name.startswith("relative_") and not name.endswith("_origin")}
     legacy = {name: result for name, result in report["comparisons"].items()

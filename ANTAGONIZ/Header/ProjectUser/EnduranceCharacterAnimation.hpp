@@ -132,7 +132,7 @@ private:
     void evaluateGait(float speed, float dt, ClipId& dominant, double& dominantTime,
         CharacterAnimationMode mode, bool publishDiagnostics = true);
     void evaluateOffGroundSource(float speed, float dt);
-    bool evaluateAirborne(const LocomotionState& state, float dt, bool jumpEdge);
+    bool evaluateAirborne(const LocomotionState& state, float dt, bool jumpEdge, bool launchEdge);
     void beginAerial(CharacterAnimationMode mode, ClipId id, float frame);
     double authorTime(ClipId id, float frame) const;
     glm::mat4 boneGlobal(const std::vector<LocalPose>& pose, int bone) const;
@@ -161,7 +161,7 @@ private:
     float m_offGroundAge = 0;
     float m_offGroundSourceBlendAge = 0, m_offGroundSourceBlendDuration = .22f;
     double m_offGroundTime = 0;
-    std::uint64_t m_lastJumpSequence = 0, m_lastLandingSequence = 0;
+    std::uint64_t m_lastJumpSequence = 0, m_lastLandingSequence = 0, m_lastExternalLaunchSequence = 0;
     std::array<bool, 2> m_contactDown{{false, false}};
     std::uint64_t m_gaitCycle = 0, m_footstepSequence = 0;
     std::array<std::uint64_t, 2> m_lastFootstepCycle{{UINT64_MAX, UINT64_MAX}};

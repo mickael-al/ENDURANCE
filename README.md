@@ -9,6 +9,7 @@ Le dépôt contient le moteur, ses dépendances nécessaires et un projet d'édi
 - [Steam et réseau : intégration et utilisation](docs/NETWORKING.md)
 - [Créer une extension de l'éditeur](ANTAGONIZ/Documentation/EditorExtensions.md)
 - [Personnage : caméra, jade, cheveux et vêtements CPU](docs/CHARACTER.md)
+- [Laboratoire de colosses rocheux : GPU 512³, six pattes, trois LOD et rig IK](docs/colossus-lab.md)
 
 ## Organisation
 

@@ -33,6 +33,9 @@ __pycache__/
 # Tree Lab bakes are local authoring outputs; presets and shaders stay tracked.
 /ENDURANCE/Ressources/Trees/Baked/
 
+# Generated colossi are local authoring outputs, like Tree Lab bakes.
+/ENDURANCE/Ressources/Model/Colossus/Baked/
+
 # OBJ files are source meshes, so do not ignore *.obj globally.
 
 

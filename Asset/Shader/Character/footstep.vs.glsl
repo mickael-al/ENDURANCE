@@ -13,6 +13,7 @@ out VS_OUT
     float viewDepth;
     flat float variation;
     flat uint grain;
+    flat float softDistance;
 } vs_out;
 
 uint hash(uint value)
@@ -31,7 +32,7 @@ void main()
 {
     gl_Position=vec4(2,2,2,1);
     vs_out.uv=vec2(0); vs_out.color=vec4(0); vs_out.worldPosition=vec3(0);
-    vs_out.viewDepth=0; vs_out.variation=0; vs_out.grain=0u;
+    vs_out.viewDepth=0; vs_out.variation=0; vs_out.grain=0u; vs_out.softDistance=.08;
     uint id=uint(gl_VertexID)/3u;
     if(id>=u_count.x) return;
     uint group=instance.data[u_count.y+uint(gl_InstanceID)];
@@ -48,6 +49,8 @@ void main()
     float startRadius=particle.data[sid+20u],endRadius=particle.data[sid+21u];
     if(opacity<=0.0 || startRadius<=0.0 || endRadius<=0.0) return;
     float phase=clamp(age/duration,0.0,1.0);
+    float worldScale=max(particle.data[sid+23u]*.5,.1);
+    float motionAge=age/max(particle.data[sid+39u],.25);
     uint seed=hash(floatBitsToUint(particle.data[sid+24u])^hash(id+1u));
     float variation=rand(seed),angle=rand(seed)*6.28318530718;
     float initialOffset=sqrt(rand(seed)),turn=rand(seed)*6.28318530718;
@@ -70,7 +73,7 @@ void main()
         // Coarse grains retain more launch momentum and return to the surface.
         float grainDrag=drag*.25;
         local+=launchDirection*launchSpeed*1.2*(1.0-exp(-grainDrag*age))/grainDrag;
-        local+=normal*(.012-2.4*age*age);
+        local+=normal*(.012-2.4*motionAge*motionAge)*worldScale;
         float sizeMultiplier=particle.data[sid+23u];
         radius=clamp(startRadius*mix(.12,.25,variation),.002*sizeMultiplier,.018*sizeMultiplier)*(1.0-.3*phase);
         alpha=opacity*.85*(1.0-smoothstep(.15,1.0,phase));
@@ -83,11 +86,11 @@ void main()
         // independently of sprite expansion, then ambient air takes over.
         float launchIntegral=(1.0-exp(-drag*age))/drag;
         local+=launchDirection*launchSpeed*launchIntegral;
-        local+=normal*(.012+lift*.3*age);
+        local+=normal*(.012*worldScale+lift*.3*age);
         // Broad individual eddies, continuous from birth. Seeded phases and
         // frequencies separate neighbouring billows without noisy pixel work.
-        float curlAge=age*mix(1.6,2.8,variation);
-        float curlWeight=turbulence*(1.0-exp(-2.0*age));
+        float curlAge=motionAge*mix(1.6,2.8,variation);
+        float curlWeight=turbulence*(1.0-exp(-2.0*motionAge));
         local+=tangent*(sin(turn+curlAge)-sin(turn))*curlWeight;
         local+=bitangent*(cos(angle+curlAge*.73)-cos(angle))*curlWeight;
         local+=normal*sin(curlAge+turn)*curlWeight*.22*phase;
@@ -98,7 +101,7 @@ void main()
     // particles; changing wind bends existing clouds without moving anchors.
     local+=read3(sid+36u)*mix(.8,1.2,variation)*(grain?.35:1.0);
     local+=read3(sid+12u)*age;
-    local+=normal*max(.008-dot(local,normal),0.0);
+    local+=normal*max(.008*worldScale-dot(local,normal),0.0);
     vec3 anchor=read3(sid);
     // Differentiate/rasterize local positions before adding a distant world
     // origin. Even close billows remain stable at multi-kilometre coordinates.
@@ -120,5 +123,6 @@ void main()
     vs_out.viewDepth=-viewPosition.z;
     vs_out.variation=variation;
     vs_out.grain=grain?1u:0u;
+    vs_out.softDistance=.08*worldScale;
     gl_Position=ubc.proj*vec4(viewPosition,1);
 }

@@ -29,6 +29,29 @@ ProceduralTerrain::CollisionCoverage ProceduralTerrainComponent::queryCollisionC
     const glm::vec3& fromFeet, const glm::vec3& toFeet, float radius, float height) const
 { return m_generator ? m_generator->queryCollisionCoverage(fromFeet, toFeet, radius, height)
                      : ProceduralTerrain::CollisionCoverage{}; }
+bool ProceduralTerrainComponent::submitResidentSurfaceQueries(
+    const std::vector<ProceduralTerrain::ResidentSurfaceQuery>& queries, std::uint64_t token)
+{ return m_generator && m_generator->submitResidentSurfaceQueries(queries, token); }
+bool ProceduralTerrainComponent::pollResidentSurfaceQueries(ProceduralTerrain::ResidentSurfaceBatch& result)
+{ return m_generator && m_generator->pollResidentSurfaceQueries(result); }
+void ProceduralTerrainComponent::cancelResidentSurfaceQueries()
+{ if (m_generator) m_generator->cancelResidentSurfaceQueries(); }
+bool ProceduralTerrainComponent::residentSurfaceAvailable(const ProceduralTerrain::ResidentSurfaceQuery& query) const
+{ return m_generator && m_generator->residentSurfaceAvailable(query); }
+const std::vector<ProceduralTerrain::MeshHandle>& ProceduralTerrainComponent::residentSurfaceMeshes() const noexcept
+{
+    static const std::vector<ProceduralTerrain::MeshHandle> empty;
+    return m_generator ? m_generator->residentSurfaceMeshes() : empty;
+}
+std::uint64_t ProceduralTerrainComponent::residentSurfaceRevision() const noexcept
+{ return m_generator ? m_generator->getCoverageRevision() : 0; }
+unsigned ProceduralTerrainComponent::residentSurfaceVertexBuffer() const noexcept
+{ return m_generator ? m_generator->residentSurfaceVertexBuffer() : 0; }
+const std::string& ProceduralTerrainComponent::residentSurfaceError() const noexcept
+{
+    static const std::string empty;
+    return m_generator ? m_generator->residentSurfaceError() : empty;
+}
 
 // Register in this translation unit only, so including the component header
 // cannot create duplicate factories or duplicate JSON specializations.

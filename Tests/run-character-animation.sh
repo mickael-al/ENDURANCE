@@ -14,6 +14,8 @@ if [[ "${ENDURANCE_ANIMATION_FAST_MATH:-0}" == "1" ]]; then endurance_math_flag=
     -IANTAGONIZ/Header/Struct -IANTAGONIZ/Header/Miscellaneous -IANTAGONIZ/Header/Debug \
     -IThirdParty -IThirdParty/glm -IThirdParty/glfw/include \
     Tests/CharacterAnimation.cpp ANTAGONIZ/Source/ProjectUser/EnduranceCharacterAnimation.cpp \
+    ANTAGONIZ/Source/ProjectUser/EnduranceLocomotionPose.cpp \
+    ANTAGONIZ/Source/ProjectUser/EnduranceCharacterAsset.cpp \
     ANTAGONIZ/Source/Rendering/Shape/ModelManager.cpp \
     ANTAGONIZ/Source/Rendering/Shape/ShapeBufferSkeleton.cpp \
     ThirdParty/OpenFBX/src/ofbx.cpp ThirdParty/OpenFBX/src/miniz.c \

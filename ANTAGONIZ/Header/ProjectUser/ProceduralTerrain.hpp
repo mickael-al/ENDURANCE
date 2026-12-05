@@ -4,6 +4,7 @@
 #include "Behaviour.hpp"
 #include "ProceduralTerrainMaterials.hpp"
 #include "ProceduralTerrainCollisionDemand.hpp"
+#include "ProceduralTerrainResidentSurface.hpp"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -33,6 +34,16 @@ public:
     void clearCollisionInterest();
     ProceduralTerrain::CollisionCoverage queryCollisionCoverage(const glm::vec3& fromFeet,
         const glm::vec3& toFeet, float capsuleRadius, float capsuleHeight) const;
+    bool submitResidentSurfaceQueries(const std::vector<ProceduralTerrain::ResidentSurfaceQuery>& queries,
+        std::uint64_t token);
+    bool pollResidentSurfaceQueries(ProceduralTerrain::ResidentSurfaceBatch& result);
+    void cancelResidentSurfaceQueries();
+    bool residentSurfaceAvailable(const ProceduralTerrain::ResidentSurfaceQuery& query) const;
+    // Borrowed published metadata; invalidated by terrain update or shutdown.
+    const std::vector<ProceduralTerrain::MeshHandle>& residentSurfaceMeshes() const noexcept;
+    unsigned residentSurfaceVertexBuffer() const noexcept;
+    std::uint64_t residentSurfaceRevision() const noexcept;
+    const std::string& residentSurfaceError() const noexcept;
 
     std::uint32_t seed = 1337;
     float cellSize = 1.0f;

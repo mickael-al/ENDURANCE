@@ -60,11 +60,18 @@ glm::vec3 shoulder(const LocomotionState& state, const LocomotionSettings& setti
 }
 }
 
-void Locomotion::reset(const glm::vec3& feet, const glm::vec3& velocity, bool findGround)
+void Locomotion::reset(const glm::vec3& feet, const glm::vec3& velocity, bool findGround,
+    const glm::vec3& forward)
 {
+    // Arguments may refer to state() itself (for example an in-place recovery).
+    // Preserve them before clearing that state.
+    const glm::vec3 position = finite(feet) ? feet : glm::vec3(0);
+    const glm::vec3 initialVelocity = finite(velocity) ? velocity : glm::vec3(0);
+    const glm::vec3 initialForward = unit(horizontal(forward), {0, 0, 1});
     m_state = {};
-    m_state.position = finite(feet) ? feet : glm::vec3(0);
-    m_state.velocity = finite(velocity) ? velocity : glm::vec3(0);
+    m_state.position = position;
+    m_state.velocity = initialVelocity;
+    m_state.forward = initialForward;
     m_state.waitingForCollision = findGround;
     m_state.spawnPending = findGround;
     m_state.mode = findGround ? LocomotionMode::WaitingForCollision : LocomotionMode::Airborne;
@@ -74,6 +81,35 @@ void Locomotion::reset(const glm::vec3& feet, const glm::vec3& velocity, bool fi
     m_inputWasActive = m_brakeNeedsPress = false;
     m_airPeak = m_state.position.y;
     clearLandingPrediction();
+}
+
+bool Locomotion::launch(const glm::vec3& addedVelocity)
+{
+    const glm::vec3 velocity = m_state.velocity + addedVelocity;
+    if (m_spawnPending || !finite(addedVelocity) || !finite(velocity) ||
+        !finite(glm::dot(velocity, velocity)) || glm::dot(addedVelocity, addedVelocity) <= 1.e-12f)
+        return false;
+    m_state.velocity = m_state.relativeVelocity = velocity;
+    m_state.acceleration = glm::vec3(0);
+    m_state.grounded = m_state.braking = false;
+    m_state.support = {};
+    m_state.hands = {};
+    m_state.footProbes = {};
+    m_state.inputAmount = 0;
+    m_state.landingImpact = m_state.wallImpact = 0;
+    m_state.wallNormal = glm::vec3(0);
+    m_state.externallyLaunched = true;
+    ++m_state.externalLaunchSequence;
+    m_state.mode = m_state.waitingForCollision ? LocomotionMode::WaitingForCollision : LocomotionMode::Airborne;
+    m_state.airborneSeconds = m_state.fallDistance = 0;
+    m_state.takeoffSpeed = glm::length(horizontal(velocity));
+    m_airPeak = m_state.position.y;
+    m_groundGrace = 0;
+    m_grabCooldown = .25f;
+    m_pendingJump = m_pendingRelease = m_pendingMovePress = false;
+    m_inputWasActive = m_brakeNeedsPress = false;
+    clearLandingPrediction();
+    return true;
 }
 
 bool Locomotion::spawn(Ge::CharacterSurfaceQuery& query)
@@ -603,6 +639,7 @@ void Locomotion::updateAirborne(float dt, bool previouslyGrounded, Ge::Character
 {
     if (m_state.grounded || hanging())
     {
+        m_state.externallyLaunched = false;
         m_state.airborneSeconds = 0.0f;
         clearLandingPrediction();
         return;

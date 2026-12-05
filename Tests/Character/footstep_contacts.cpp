@@ -133,6 +133,62 @@ void finiteGuards()
     }
 }
 
+void audioContacts()
+{
+    Fixture f; FootstepContact result;
+    f.state.relativeVelocity = {0, 0, 40};
+    f.event.ageSeconds = .04f;
+    // Both samples are plausible, but they describe different instants. Dust
+    // keeps its visual restriction; sound anchors to the existing terrain hit.
+    f.state.footProbes[0].surface.point.z = .65f;
+    f.pose.feetWorld[0].z = -.65f;
+    require(!footstepContact(f.event, f.state, f.pose, result), "Dust unexpectedly extrapolated its sole");
+    require(footstepAudioContact(f.event, f.state, result), "Physics/render offset suppressed an authored sprint sound");
+    require(glm::length(result.point - (f.state.footProbes[0].surface.point + glm::vec3(0, .012f, 0))) < .00001f,
+        "Audio did not use the already queried terrain point");
+    f.pose.feetWorld[0].y += .8f;
+    require(footstepAudioContact(f.event, f.state, result), "Later swing pose vetoed an already crossed sound contact");
+    for (unsigned side = 0; side < 2; ++side)
+    {
+        f.event.foot = side;
+        auto& hit = f.state.footProbes[side].surface;
+        hit.normal = glm::normalize(glm::vec3(.2f, 1, -.3f));
+        require(footstepAudioContact(f.event, f.state, result) &&
+            glm::length(result.point - hit.point - hit.normal * .012f) < .00001f,
+            "Audio lost its foot identity or slope normal");
+    }
+    for (unsigned invalid = 0; invalid < 13; ++invalid)
+    {
+        Fixture bad;
+        if (invalid == 0) bad.event.sequence = 0;
+        if (invalid == 1) bad.event.foot = 2;
+        if (invalid == 2) bad.event.ageSeconds = -.01f;
+        if (invalid == 3) bad.event.ageSeconds = .101f;
+        if (invalid == 4) bad.state.grounded = false;
+        if (invalid == 5) bad.state.mode = LocomotionMode::Hanging;
+        if (invalid == 6) bad.state.spawnPending = true;
+        if (invalid == 7) bad.state.waitingForCollision = true;
+        if (invalid == 8) bad.state.relativeVelocity = glm::vec3(0);
+        if (invalid == 9) bad.state.footProbes[0].valid = false;
+        if (invalid == 10) bad.state.footProbes[0].surface.anchor.id = 0;
+        if (invalid == 11) bad.state.footProbes[0].surface.kind = Ge::SurfaceKind::Generic;
+        if (invalid == 12) bad.state.footProbes[0].surface.point.x = 100;
+        require(!footstepAudioContact(bad.event, bad.state, result), "Invalid/remote ground emitted an authored sound");
+    }
+    for (float value : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+        -std::numeric_limits<float>::infinity()})
+        for (unsigned invalid = 0; invalid < 5; ++invalid)
+        {
+            Fixture bad;
+            if (invalid == 0) bad.event.ageSeconds = value;
+            if (invalid == 1) bad.state.position.x = value;
+            if (invalid == 2) bad.state.relativeVelocity.x = value;
+            if (invalid == 3) bad.state.footProbes[0].surface.point.x = value;
+            if (invalid == 4) bad.state.footProbes[0].surface.normal.x = value;
+            require(!footstepAudioContact(bad.event, bad.state, result), "Non-finite contact entered audio");
+        }
+}
+
 void scrapeCadenceAndGates()
 {
     Fixture f;
@@ -224,7 +280,7 @@ int main()
 {
     try
     {
-        geometry(); eligibility(); finiteGuards(); scrapeCadenceAndGates();
+        geometry(); eligibility(); finiteGuards(); audioContacts(); scrapeCadenceAndGates();
         std::cout << "Footstep contacts passed: both feet, flat/slope projection, terrain provenance, low-foot validation, state/age exclusions, finite guards and bounded contact-only scraping at 15/30/60/120Hz\n";
     }
     catch (const std::exception& error)

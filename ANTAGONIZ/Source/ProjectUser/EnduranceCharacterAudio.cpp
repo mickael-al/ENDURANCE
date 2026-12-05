@@ -271,7 +271,7 @@ void Player::update(float dt, const EnduranceCharacter::LocomotionState& state,
         if (event.sequence <= m->footSequence) continue;
         m->footSequence = event.sequence;
         FootstepContact contact;
-        if (footstepContact(event, state, pose, contact))
+        if (footstepAudioContact(event, state, contact))
             m->impact(speed < 3.2f ? Cue::Walk : Cue::Run, contact.point,
                 footGain * (.45f + .35f * std::clamp(speed / 15.0f, 0.0f, 1.0f)));
     }

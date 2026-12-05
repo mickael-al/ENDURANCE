@@ -37,7 +37,7 @@ def settings(age, *, altitude=0., opacity=.45, life=2., billows=80, grains=40,
                        *wind, opacity, *surface, .35, .52, .38, .24, .3,
                        initial_radius, radius, 1., size_scale, 741, billows, grains, 80,
                        *cone, cone_angle, velocity_min, velocity_max, drag, turbulence,
-                       *wind_displacement, 1.5)
+                       *wind_displacement, 1.0)
 
 
 class Fixture:

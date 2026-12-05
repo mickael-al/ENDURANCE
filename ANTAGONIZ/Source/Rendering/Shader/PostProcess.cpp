@@ -10,6 +10,10 @@
 #include "ColorTint.hpp"
 #include "GraphicsDataMisc.hpp"
 #include "Debug.hpp"
+#include "GraphiquePipelineManager.hpp"
+#include "GraphiquePipeline.hpp"
+#include <cstdint>
+#include <cstring>
 #include <algorithm>
 #include <climits>
 #ifdef GE_ENABLE_OIL_PAINTING
@@ -41,6 +45,16 @@ namespace Ge
 			if (!m_modules[i]->initialize(gdm))
 				return false;
 		}
+        // Prewarm the small final overlay, avoiding shader work during failure.
+        const auto* pc = Engine::getPtrClassAddr();
+        if (!pc || !pc->graphiquePipelineManager) return false;
+        ShaderCacheOptions cache;
+        cache.enabled = true;
+        m_fadePipeline = pc->graphiquePipelineManager->createPipeline(
+            "../Asset/Shader/screen_fade.fs.glsl", "../Asset/Shader/pp.vs.glsl",
+            false, true, true, 1, {}, cache);
+        if (!m_fadePipeline || !m_fadePipeline->isValid()) return false;
+        m_fadeLocation = glGetUniformLocation(m_fadePipeline->getProgram(), "uOpacity");
 		m_environmentEffects->setState(m_environmentState);
 		return true;
 	}
@@ -219,6 +233,72 @@ namespace Ge
 		}
 	}
 
+    void PostProcess::setScreenFade(float opacity)
+    {
+        // Bit inspection remains valid under the release build's fast-math.
+        std::uint32_t bits;
+        static_assert(sizeof(bits) == sizeof(opacity), "Expected 32-bit float");
+        std::memcpy(&bits, &opacity, sizeof(bits));
+        m_screenFade = (bits & 0x7f800000u) == 0x7f800000u
+            ? 0.0f : (std::clamp)(opacity, 0.0f, 1.0f);
+    }
+
+    void PostProcess::renderScreenFade(ShapeBuffer* sb, unsigned frameBuffer)
+    {
+        if (!(m_screenFade > 0.0f) || !m_fadePipeline || !m_gdm || !sb ||
+            !m_gdm->str_width || !m_gdm->str_height ||
+            m_gdm->str_width > static_cast<unsigned>(INT_MAX) ||
+            m_gdm->str_height > static_cast<unsigned>(INT_MAX)) return;
+
+        // This is the last presentation draw, after tone mapping and HUD. It
+        // never samples the rendered scene or allocates an intermediate target.
+        // Restore caller state because platform HUD windows may have used it.
+        GLint framebuffer, program, vao, viewport[4], sourceRgb, destinationRgb;
+        GLint sourceAlpha, destinationAlpha, equationRgb, equationAlpha, polygon[2];
+        GLboolean colorMask[4];
+        const GLboolean depth = glIsEnabled(GL_DEPTH_TEST), cull = glIsEnabled(GL_CULL_FACE);
+        const GLboolean blend = glIsEnabled(GL_BLEND), scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &framebuffer);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        glGetIntegerv(GL_BLEND_SRC_RGB, &sourceRgb);
+        glGetIntegerv(GL_BLEND_DST_RGB, &destinationRgb);
+        glGetIntegerv(GL_BLEND_SRC_ALPHA, &sourceAlpha);
+        glGetIntegerv(GL_BLEND_DST_ALPHA, &destinationAlpha);
+        glGetIntegerv(GL_BLEND_EQUATION_RGB, &equationRgb);
+        glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &equationAlpha);
+        glGetIntegerv(GL_POLYGON_MODE, polygon);
+        glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, frameBuffer);
+        glViewport(0, 0, static_cast<int>(m_gdm->str_width), static_cast<int>(m_gdm->str_height));
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        glEnable(GL_BLEND);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glUseProgram(m_fadePipeline->getProgram());
+        glUniform1f(m_fadeLocation, m_screenFade);
+        glBindVertexArray(sb->getVAO());
+        glDrawElements(GL_TRIANGLES, sb->getIndiceSize(), GL_UNSIGNED_INT, nullptr);
+        glBindVertexArray(static_cast<unsigned>(vao));
+        glUseProgram(static_cast<unsigned>(program));
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, static_cast<unsigned>(framebuffer));
+        glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+        glPolygonMode(GL_FRONT_AND_BACK, static_cast<unsigned>(polygon[0]));
+        glBlendEquationSeparate(static_cast<unsigned>(equationRgb), static_cast<unsigned>(equationAlpha));
+        glBlendFuncSeparate(static_cast<unsigned>(sourceRgb), static_cast<unsigned>(destinationRgb),
+            static_cast<unsigned>(sourceAlpha), static_cast<unsigned>(destinationAlpha));
+        if (depth) glEnable(GL_DEPTH_TEST);
+        if (cull) glEnable(GL_CULL_FACE);
+        if (scissor) glEnable(GL_SCISSOR_TEST);
+        if (!blend) glDisable(GL_BLEND);
+    }
+
 	void PostProcess::release()
 	{
 		for (int i = 0; i < m_modules.size(); i++)
@@ -226,6 +306,15 @@ namespace Ge
 			m_modules[i]->release();
 			delete m_modules[i];
 		}		
+        if (m_fadePipeline)
+        {
+            const auto* pc = Engine::getPtrClassAddr();
+            if (pc && pc->graphiquePipelineManager)
+                pc->graphiquePipelineManager->destroyPipeline(m_fadePipeline);
+        }
+        m_fadePipeline = nullptr;
+        m_fadeLocation = -1;
+        m_screenFade = 0.0f;
 		m_modules.clear();
 		m_bloom = nullptr;
 		m_depthOfField = nullptr;

@@ -20,3 +20,6 @@ target_include_directories(endurance_moon_model PRIVATE
     ../ANTAGONIZ/Header/ProjectUser ../ThirdParty)
 target_compile_features(endurance_moon_model PRIVATE cxx_std_17)
 set_target_properties(endurance_moon_model PROPERTIES CXX_EXTENSIONS OFF)
+
+# Colossus generation now requires the scene's OpenGL compute context.
+# Its former CPU-only bake executable was removed with the old generator.

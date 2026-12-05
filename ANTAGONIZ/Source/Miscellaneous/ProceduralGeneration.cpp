@@ -203,6 +203,7 @@ struct ProceduralGeneration::Impl
     ProceduralGeneration* registered = nullptr;
     GpuMesher gpu;
     CollisionCache collision;
+    ResidentSurfaceSampler surfaceSampler;
     LodConfig lod;
     struct ReadyChunk
     {
@@ -395,6 +396,7 @@ struct ProceduralGeneration::Impl
         if (registered && pipelines) pipelines->removeCustomRenderer(registered);
         planner.reset();
         collision.shutdown();
+        surfaceSampler.shutdown();
         gpu.shutdown();
         if (materialBuffer) glDeleteBuffers(1, &materialBuffer);
         if (fineTexture) glDeleteTextures(1, &fineTexture);
@@ -1234,6 +1236,40 @@ std::uint64_t ProceduralGeneration::getCoverageRevision() const noexcept
 {
     return m_impl ? m_impl->visibleRevision : 0;
 }
+
+bool ProceduralGeneration::submitResidentSurfaceQueries(
+    const std::vector<ProceduralTerrain::ResidentSurfaceQuery>& queries, std::uint64_t token)
+{
+    if (!m_impl || !m_impl->active) return false;
+    auto& sampler = m_impl->surfaceSampler;
+    if (!sampler.initialized())
+    {
+        // A missing/invalid shader is a persistent setup error, not a reason to
+        // retry compilation every event tick. Reinitializing terrain retries it.
+        if (!sampler.lastError().empty()) return false;
+        std::string error;
+        if (!sampler.initialize(m_config.shaderDirectory + "/resident_surface.C.glsl", error)) return false;
+    }
+    return sampler.submit(m_impl->gpu.vertexBuffer(), m_impl->visible, queries, token);
+}
+bool ProceduralGeneration::pollResidentSurfaceQueries(ProceduralTerrain::ResidentSurfaceBatch& result)
+{ return m_impl && m_impl->surfaceSampler.poll(m_impl->visible, result); }
+void ProceduralGeneration::cancelResidentSurfaceQueries()
+{ if (m_impl) m_impl->surfaceSampler.cancel(); }
+bool ProceduralGeneration::residentSurfaceAvailable(const ProceduralTerrain::ResidentSurfaceQuery& query) const
+{ return m_impl && ProceduralTerrain::residentSurfaceAvailable(m_impl->visible, query); }
+const std::vector<ProceduralTerrain::MeshHandle>& ProceduralGeneration::residentSurfaceMeshes() const noexcept
+{
+    static const std::vector<ProceduralTerrain::MeshHandle> empty;
+    return m_impl ? m_impl->visible : empty;
+}
+const std::string& ProceduralGeneration::residentSurfaceError() const noexcept
+{
+    static const std::string empty;
+    return m_impl ? m_impl->surfaceSampler.lastError() : empty;
+}
+unsigned ProceduralGeneration::residentSurfaceVertexBuffer() const noexcept
+{ return m_impl && m_impl->active ? m_impl->gpu.vertexBuffer() : 0; }
 
 unsigned int ProceduralGeneration::getObjectInstanceBuffer() const noexcept
 { return m_impl ? m_impl->gpu.objectInstanceBuffer() : 0; }

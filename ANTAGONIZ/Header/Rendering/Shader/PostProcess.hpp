@@ -15,6 +15,7 @@ namespace Ge
 	class Bloom;
 	class DepthOfField;
 	class ColorTint;
+	class GraphiquePipeline;
 #ifdef GE_ENABLE_OIL_PAINTING
 	class OilPainting;
 #endif
@@ -22,6 +23,10 @@ namespace Ge
 	{
 	public:
 		PPSetting* getPPSetting();
+        // Render-thread presentation overlay. Zero bypasses every GL call;
+        // does not modify scene/environment grading and needs no render target.
+        void setScreenFade(float opacity);
+        float screenFade() const { return m_screenFade; }
 		void setAtmosphereActive(bool active) { m_atmosphereActive = active; }
         // Called by the game on the render thread. Zero state removes this pass.
         void setEnvironmentEffects(const EnvironmentScreenState& state)
@@ -39,11 +44,15 @@ namespace Ge
 		bool initialize(GraphicsDataMisc* gdm);			
 		void compute(unsigned int frameBuffer, unsigned int texture, unsigned int depthTexture, ShapeBuffer * fullScreenTriangle);
 		void release();
+        void renderScreenFade(ShapeBuffer* fullScreenTriangle, unsigned frameBuffer = 0);
 	private:
 		friend class Window;
 		void resize(int width, int height);
 	private:
 		bool ensurePostTargets(int width, int height, unsigned requiredCount);
+        GraphiquePipeline* m_fadePipeline = nullptr;
+        int m_fadeLocation = -1;
+        float m_screenFade = 0.0f;
 		bool m_atmosphereActive = false;
 		GraphicsDataMisc* m_gdm = nullptr;
 		std::vector<ModulePP*> m_modules;
