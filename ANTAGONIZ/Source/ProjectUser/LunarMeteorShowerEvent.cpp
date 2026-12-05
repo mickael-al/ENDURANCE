@@ -10,6 +10,7 @@
 #include "ProceduralTerrain.hpp"
 #include "ProceduralTerrainResidentSurface.hpp"
 #include "EnduranceBiomeEffects.hpp"
+#include "EnduranceCharacterHazards.hpp"
 #include "CameraManager.hpp"
 #include "Camera.hpp"
 #include "PointeurClass.hpp"
@@ -287,6 +288,8 @@ void LunarMeteorShowerEvent::update(float elapsed)
         if(!terrain || !meteorSurfaceAvailable(terrain->residentSurfaceMeshes(), impact.position))
         { m->motion.discard(impact.id); ++m->refused; continue; }
         ++m->impacts;
+        Endurance::sceneCharacterHazards().emit(Endurance::meteorHazard(
+            impact.position, impact.normal, impact.velocity, impact.diameter, impact.id));
         if(camera && frameImpactCount < frameImpacts.size())
             frameImpacts[frameImpactCount++] = impact;
     }

@@ -10,6 +10,7 @@ for math in -fno-fast-math -ffast-math; do
         -I "$root/ThirdParty" -I "$root/ThirdParty/glm" -I "$root/ThirdParty/imgui-cmake/Header" \
         "$root/Tests/Meteorite/check_event.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/MeteorShowerMotion.cpp" \
+        "$root/ANTAGONIZ/Source/ProjectUser/EnduranceCharacterHazards.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/MeteoriteBakedAsset.cpp" \
         "$root/ANTAGONIZ/Source/Miscellaneous/ProceduralTerrainResidentSurfacePolicy.cpp" \
         -o "$binary"

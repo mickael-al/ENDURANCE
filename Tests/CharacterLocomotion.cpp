@@ -733,6 +733,100 @@ void streamingAndInvalidInputs()
         "A locked probe must follow translation and rotation of its own narrow support");
 }
 
+void externalHazardLaunch()
+{
+    World restoredWorld = floor(); Locomotion restored;
+    restored.reset({12, .006f, 34}, {}, false, {-3, 5, 0});
+    run(restored, restoredWorld, {}, 3);
+    require(glm::length(restored.state().forward - glm::vec3(-1, 0, 0)) < .00001f && restored.state().grounded,
+        "Respawn did not retain the checkpoint's normalized horizontal heading");
+    const auto restoredPosition = restored.state().position;
+    restored.reset(restored.state().position, restored.state().velocity, false, restored.state().forward);
+    require(restored.state().position == restoredPosition &&
+        glm::length(restored.state().forward - glm::vec3(-1, 0, 0)) < .00001f,
+        "Reset arguments referencing the current state were cleared before being captured");
+    for (const auto& invalid : {glm::vec3(0), glm::vec3(0, 10, 0),
+        glm::vec3(std::numeric_limits<float>::quiet_NaN(), 0, 0),
+        glm::vec3(std::numeric_limits<float>::infinity(), 0, 1)})
+    {
+        restored.reset({12, .006f, 34}, {}, false, invalid);
+        require(restored.state().forward == glm::vec3(0, 0, 1),
+            "Invalid/vertical-only respawn heading escaped the finite normalized fallback");
+    }
+    // At every supported input rate, an impact interrupts a grounded sprint
+    // without replacing its momentum, clocks or ordinary capsule collisions.
+    for (float dt : {1.0f / 30, 1.0f / 60, 1.0f / 120})
+    {
+        World world = floor(); Locomotion c;
+        c.reset({0, .006f, 0}, {0, 0, 40}, false);
+        LocomotionInput input; input.wishMove = {0, 0, 1};
+        run(c, world, input, 2, dt);
+        const auto before = c.state();
+        require(before.grounded && c.launch({12, 24, 0}), "A grounded sprint refused a valid shockwave");
+        require(c.state().position == before.position && c.state().seconds == before.seconds &&
+            glm::length(c.state().velocity - before.velocity - glm::vec3(12, 24, 0)) < .0001f &&
+            c.state().relativeVelocity == c.state().velocity,
+            "Shockwave teleported the capsule, reset its clock or replaced existing momentum");
+        require(!c.state().grounded && c.state().externallyLaunched && !c.state().support.anchor.id &&
+            !c.state().footProbes[0].valid && !c.state().footProbes[1].valid &&
+            c.state().externalLaunchSequence == 1 && c.state().jumpSequence == before.jumpSequence,
+            "Shockwave retained support or was incorrectly published as a voluntary jump");
+        run(c, world, {}, 1, dt);
+        require(!c.state().grounded && c.state().position.y > before.position.y + .15f &&
+            c.state().externallyLaunched && c.state().externalLaunchSequence == 1,
+            "Permissive ground adhesion cancelled the launch or a substep replayed it");
+        bool predicted = false;
+        for (unsigned frame = 0; frame < unsigned(std::lround(5 / dt)) && !c.state().grounded; ++frame)
+        {
+            run(c, world, {}, 1, dt);
+            predicted |= c.state().velocity.y < 0 && c.state().landingPredicted &&
+                c.state().predictedLandingSeconds > 0 && c.state().predictedLandingSeconds < .65f;
+        }
+        require(predicted && c.state().grounded && !c.state().externallyLaunched &&
+            c.state().externalLaunchSequence == 1 && c.state().landingSequence == before.landingSequence + 1,
+            "Launched flight did not predict landing, land once and clear the temporary launch state");
+        require(c.state().velocity.z > 39.5f && c.state().position.z > 100,
+            "Launched flight lost the preceding sprint's horizontal momentum");
+        run(c, world, {}, 2, dt);
+        require(c.state().landingSequence == 1 && c.state().externalLaunchSequence == 1,
+            "A finished launch replayed its impact after landing");
+    }
+
+    World world = floor(); Locomotion c;
+    c.reset({0, 10, 0}, {5, -4, 0}, false);
+    run(c, world, {}, 1);
+    require(c.launch({10, 20, 0}), "Airborne character refused an additional impulse");
+    const auto launched = c.state();
+    LocomotionInput missing; missing.collisionReady = false;
+    run(c, world, missing, 120);
+    require(c.state().position == launched.position && c.state().velocity == launched.velocity &&
+        c.state().seconds == launched.seconds && c.state().externalLaunchSequence == 1 &&
+        c.state().externallyLaunched,
+        "Missing collision geometry advanced or discarded a pending airborne impulse");
+    run(c, world, {}, 1);
+    require(c.state().position.y > launched.position.y && c.state().externalLaunchSequence == 1,
+        "Streaming resumption failed to resume the same launch exactly once");
+    require(c.launch({-2, 8, 3}) && c.state().externalLaunchSequence == 2,
+        "A subsequent real impact did not produce its own persistent launch event");
+    const auto valid = c.state();
+    require(!c.launch({0, 0, 0}) && !c.launch({std::numeric_limits<float>::quiet_NaN(), 1, 0}) &&
+        !c.launch({std::numeric_limits<float>::infinity(), 1, 0}) &&
+        !c.launch({std::numeric_limits<float>::max(), 1, 0}) &&
+        c.state().velocity == valid.velocity && c.state().externalLaunchSequence == valid.externalLaunchSequence,
+        "Invalid/zero/overflowing impulses corrupted state or published false events");
+    c.reset({0, 0, 0});
+    require(!c.launch({1, 20, 0}) && c.state().spawnPending && !c.state().externallyLaunched,
+        "A launch bypassed the initial valid-terrain spawn gate");
+
+    World wall = floor(); wall.add({1, 0, 0}, {-1, 0, 0});
+    c.reset({0, .006f, 0}, {}, false); run(c, wall, {}, 1);
+    require(c.launch({120, 20, 30}), "Wall fixture launch failed");
+    run(c, wall, {}, 1, 1.0f / 30);
+    require(c.state().position.x < .781f && std::abs(c.state().velocity.x) < .001f &&
+        c.state().velocity.z > 29.9f && c.state().externallyLaunched,
+        "Shockwave bypassed swept wall collision or discarded surviving tangential momentum");
+}
+
 void hands()
 {
     World world;
@@ -747,6 +841,14 @@ void hands()
     require(c.state().position.y > .2f, "Hanging character fell throughits handconstraints");
     require(c.state().hands[0].point.x > 0 && c.state().hands[1].point.x < 0,
         "Hand indices must match actualrig anatomicalLeft+X/Right-X");
+    Locomotion launched = c;
+    require(launched.launch({0, 15, -12}) && !launched.state().hands[0].valid &&
+        !launched.state().hands[1].valid && launched.state().mode == LocomotionMode::Airborne,
+        "Shockwave failed to detach a hanging character from both hand anchors");
+    run(launched, world, input, 1);
+    require(!launched.state().hands[0].valid && !launched.state().hands[1].valid &&
+        launched.state().externallyLaunched,
+        "A held grab immediately reattached the launched character");
     Locomotion steered = c, untouched = c;
     World steeredWorld = world, untouchedWorld = world;
     LocomotionInput handInput = input; handInput.wishMove = {1, 0, 0};
@@ -773,8 +875,8 @@ int main()
     try
     {
         accelerationAndMomentum(); collisionAndNoCharge(); brakingAndSmoothTurning(); facingTracksTravel(); airSteeringAndMomentum();
-        slopesAirAndPlatforms(); permissiveGroundSupport(); jumpHeightAndCeilings(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); hands();
-        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking and turn-to-run, velocity-facing, bounded air steering, CCD/sliding, permissive ground support, slopes, 20m jump apex/ceilings, bounded landing prediction, platforms, streaming, hands, finite guards\n";
+        slopesAirAndPlatforms(); permissiveGroundSupport(); jumpHeightAndCeilings(); airborneTelemetryAndPrediction(); streamingAndInvalidInputs(); externalHazardLaunch(); hands();
+        std::cout << "Character locomotion passed: 40m/s in 15s, responsive start, braking and turn-to-run, velocity-facing, bounded air steering, CCD/sliding, permissive ground support, slopes, 20m jump apex/ceilings, bounded landing prediction, hazard launches and recovery, platforms, streaming, hands, finite guards\n";
     }
     catch (const std::exception& e) { std::cerr << "Character locomotion failed: " << e.what() << '\n'; return 1; }
 }

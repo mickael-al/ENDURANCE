@@ -62,6 +62,9 @@ public:
     bool enabled = true, hairPhysics = true, clothPhysics = true;
     bool preciseRendering = true; // Selected at start; false restores legacy shaders.
     bool movementEnabled = false;
+    bool failureEnabled = true;
+    float checkpointDelay = .75f, failureFadeOut = .35f, failureFadeIn = .50f;
+    float ragdollRecoveryLead = .65f;
     bool footstepParticles = true;
     float footstepDensity = 1.0f;
     int footstepBiomeOverride = -1; // -1 samples the terrain; other values preview a biome recipe.
@@ -101,6 +104,7 @@ public:
     float waistHeight = -1.0f;
     unsigned beltParticles = 240;
 private:
+    void updateRecovery(float dt, EnduranceCharacter::LocomotionState& state);
     void afterPose(float deltaSeconds);
     struct Impl;
     std::unique_ptr<Impl> m;

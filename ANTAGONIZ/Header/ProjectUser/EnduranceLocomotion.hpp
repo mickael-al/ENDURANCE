@@ -73,6 +73,9 @@ struct LocomotionState
     glm::vec3 wallNormal{0.0f}, aimDirection{0.0f, 0.0f, 1.0f};
     bool grounded = false, waitingForCollision = true, spawnPending = true, aiming = false;
     bool braking = false;
+    // Hazard impulses use ordinary swept flight, while the presentation may
+    // temporarily replace the authored pose with a ragdoll.
+    bool externallyLaunched = false;
     float inputAmount = 0.0f;
     float landingImpact = 0.0f, wallImpact = 0.0f;
     float lastLandingImpact = 0.0f;
@@ -86,6 +89,7 @@ struct LocomotionState
     std::array<FootProbe, 2> footProbes;
     LocomotionMode mode = LocomotionMode::WaitingForCollision;
     std::uint64_t sequence = 0, landingSequence = 0, jumpSequence = 0;
+    std::uint64_t externalLaunchSequence = 0;
     double seconds = 0.0;
 };
 
@@ -98,7 +102,12 @@ public:
     using Input = LocomotionInput;
     using State = LocomotionState;
     LocomotionSettings settings;
-    void reset(const glm::vec3& feet, const glm::vec3& velocity = glm::vec3(0.0f), bool findGround = true);
+    void reset(const glm::vec3& feet, const glm::vec3& velocity = glm::vec3(0.0f), bool findGround = true,
+        const glm::vec3& forward = glm::vec3(0.0f, 0.0f, 1.0f));
+    // Physics-task only, once per accepted impact. Adds world-space momentum
+    // without resetting the simulation clock or inventing a voluntary jump.
+    // A streaming pause retains the impulse until collision geometry is ready.
+    bool launch(const glm::vec3& addedVelocity);
     void step(float deltaSeconds, const LocomotionInput& input, Ge::CharacterSurfaceQuery& query);
     const LocomotionState& state() const { return m_state; }
 

@@ -13,6 +13,7 @@
 #include "ProceduralTerrain.hpp"
 #include "ProceduralTerrainResidentSurface.hpp"
 #include "EnduranceBiomeEffects.hpp"
+#include "EnduranceCharacterHazards.hpp"
 #include "Engine.hpp"
 #include "PointeurClass.hpp"
 #include "CameraManager.hpp"
@@ -405,6 +406,8 @@ void StoneColossusEvent::update(float elapsed)
     while(m->motion.takeImpact(impact))
     {
         const auto sequence=++m->impactSequences[impact.leg];
+        Endurance::sceneCharacterHazards().emit(Endurance::colossusHazard(
+            impact.position, impact.normal, m->footRadius[impact.leg], sequence));
         FootImpactEffect effect;
         effect.position=impact.position;effect.normal=impact.normal;effect.wind=wind;
         effect.footRadius=m->footRadius[impact.leg];effect.lod=lod;

@@ -19,6 +19,7 @@ for math in -fno-fast-math -ffast-math; do
         "$root/ANTAGONIZ/Source/ProjectUser/ProceduralColossusRig.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/ProceduralColossus.cpp" \
         "$root/ANTAGONIZ/Source/ProjectUser/StoneColossusMotion.cpp" \
+        "$root/ANTAGONIZ/Source/ProjectUser/EnduranceCharacterHazards.cpp" \
         "$root/ANTAGONIZ/Source/Miscellaneous/ProceduralTerrainResidentSurfacePolicy.cpp" \
         -o "$temporary/check_world_events"
     "$temporary/check_world_events" "$temporary"

@@ -19,6 +19,7 @@
 #include "Services.hpp"
 #include "ProceduralColossusExport.hpp"
 #include "StoneColossusMotion.hpp"
+#include "EnduranceCharacterHazards.hpp"
 #include <glm/gtc/matrix_transform.hpp>
 #define private public
 #include "EnduranceWorldEvents.hpp"
@@ -74,6 +75,7 @@ struct Fixture
     ptrClass services;
     ProceduralTerrainComponent terrain;
     Fixture() {
+        Endurance::sceneCharacterHazards().setEnabled(true);
         cameras.current=&camera;services={&cameras,&renderer,&time,&sound};Ge::Engine::services=&services;
         ProceduralTerrainComponent::current=&terrain;
         for(int x:{12,20}) {
@@ -81,7 +83,8 @@ struct Fixture
             mesh.extent=256;mesh.baseChunkCoordinate={{x,-1,0}};terrain.meshes.push_back(mesh);
         }
     }
-    ~Fixture() { Ge::Engine::services=nullptr;ProceduralTerrainComponent::current=nullptr; }
+    ~Fixture() { Ge::Engine::services=nullptr;ProceduralTerrainComponent::current=nullptr;
+        Endurance::sceneCharacterHazards().setEnabled(false); }
 };
 void ticks(EnduranceWorldEventsComponent& event,unsigned count) { while(count--) event.update(); }
 auto& actor(EnduranceWorldEventsComponent& event) { return *event.m->colossus->m; }
@@ -194,6 +197,11 @@ void run(const std::filesystem::path& directory)
     requireEvent(actor(event).audio->plants>0 && actor(event).audio->last.position.y==-80 &&
         actor(event).audio->last.lod==2 && actor(event).effects.planted==0,
         "Distant/submerged foot audio was incorrectly tied to particle admission");
+    Endurance::CharacterHazard physicalImpact;
+    requireEvent(Endurance::sceneCharacterHazards().take(physicalImpact) &&
+        physicalImpact.kind==Endurance::CharacterHazardKind::Colossus && physicalImpact.position.y==-80 &&
+        physicalImpact.fatalRadius>0 && physicalImpact.shockRadius>physicalImpact.fatalRadius,
+        "Distant/submerged physical foot impact was incorrectly tied to particle admission");
     scene.camera.position.x=0;
     // Residency loss must freeze an already visible actor without a new probe.
     scene.terrain.available=false;actor(event).nextResidency=0;event.update();

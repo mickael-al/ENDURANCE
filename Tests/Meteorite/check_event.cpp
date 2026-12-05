@@ -21,6 +21,7 @@
 #include "MeteorTerrainSampler.hpp"
 #include "MeteorShowerMotion.hpp"
 #include "MeteoriteBakedAsset.hpp"
+#include "EnduranceCharacterHazards.hpp"
 #include "imgui.h"
 #define private public
 #include "LunarMeteorShowerEvent.hpp"
@@ -45,6 +46,8 @@ void reset()
     missing=stale=hold=rendererFailure=effectFailure=samplerFailure=false;coverage=true;
     impacts.clear();seen.clear();
     audioStarts=audioUpdates=audioImpacts=0;heardImpacts.clear();
+    Endurance::sceneCharacterHazards().clear();
+    Endurance::sceneCharacterHazards().setEnabled(true);
 }
 }
 namespace EnduranceMeteor
@@ -246,6 +249,8 @@ void run(const std::filesystem::path& repository)
     Test::require(variants.size()==3&&peak>=3&&sawSpin,"Three rotating simultaneous model variants not exercised");
     Test::require(sawSettled&&!Test::impacts.empty()&&event.m->impacts==Test::impacts.size(),"Impacts/half-buried settled models missing");
     Test::require(Test::audioImpacts==event.m->impacts&&Test::liveAudio==0,"Audio contacts missing or completed event retained sources");
+    Test::require(Endurance::sceneCharacterHazards().pending()==event.m->impacts,
+        "Gameplay did not receive exactly one authoritative contact per meteor");
     for(const auto& impact:Test::impacts)Test::require(std::abs(impact.position.y)<.001,"Impact used embedded centre instead of ground surface");
     Test::require(Test::liveRenderers+Test::liveEffects+Test::liveSamplers==0,"Duration completion leaked callbacks");
     const auto oldSnapshots=Test::snapshots,oldSubmits=Test::raySubmits;
@@ -256,6 +261,8 @@ void run(const std::filesystem::path& repository)
     event.start(&scene.engine,settings);load(event);Test::require(!event.failed(),event.error());
     drain(event);Test::require(event.m->accepted>0&&event.m->impacts>0&&Test::snapshots>0&&Test::effectStarts==0,"Disabling effects disabled geometry or still created particles");
     Test::require(Test::audioImpacts>0,"Visual effect toggle disabled audio");
+    Test::require(Endurance::sceneCharacterHazards().pending()==event.m->impacts,
+        "Visual effect toggle disabled physical meteor hazards");
 
     event.stop();Test::reset();settings.audio=false;
     event.start(&scene.engine,settings);load(event);
@@ -272,6 +279,8 @@ void run(const std::filesystem::path& repository)
         event.start(&scene.engine,settings);load(event);drain(event);
         Test::require(Test::impacts.empty()&&event.m->impacts==0&&event.m->refused>0,"Missing/stale/unloaded contact produced a phantom impact");
         Test::require(Test::audioImpacts==0,"Missing terrain produced a phantom sound");
+        Test::require(Endurance::sceneCharacterHazards().pending()==0,
+            "Missing terrain produced a phantom physical meteor hazard");
     }
     event.stop();Test::reset();event.start(&scene.engine,settings);load(event);event.update(.1f);
     Test::require(event.m->accepted>0,"Long-frame impact setup did not launch flights");

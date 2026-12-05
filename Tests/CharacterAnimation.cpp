@@ -299,6 +299,83 @@ void audibleFootsteps(const Skeleton& skeleton, const std::vector<Animation>& cl
 }
 }
 
+namespace
+{
+void externalLaunchRecovery(const Skeleton& skeleton, const std::vector<Animation>& clips)
+{
+    for (float fps : {30.0f, 60.0f, 120.0f})
+    {
+        const float dt = 1.0f / fps;
+        CharacterAnimation player;
+        require(player.bind(skeleton, clips), "External launch fixture bind failed");
+        step(player, ground(40), 1, fps);
+        auto launched = ground(40);
+        launched.grounded = false; launched.mode = LocomotionMode::Airborne;
+        launched.velocity.y = 25; launched.relativeVelocity = launched.velocity;
+        launched.externallyLaunched = true; launched.externalLaunchSequence = 1;
+        player.update(launched, dt);
+        require(!player.diagnostics().offGroundTransition &&
+            player.diagnostics().mode == CharacterAnimationMode::FallTuck &&
+            player.diagnostics().footstepCount == 0,
+            "A sprint shockwave retained the outgoing running fade or started a voluntary leap");
+        step(player, launched, .25f, fps);
+        require(player.diagnostics().authoringFrame > 10,
+            "An ongoing external launch restarted the aerial clip every frame");
+        validate(player, skeleton);
+
+        auto waiting = launched; waiting.waitingForCollision = true;
+        const auto held = player.pose();
+        step(player, waiting, .25f, fps);
+        require(difference(held, player.pose()) < .00001f,
+            "Streaming wait advanced the launched authored pose");
+        launched.velocity.y = -10; launched.relativeVelocity = launched.velocity;
+        launched.landingPredicted = true; launched.predictedLandingSeconds = .45f;
+        player.update(launched, dt);
+        require(player.diagnostics().mode == CharacterAnimationMode::LandingPrepare,
+            "A launched character did not prepare feet-down before the forecast landing");
+
+        // A second impact during recovery must return to the airborne segment,
+        // even though the character was already airborne before this hit.
+        launched.velocity.y = 25; launched.landingPredicted = false;
+        launched.predictedLandingSeconds = -1; ++launched.externalLaunchSequence;
+        player.update(launched, dt);
+        require(player.diagnostics().mode == CharacterAnimationMode::FallTuck &&
+            player.diagnostics().authoringFrame <= dt * 60 + .01f,
+            "Repeated airborne impact retained a stale landing preparation");
+        auto landed = ground(8); landed.externalLaunchSequence = launched.externalLaunchSequence;
+        landed.landingSequence = 1;
+        step(player, landed, .1f, fps);
+        require(player.diagnostics().mode == CharacterAnimationMode::Run &&
+            player.diagnostics().blendWeight > .999f,
+            "Ragdoll landing delayed the ordinary moving recovery");
+        validate(player, skeleton);
+
+        player.reset(); step(player, ground(8), .5f, fps);
+        auto crest = launched; crest.externallyLaunched = false;
+        crest.externalLaunchSequence = 0; crest.velocity.y = -1;
+        player.update(crest, dt);
+        require(player.diagnostics().offGroundTransition,
+            "Ordinary terrain crest no longer uses its grace fade");
+        player.update(launched, dt);
+        require(!player.diagnostics().offGroundTransition,
+            "A shockwave did not cancel an already-running terrain-crest fade");
+
+        player.reset(); step(player, ground(8), .5f, fps);
+        auto jumping = crest; jumping.velocity.y = 20; jumping.jumpSequence = 1;
+        jumping.takeoffSpeed = 8;
+        player.update(jumping, dt);
+        require(player.diagnostics().mode == CharacterAnimationMode::Takeoff,
+            "Voluntary jump no longer starts its authored takeoff");
+        jumping.externallyLaunched = true; jumping.externalLaunchSequence = 3;
+        player.update(jumping, dt);
+        require(player.diagnostics().mode == CharacterAnimationMode::FallTuck &&
+            !player.diagnostics().offGroundTransition,
+            "External hit during voluntary takeoff kept the intentional jump sequence");
+        validate(player, skeleton);
+    }
+}
+}
+
 int main()
 {
     try
@@ -327,6 +404,7 @@ int main()
 
         footsteps(skeleton, clips);
         audibleFootsteps(skeleton, clips, asset);
+        externalLaunchRecovery(skeleton, clips);
 
         // Idle selection happens only at cycle boundaries, and a long idle
         // eventually gives way to the authored look-around before returning.
@@ -833,7 +911,7 @@ int main()
         require(std::abs(hips.x) < .0001f && std::abs(hips.y - 1.2f) < .0001f &&
             std::abs(glm::length(child - hips) - 1) < .0001f,
             "In-place conversion removed vertical bounce or altered limb lengths");
-        std::puts("Authored animation: real FBX, per-foot contacts and 40m/s audio eligibility at15/30/60/120Hz without idle/air/replay events, longer idle blends, sprint contact/flight timing, live ground-loss fades, brief recontact, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
+        std::puts("Authored animation: real FBX, per-foot contacts and 40m/s audio eligibility at15/30/60/120Hz without idle/air/replay events, longer idle blends, sprint contact/flight timing, live ground-loss fades, brief recontact, slide, short/long jumps, external-launch interruption/recovery, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
         return 0;
     }
     catch (const std::exception& error)
