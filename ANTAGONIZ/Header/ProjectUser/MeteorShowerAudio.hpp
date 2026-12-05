@@ -15,7 +15,7 @@ struct Impact;
 struct MeteorAudioSettings
 {
     float volume = .85f;
-    float flightGain = .28f, impactGain = .9f, debrisGain = .42f, rubbleGain = .28f;
+    float flightGain = .35f, impactGain = 1.125f, debrisGain = .42f, rubbleGain = .28f;
     // Metres from the source centre. These are true silence boundaries, not
     // OpenAL's attenuation clamp. Small fragments use one third of the range
     // (one quarter for rubble); 1000 m fragments use the full range.

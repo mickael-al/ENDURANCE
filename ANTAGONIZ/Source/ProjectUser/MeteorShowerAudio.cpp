@@ -304,8 +304,8 @@ void MeteorShowerAudio::update(float dt, const Instance* instances, std::size_t 
     const glm::dvec3& listenerWorld, const glm::vec3& listenerForward)
 {
     m->applied.volume = bounded(settings.volume, .85f, 0, 1);
-    m->applied.flightGain = bounded(settings.flightGain, .28f, 0, 2);
-    m->applied.impactGain = bounded(settings.impactGain, .9f, 0, 2);
+    m->applied.flightGain = bounded(settings.flightGain, .35f, 0, 2);
+    m->applied.impactGain = bounded(settings.impactGain, 1.125f, 0, 2);
     m->applied.debrisGain = bounded(settings.debrisGain, .42f, 0, 2);
     m->applied.rubbleGain = bounded(settings.rubbleGain, .28f, 0, 2);
     m->applied.flightRange = bounded(settings.flightRange, 12000, 100, 100000);

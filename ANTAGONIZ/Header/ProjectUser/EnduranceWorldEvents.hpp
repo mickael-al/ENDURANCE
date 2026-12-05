@@ -30,7 +30,7 @@ public:
     std::uint32_t eventSeed=1163281742u;
     float minimumEventInterval=240.0f, maximumEventInterval=360.0f;
     bool meteorEffects=true, meteorAudio=true;
-    float meteorAudioVolume=.85f, meteorFlightGain=.28f, meteorImpactGain=.9f, meteorRubbleGain=.28f;
+    float meteorAudioVolume=.85f, meteorFlightGain=.35f, meteorImpactGain=1.125f, meteorRubbleGain=.28f;
     float meteorFlightRange=12000.0f, meteorImpactRange=24000.0f, meteorRubbleRange=4000.0f;
     float meteorDopplerScale=.15f;
     float meteorDuration=90.0f, meteorMinimumSize=20.0f, meteorMaximumSize=1000.0f;

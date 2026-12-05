@@ -64,11 +64,17 @@ In **Terrain → World Events → Meteor audio settings apply live**, gains and 
 | --- | ---: | --- |
 | Meteor spatial audio | enabled | Enable/disable the event's audio owner |
 | Meteor audio gain | 0.85 | Overall meteor SFX volume |
-| Meteor flight / impact / rubble gain | 0.28 / 0.90 / 0.28 | Independent layer balance |
+| Meteor flight / impact / rubble gain | 0.35 / 1.125 / 0.28 | Independent layer balance |
 | Maximum flight sound range | 12,000 m | True silence boundary for the largest fragments |
 | Maximum impact sound range | 24,000 m | Long-range impact boom boundary |
 | Maximum rubble sound range | 4,000 m | Local debris boundary |
 | Meteor Doppler velocity scale | 0.15 | Artistic velocity passed to OpenAL; zero disables Doppler |
+
+Flight roar and the impact boom use 25% more source gain (+1.94 dB) than the
+previous defaults. With overall volume 0.85, the loudest individual boom has
+source gain 0.95625, below OpenAL's default maximum of 1, so this increase is
+not clipped by that gain limit. Ranges, debris balance and source counts stay
+unchanged. Existing scene-saved gains take precedence over these defaults.
 
 Ranges are measured from each source centre and scale with fragment size: the smallest fragments use one third of the flight/impact range and one quarter of the rubble range; a 1000 m fragment uses the full configured range. The short explosion/debris layer uses 35% of the impact range, reserving the longest reach for the boom. Gain fades to zero at the boundary and inaudible voices stop. This is deliberately separate from `AL_MAX_DISTANCE`, which is an attenuation clamp rather than a reliable silence/culling distance. These sources use zero OpenAL rolloff to avoid applying attenuation twice or depending on the engine's global distance model.
 
