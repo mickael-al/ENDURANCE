@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <string>
@@ -23,17 +24,26 @@ class SoundBuffer
 {
 public:
     explicit SoundBuffer(std::string name) : path(std::move(name)) {}
-    float getTime() const { return 30.0f; }
+    float getTime() const { return duration; }
     const std::string path;
+    float duration = 30.0f;
 };
 
 class AudioSource
 {
 public:
     explicit AudioSource(SoundBuffer* buffer) : buffer(buffer) {}
-    void play() { state = AL_PLAYING; ++playCount; }
+    void play()
+    {
+        if (state == AL_PLAYING) ++interruptionCount;
+        state = AL_PLAYING; ++playCount;
+    }
     void pause() { state = AL_PAUSED; }
-    void stop() { state = AL_STOPPED; }
+    void stop()
+    {
+        if (state == AL_PLAYING && offset < buffer->getTime()) ++interruptionCount;
+        state = AL_STOPPED;
+    }
     bool isPlaying() const { return state == AL_PLAYING; }
     int SourceState() const { return state; }
     float getTime() const { return offset; }
@@ -60,6 +70,7 @@ public:
     SoundBuffer* buffer;
     std::atomic<int> state{ AL_STOPPED };
     std::atomic<unsigned> playCount{ 0 };
+    std::atomic<unsigned> interruptionCount{ 0 };
     std::atomic<float> gain{ 1.0f };
     std::atomic<float> pitch{ 1.0f };
     std::atomic<bool> spatialized{ false };
@@ -78,6 +89,8 @@ public:
         glm::vec3 position{};
         int state = AL_STOPPED;
         float gain = 0.0f, pitch = 1.0f;
+        unsigned plays = 0, interruptions = 0;
+        float offset = 0.0f;
     };
     SoundBuffer* createBuffer(const char* path, bool = false, bool = false, float = 0.0f, float resonance = 0.0f)
     {
@@ -183,8 +196,32 @@ public:
         std::vector<Snapshot> result;
         for (const auto* source : sources)
             result.push_back({source->buffer->path, source->spatialized,
-                {source->x.load(), source->y.load(), source->z.load()}, source->state, source->gain, source->pitch});
+                {source->x.load(), source->y.load(), source->z.load()}, source->state, source->gain, source->pitch,
+                source->playCount, source->interruptionCount, source->offset});
         return result;
+    }
+    // Explicit deterministic device clock for sustained-playback regressions.
+    // Existing lifecycle tests keep their manual finish()/finishAll() behavior.
+    void setPlaybackDuration(float seconds)
+    {
+        assert(seconds > 0);
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto* buffer : buffers) buffer->duration = seconds;
+    }
+    void advance(float seconds)
+    {
+        assert(seconds >= 0);
+        std::lock_guard<std::mutex> lock(mutex);
+        if (paused) return;
+        for (auto* source : sources)
+        {
+            if (source->state != AL_PLAYING) continue;
+            source->offset += seconds * source->pitch;
+            if (source->offset < source->buffer->getTime()) continue;
+            if (source->looping)
+                source->offset = std::fmod(source->offset, source->buffer->getTime());
+            else source->state = AL_STOPPED;
+        }
     }
     void finishAll()
     {

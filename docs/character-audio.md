@@ -23,11 +23,18 @@ from an outdoor biome. Harder/louder surfaces and stronger voice takes receive
 conservative attenuation, not automatic amplification of quiet recordings.
 
 Walking/running uses the same authored contact events and existing validated
-terrain probes as dust, without another raycast. Dust can be disabled while
-sound remains enabled. No footsteps are played while airborne, on a raised
-swing foot or while collision streaming is waiting. The audio currently shares
-the terrain provenance requirement of those contact probes; sounds for walking
-on arbitrary rigid objects will need an explicit surface policy.
+terrain probes as dust, without another raycast. Sound is anchored to the
+queried point under the corresponding foot. An event crossed between renders
+is not rejected because the displayed ankle has since moved: physics and the
+interpolated animation describe different instants, especially at 40 m/s.
+Dust and friction retain their stricter low-sole/proximity checks.
+
+Dust can be disabled while sound remains enabled. No footsteps are played
+without an authored event, while airborne, on an invalid/missing terrain probe
+or while collision streaming is waiting. Events older than 100 ms and probes
+more than 4 m from the displayed actor are rejected; there is no extrapolated
+contact or delayed replay. The audio retains the terrain provenance requirement;
+sounds for walking on arbitrary rigid objects need an explicit surface policy.
 
 Takeoff and landing use the physics sequence counters. Small support flickers
 do not produce a heavy landing. Voice cooldown is 2.4 simulation seconds;
@@ -132,8 +139,20 @@ teleport and canceled decoding. The engine smoke uses the real character,
 animation, physics and OpenAL with a null output driver; it verifies playback
 and listener state, not the subjective sound heard by a player.
 
-The playback regression also verifies six simultaneous footsteps from the
-same surface, saturation and reuse after the sounds finish.
+The playback regression also runs a 20-second sprint at 40 m/s with 160 contacts
+at 8 Hz and 0.65-second recordings. All six sources overlap and are reused only
+after natural completion: no active source is stopped/restarted and no contact
+is lost. The fake audio clock is explicit so this checks sustained recycling,
+not just six frozen starts. Saturation still skips a new request rather than
+cutting a playing sound.
+
+`Tests/run-character-animation.sh` also combines the shipped FBX, production
+animation/IK and preceding-pose terrain probe positions at 2/8/25/40 m/s,
+15/30/60/120 Hz and up to one 60 Hz physics tick ahead of the displayed root.
+Every authored step remains eligible for audio. Before the fix, the shared
+0.8 m visual sole/probe check admitted only 3 of 36 sprint contacts at 30 Hz
+and none at 15 Hz in that controlled flat-ground case. Increasing the source
+count could not recover events rejected before playback.
 
 Recorded engine run before the six-source tuning: 130 frames, five steps on sand then five on snow,
 13 total impacts, two jump/landing vocalizations, 128 camera-listener checks,

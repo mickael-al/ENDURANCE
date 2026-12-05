@@ -1,4 +1,6 @@
 #include "EnduranceCharacterAnimation.hpp"
+#include "EnduranceCharacterAsset.hpp"
+#include "EnduranceFootstepContact.hpp"
 #include "ModelManager.hpp"
 #include "ShapeBufferSkeleton.hpp"
 #include "ShapeBufferBase.hpp"
@@ -228,6 +230,73 @@ void footsteps(const Skeleton& skeleton, const std::vector<Animation>& clips)
     require(player.diagnostics().footstepCount == 0,
         "Forced reset published an initial stance as a new impact");
 }
+
+void audibleFootsteps(const Skeleton& skeleton, const std::vector<Animation>& clips,
+    const FBXSkinnedData& asset)
+{
+    std::vector<AssetMeshView> views;
+    for (std::size_t i = 0; i < asset.meshVertexList.size(); ++i)
+        views.push_back({classify(asset.meshMetadata[i].meshName, asset.meshMetadata[i].materialName),
+            &asset.meshVertexList[i]});
+    const auto normalization = normalizeCharacter(views, skeleton.bindTransform, 1.7f);
+    require(normalization.valid, "Footstep audio fixture failed to normalize the actual character");
+    // Physics probes the preceding displayed pose, rebased to its latest root.
+    // Rendering interpolates a root up to one 60Hz physics tick behind it.
+    // At 40m/s this is 0.667m, before the authored foot's own movement. The old
+    // dust-plane gate silently rejected most sounds even with valid terrain.
+    for (float speed : {2.0f, 8.0f, 25.0f, 40.0f})
+        for (float fps : {120.0f, 60.0f, 30.0f, 15.0f})
+            for (float physicsAhead : {0.0f, 1.0f / 60})
+            {
+                CharacterAnimation animation;
+                LocomotionPose pose;
+                require(animation.bind(skeleton, clips) && pose.bind(skeleton),
+                    "Unable to bind animation and IK for footstep audio");
+                auto state = ground(speed);
+                std::array<glm::vec3, 2> previousOffsets{{{.1f, 0, 0}, {-.1f, 0, 0}}};
+                std::array<unsigned, 2> authored{{0, 0}}, audible{{0, 0}};
+                for (unsigned frame = 0; frame < unsigned(8 * fps); ++frame)
+                {
+                    state.seconds = (frame + 1) / double(fps);
+                    state.position = {0, 0, speed * float(state.seconds)};
+                    for (unsigned side = 0; side < 2; ++side)
+                    {
+                        auto& probe = state.footProbes[side];
+                        probe.valid = true;
+                        probe.surface.anchor.id = 1;
+                        probe.surface.kind = Ge::SurfaceKind::ProceduralTerrain;
+                        probe.surface.normal = {0, 1, 0};
+                        probe.surface.point = state.position + previousOffsets[side] +
+                            glm::vec3(0, 0, speed * physicsAhead);
+                        probe.surface.point.y = 0;
+                    }
+                    require(animation.update(state, 1 / fps), "High-speed authored gait update failed");
+                    const auto& diagnostic = animation.diagnostics();
+                    pose.setFootContactWeights(diagnostic.contactWeights, diagnostic.hasContactWeights);
+                    require(pose.update(animation.pose(), state,
+                        glm::translate(glm::mat4(1), state.position) * normalization.meshToCharacter, 1 / fps),
+                        "High-speed ground IK update failed");
+                    for (unsigned side = 0; side < 2; ++side)
+                        previousOffsets[side] = pose.footProbePositions()[side] - state.position;
+                    if (frame < unsigned(fps)) continue; // Allow idle-to-gait blending to settle.
+                    for (unsigned i = 0; i < diagnostic.footstepCount; ++i)
+                    {
+                        const auto& event = diagnostic.footsteps[i];
+                        ++authored[event.foot];
+                        FootstepContact contact;
+                        if (!footstepAudioContact(event, state, contact)) continue;
+                        ++audible[event.foot];
+                        require(glm::length(contact.point - (state.footProbes[event.foot].surface.point +
+                            glm::vec3(0, .012f, 0))) < .00001f,
+                            "Audio extrapolated its contact beyond the validated terrain probe");
+                    }
+                }
+                require(authored[0] >= 5 && authored[1] >= 5,
+                    "High-speed audio regression did not exercise both feet");
+                require(audible == authored,
+                    "Valid high-speed authored steps were silenced by render/physics pose disagreement");
+            }
+}
 }
 
 int main()
@@ -257,6 +326,7 @@ int main()
         player.settings = {};
 
         footsteps(skeleton, clips);
+        audibleFootsteps(skeleton, clips, asset);
 
         // Idle selection happens only at cycle boundaries, and a long idle
         // eventually gives way to the authored look-around before returning.
@@ -763,7 +833,7 @@ int main()
         require(std::abs(hips.x) < .0001f && std::abs(hips.y - 1.2f) < .0001f &&
             std::abs(glm::length(child - hips) - 1) < .0001f,
             "In-place conversion removed vertical bounce or altered limb lengths");
-        std::puts("Authored animation: real FBX, per-foot contacts at15/30/60/120Hz without idle/air/replay events, longer idle blends, sprint contact/flight timing, live ground-loss fades, brief recontact, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
+        std::puts("Authored animation: real FBX, per-foot contacts and 40m/s audio eligibility at15/30/60/120Hz without idle/air/replay events, longer idle blends, sprint contact/flight timing, live ground-loss fades, brief recontact, slide, short/long jumps, dive loop, anticipated landing, root-motion isolation and missing-clip fallback passed.");
         return 0;
     }
     catch (const std::exception& error)

@@ -13,19 +13,21 @@ struct FootstepContact
     glm::vec3 point{}, normal{0, 1, 0};
 };
 
-// The authored contact is only a candidate: a swept/probed terrain surface
-// and a low, corrected foot must agree before a dust puff is allowed. This
-// consumes the existing physics snapshot, with no render-thread raycast.
-inline bool footstepContact(const FootstepEvent& event, const LocomotionState& state,
-    const LocomotionPoseDiagnostics& pose, FootstepContact& result)
+namespace FootstepContactDetail
 {
-    const auto finite = [](float v)
-    {
-        std::uint32_t bits;
-        std::memcpy(&bits, &v, sizeof(bits));
-        return (bits & 0x7f800000u) != 0x7f800000u;
-    };
-    const auto finite3 = [&](const glm::vec3& v) { return finite(v.x) && finite(v.y) && finite(v.z); };
+inline bool finite(float v)
+{
+    std::uint32_t bits;
+    std::memcpy(&bits, &v, sizeof(bits));
+    return (bits & 0x7f800000u) != 0x7f800000u;
+}
+inline bool finite3(const glm::vec3& v) { return finite(v.x) && finite(v.y) && finite(v.z); }
+
+// Common eligibility for an authored contact and an existing terrain probe.
+// Never query, extrapolate or invent terrain on the render/audio thread.
+inline bool surface(const FootstepEvent& event, const LocomotionState& state,
+    FootstepContact& result)
+{
     if (event.foot >= 2 || !finite(event.ageSeconds) || event.ageSeconds < 0 || event.ageSeconds > .10f ||
         !state.grounded || state.spawnPending || state.waitingForCollision ||
         state.mode != LocomotionMode::Grounded || !finite3(state.relativeVelocity) ||
@@ -33,24 +35,56 @@ inline bool footstepContact(const FootstepEvent& event, const LocomotionState& s
         return false;
     const auto& probe = state.footProbes[event.foot];
     const auto& hit = probe.surface;
-    const auto& ankle = pose.feetWorld[event.foot];
-    const float clearance = pose.footClearance[event.foot];
     if (!probe.valid || !hit.anchor.id || hit.kind != Ge::SurfaceKind::ProceduralTerrain ||
-        !finite3(ankle) || !finite3(hit.point) || !finite3(hit.normal) ||
-        !finite(clearance) || clearance < 0 || clearance > .3f)
+        !finite3(hit.point) || !finite3(hit.normal))
         return false;
     const float lengthSquared = glm::dot(hit.normal, hit.normal);
     if (!finite(lengthSquared) || lengthSquared < .5f || lengthSquared > 1.5f) return false;
     const glm::vec3 normal = hit.normal / std::sqrt(lengthSquared);
     if (normal.y < .45f) return false;
+    result = {hit.point, normal};
+    return true;
+}
+}
+
+// Sound follows the authored footfall, which may have crossed between renders.
+// The latest physics probe is a real ground point; the displayed ankle belongs
+// to a different instant and must not veto an already crossed contact at speed.
+inline bool footstepAudioContact(const FootstepEvent& event, const LocomotionState& state,
+    FootstepContact& result)
+{
+    if (!event.sequence || !FootstepContactDetail::finite3(state.position) ||
+        !FootstepContactDetail::surface(event, state, result)) return false;
+    // Bound stale/remote probes around the actor, not around the moving ankle.
+    // Four metres cover the normalized character's reach and physics/display
+    // offset at sprint speed without extrapolating across unqueried terrain.
+    const glm::vec3 offset = result.point - state.position;
+    const float distanceSquared = glm::dot(offset, offset);
+    if (!FootstepContactDetail::finite(distanceSquared) || distanceSquared > 4.0f * 4.0f) return false;
+    result.point += result.normal * .012f;
+    return true;
+}
+
+// Dust/friction need a low displayed sole as well as a queried surface so that
+// particles remain visibly attached to the foot. Audio uses the event above.
+inline bool footstepContact(const FootstepEvent& event, const LocomotionState& state,
+    const LocomotionPoseDiagnostics& pose, FootstepContact& result)
+{
+    FootstepContact surface;
+    if (!FootstepContactDetail::surface(event, state, surface)) return false;
+    const auto& ankle = pose.feetWorld[event.foot];
+    const float clearance = pose.footClearance[event.foot];
+    if (!FootstepContactDetail::finite3(ankle) || !FootstepContactDetail::finite(clearance) ||
+        clearance < 0 || clearance > .3f) return false;
+    const glm::vec3 normal = surface.normal;
     const glm::vec3 sole = ankle - glm::vec3(0, clearance, 0);
-    const float lift = glm::dot(sole - hit.point, normal);
+    const float lift = glm::dot(sole - surface.point, normal);
     // Permit the small authored/IK clearance, but never a raised swing foot.
     if (lift < -.14f || lift > .16f) return false;
     const glm::vec3 point = sole - normal * lift;
     // The probe is based on the preceding pose; allow one stride's lateral
     // movement, not arbitrary extrapolation across a ledge or missing terrain.
-    if (glm::dot(point - hit.point, point - hit.point) > .8f * .8f) return false;
+    if (glm::dot(point - surface.point, point - surface.point) > .8f * .8f) return false;
     result = {point + normal * .012f, normal};
     return true;
 }

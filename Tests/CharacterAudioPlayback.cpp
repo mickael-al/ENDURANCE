@@ -159,8 +159,8 @@ int main()
         h.foot(2); h.tick();
         h.state.grounded = true; h.state.mode = LocomotionMode::Grounded; h.tick();
         assert(h.player->diagnostics().impacts == 1); // Air contact never replayed on return.
-        h.pose.feetWorld[0].y = 1; h.foot(3); h.tick();
-        h.pose.feetWorld[0].y = .1f; h.tick();
+        h.state.footProbes[0].valid = false; h.foot(3); h.tick();
+        h.state.footProbes[0].valid = true; h.tick();
         assert(h.player->diagnostics().impacts == 1);
         h.state.waitingForCollision = true; h.foot(4); h.tick();
         h.state.waitingForCollision = false; h.tick(); h.tick();
@@ -171,11 +171,86 @@ int main()
         for (unsigned i = 7; i < 20; ++i) { h.foot(i, i % 2); h.tick(); }
         assert(h.player->diagnostics().impacts == Player::MaxActiveImpacts);
         assert(h.player->diagnostics().skipped > 0);
+        for (const auto& source : h.sounds.snapshots())
+            assert(source.plays <= 1 && source.interruptions == 0);
         h.sounds.finishAll(); h.tick();
         assert(h.player->diagnostics().impacts == Player::MaxActiveImpacts);
         h.foot(20); h.tick();
         assert(h.player->diagnostics().impacts == Player::MaxActiveImpacts + 1);
-        std::cout << "  contacts require ground + probe + low foot; deduplication and overlap cap passed\n";
+        std::cout << "  contacts require ground + terrain probe; deduplication and overlap cap passed\n";
+    }
+    {
+        Harness h(recordings.root); h.warm();
+        h.state.relativeVelocity = {0, 0, 40};
+        // Physics queried under the preceding pose and advanced one tick.
+        // The current displayed ankle is not the already-crossed footfall.
+        h.state.footProbes[0].surface.point.z = .65f;
+        h.pose.feetWorld[0].z = -.65f;
+        h.pose.feetWorld[0].y = .3f;
+        h.foot(1); h.animation.footsteps[0].ageSeconds = .02f;
+        h.tick(1.0f / 30);
+        assert(h.player->diagnostics().impacts == 1);
+        for (const auto& source : h.sounds.snapshots()) if (source.state == AL_PLAYING)
+            assert(glm::length(source.position - glm::vec3(-.15f, .012f, .65f)) < .001f);
+        h.tick(1.0f / 30);
+        assert(h.player->diagnostics().impacts == 1);
+        // When the corresponding foot really has no terrain, never substitute
+        // the other foot, a distant old probe or a delayed replay.
+        h.state.footProbes[1].valid = false;
+        h.foot(2, 1); h.tick();
+        h.state.footProbes[1].valid = true; h.tick();
+        assert(h.player->diagnostics().impacts == 1);
+        std::cout << "  sprint footfall uses its physical contact despite later rendered ankle; no replay on missing ground\n";
+    }
+    {
+        Harness h(recordings.root); h.warm();
+        h.state.relativeVelocity = {0, 0, 40};
+        // Model long audible tails with an explicit audio-device clock. Six
+        // sources must be reused after natural completion during a sustained
+        // sprint, rather than only testing six frozen starts + finishAll().
+        h.sounds.setPlaybackDuration(.65f);
+        constexpr float dt = 1.0f / 120.0f;
+        constexpr unsigned contacts = 160, framesPerContact = 15; // 8 Hz for 20 s.
+        unsigned maximumActive = 0;
+        std::uint64_t sequence = 0;
+        for (unsigned frame = 0; frame < contacts * framesPerContact; ++frame)
+        {
+            h.sounds.advance(dt);
+            h.state.position.z += 40.0f * dt;
+            h.head.z = h.state.position.z;
+            for (unsigned side = 0; side < 2; ++side)
+            {
+                h.state.footProbes[side].surface.point.z = h.state.position.z;
+                h.pose.feetWorld[side].z = h.state.position.z;
+            }
+            if (frame % framesPerContact == 0) { ++sequence; h.foot(sequence, sequence % 2); }
+            else h.clearEvents();
+            h.tick(dt);
+            assert(h.player->diagnostics().impacts == sequence);
+            unsigned active = 0;
+            for (const auto& source : h.sounds.snapshots())
+            {
+                assert(source.interruptions == 0);
+                if (source.state == AL_PLAYING) ++active;
+            }
+            maximumActive = (std::max)(maximumActive, active);
+            assert(active <= Player::MaxActiveImpacts);
+        }
+        assert(sequence == contacts && h.player->diagnostics().skipped == 0);
+        assert(maximumActive == Player::MaxActiveImpacts);
+        unsigned reused = 0, totalPlays = 0;
+        for (const auto& source : h.sounds.snapshots())
+        {
+            reused += source.plays > 1;
+            totalPlays += source.plays;
+        }
+        assert(reused == Player::MaxActiveImpacts && totalPlays == contacts);
+        h.clearEvents();
+        for (unsigned frame = 0; frame < 120; ++frame)
+        { h.sounds.advance(dt); h.tick(dt); }
+        assert(h.player->diagnostics().activeSounds == 0);
+        for (const auto& source : h.sounds.snapshots()) assert(source.interruptions == 0);
+        std::cout << "  20-second 40 m/s sprint: every 8 Hz contact plays, six voices overlap/recycle without cutting tails\n";
     }
     {
         Harness h(recordings.root); h.warm();
